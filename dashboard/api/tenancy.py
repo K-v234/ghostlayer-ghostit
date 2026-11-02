@@ -35,10 +35,22 @@ TENANCY_CONFIG_PATH = os.environ.get("TENANCY_CONFIG_PATH",
 #   }
 # }
 
+def _bootstrap_admin_password() -> str:
+    """Admin password for first-run config creation. Never hardcoded."""
+    pw = os.environ.get("GHOST_ADMIN_PASSWORD", "")
+    if pw:
+        return pw
+    if os.path.exists(TENANCY_CONFIG_PATH):
+        return os.urandom(16).hex()  # config already exists; this value is never stored
+    import secrets as _secrets
+    pw = _secrets.token_urlsafe(18)
+    print("[tenancy] GHOST_ADMIN_PASSWORD not set; one-time admin password: " + pw, flush=True)
+    return pw
+
 _DEFAULT_CONFIG = {
     "users": {
         "admin": {
-            "password_hash": bcrypt.hashpw(b"ghostit-admin-2026", bcrypt.gensalt()).decode(),
+            "password_hash": bcrypt.hashpw(_bootstrap_admin_password().encode(), bcrypt.gensalt()).decode(),
             "customer_id": "_all_",  # special value: super-admin, sees everything
         }
     },
