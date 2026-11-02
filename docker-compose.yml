@@ -17,6 +17,7 @@ services:
     volumes:
       - ghostit-data:/data
       - /home/ubuntu/ghostlayer/agent-releases:/home/ubuntu/ghostlayer/agent-releases
+      - /etc/ghostit/secrets:/etc/ghostit/secrets:ro
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python3", "-c",

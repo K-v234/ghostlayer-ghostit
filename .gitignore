@@ -32,3 +32,9 @@ agent/ebpf/vmlinux.h
 agent/ebpf/ghost_agent
 agent/ebpf/ghost_agent.bpf.o
 data/tenancy.json
+
+# secrets - never commit
+*.key
+*.pem
+agent-releases/api_keys.json
+data/model_keys/
