@@ -27,7 +27,7 @@ except ImportError:
     HYBRID_AVAILABLE = False
     log.warning("Hybrid signing not available — Ed25519 only")
 
-KEYS_DIR    = os.path.expanduser("~/ghostlayer/data/model_keys")
+KEYS_DIR    = os.environ.get("GHOST_MODEL_KEYS_DIR") or os.path.expanduser("~/ghostlayer/data/model_keys")
 SIGNING_KEY = os.path.join(KEYS_DIR, "model_signing.key")
 VERIFY_KEY  = os.path.join(KEYS_DIR, "model_signing.pub")
 

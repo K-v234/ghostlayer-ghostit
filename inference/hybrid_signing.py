@@ -21,7 +21,7 @@ from dilithium_py.dilithium import Dilithium3
 
 log = logging.getLogger(__name__)
 
-KEYS_DIR         = os.path.expanduser("~/ghostlayer/data/model_keys")
+KEYS_DIR         = os.environ.get("GHOST_MODEL_KEYS_DIR") or os.path.expanduser("~/ghostlayer/data/model_keys")
 ED25519_PRIV     = os.path.join(KEYS_DIR, "model_signing.key")
 ED25519_PUB      = os.path.join(KEYS_DIR, "model_signing.pub")
 MLDSA_PRIV       = os.path.join(KEYS_DIR, "mldsa65.priv")
