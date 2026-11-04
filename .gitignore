@@ -38,3 +38,4 @@ data/tenancy.json
 *.pem
 agent-releases/api_keys.json
 data/model_keys/
+data/tenancy.json
