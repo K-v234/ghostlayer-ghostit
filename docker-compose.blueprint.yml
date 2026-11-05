@@ -18,5 +18,24 @@ services:
     volumes:
       - ghostit-redpanda-data:/var/lib/redpanda/data
     restart: unless-stopped
+  gateway:
+    build:
+      context: ./gateway
+    container_name: ghostit-gateway
+    user: "${GHOST_UID}:${GHOST_GID}"
+    depends_on:
+      - redpanda
+    environment:
+      - GHOST_GW_LISTEN=0.0.0.0:9100
+      - GHOST_GW_BROKERS=redpanda:9092
+      - GHOST_GW_TOPIC=ghost.events.v1
+      - GHOST_GW_PARTITIONS=3
+      - GHOST_API_KEYS_PATH=/etc/ghostit/secrets/api_keys.json
+    volumes:
+      - /etc/ghostit/secrets:/etc/ghostit/secrets:ro
+    ports:
+      - "127.0.0.1:9100:9100"
+    restart: unless-stopped
+
 volumes:
   ghostit-redpanda-data:
