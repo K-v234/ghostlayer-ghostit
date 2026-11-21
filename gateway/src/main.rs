@@ -1,44 +1,37 @@
-//! Ghost Gateway (Phase 1, legacy JSON adapter)
+//! Ghost Gateway v2 (blueprint sections 05 and 06)
 //!
-//! Accepts the current agent wire format (first line = API key, then
-//! newline-delimited JSON; each line is one event object or an array of
-//! event objects), authenticates the key, wraps every event in a versioned
-//! envelope and publishes it to the Redpanda/Kafka topic.
+//! Protobuf over gRPC with mutual TLS. For every batch the gateway:
+//!   1. requires a client certificate and derives tenant/endpoint identity from it,
+//!   2. validates the whole batch (schema, limits, identity fields, sequence order),
+//!   3. skips events that are already durable (replay protection per endpoint/boot),
+//!   4. stamps identity and ingest time, then publishes to the replicated log
+//!      (critical lane first),
+//!   5. acknowledges with `durable = true` ONLY after the broker confirmed the write.
+//! Any error means the agent keeps the batch in its outbox and retries.
 //!
-//! Limits: bounded connections, bounded line size, bounded batch size, idle
-//! timeout, one in-flight publish per connection (TCP backpressure).
-//! The legacy protocol has no acknowledgement frame. On a publish failure the
-//! connection is closed so the agent sees a send error and keeps its outbox.
+//! Delivery is at-least-once: a retry after a partial failure may re-publish
+//! events, so consumers must deduplicate on `event_id`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use prost::Message;
 use tokio::sync::Semaphore;
-use tokio::time::timeout;
+use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
+use tonic::{Request, Response, Status};
 
-const SCHEMA_VERSION: u32 = 1;
-const AUTH_LINE_MAX: usize = 256;
-const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_INVALID_LINES: u32 = 20;
-
-// ------------------------------------------------------------------ //
-// Configuration                                                       //
-// ------------------------------------------------------------------ //
-
-pub struct Config {
-    pub keys_path: String,
-    pub max_conn: usize,
-    pub max_line: usize,
-    pub max_batch: usize,
-    pub idle: Duration,
-    pub partitions: i32,
+pub mod pb {
+    tonic::include_proto!("ghostit.v1");
 }
+use pb::ingest_server::{Ingest, IngestServer};
+use pb::{BatchAck, Event, EventBatch, Priority};
+
+// ------------------------------------------------------------------ //
+// Helpers                                                             //
+// ------------------------------------------------------------------ //
 
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
@@ -48,48 +41,83 @@ fn log(msg: &str) {
     println!("{} [gateway] {}", chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S"), msg);
 }
 
+fn now_ns() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
+}
+
+/// Stable FNV-1a hash so one endpoint always maps to the same partition.
+pub fn partition_for(key: &str, partitions: i32) -> i32 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in key.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    (h % partitions.max(1) as u64) as i32
+}
+
 // ------------------------------------------------------------------ //
-// Publisher abstraction (Kafka in production, memory in tests)        //
+// Publisher (Redpanda in production, memory in tests)                 //
 // ------------------------------------------------------------------ //
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    Critical,
+    Standard,
+}
 
 #[async_trait::async_trait]
 pub trait Publisher: Send + Sync {
     /// Returns Ok only after the broker has confirmed the write.
-    async fn publish(&self, partition: i32, key: Vec<u8>, values: Vec<Vec<u8>>) -> Result<(), String>;
+    async fn publish(&self, lane: Lane, partition: i32, key: Vec<u8>, values: Vec<Vec<u8>>) -> Result<(), String>;
 }
 
 pub struct KafkaPublisher {
-    clients: Vec<rskafka::client::partition::PartitionClient>,
+    critical: Vec<rskafka::client::partition::PartitionClient>,
+    standard: Vec<rskafka::client::partition::PartitionClient>,
 }
 
 impl KafkaPublisher {
-    pub async fn connect(brokers: Vec<String>, topic: &str, partitions: i32) -> Result<Self, String> {
+    pub async fn connect(
+        brokers: Vec<String>,
+        critical_topic: &str,
+        standard_topic: &str,
+        partitions: i32,
+    ) -> Result<Self, String> {
         use rskafka::client::{partition::UnknownTopicHandling, ClientBuilder};
         let client = ClientBuilder::new(brokers).build().await.map_err(|e| e.to_string())?;
-        let mut clients = Vec::new();
+        let mut critical = Vec::new();
+        let mut standard = Vec::new();
         for p in 0..partitions {
-            let pc = client
-                .partition_client(topic.to_string(), p, UnknownTopicHandling::Retry)
-                .await
-                .map_err(|e| e.to_string())?;
-            clients.push(pc);
+            critical.push(
+                client
+                    .partition_client(critical_topic.to_string(), p, UnknownTopicHandling::Retry)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            );
+            standard.push(
+                client
+                    .partition_client(standard_topic.to_string(), p, UnknownTopicHandling::Retry)
+                    .await
+                    .map_err(|e| e.to_string())?,
+            );
         }
-        Ok(Self { clients })
+        Ok(Self { critical, standard })
     }
 }
 
 #[async_trait::async_trait]
 impl Publisher for KafkaPublisher {
-    async fn publish(&self, partition: i32, key: Vec<u8>, values: Vec<Vec<u8>>) -> Result<(), String> {
+    async fn publish(&self, lane: Lane, partition: i32, key: Vec<u8>, values: Vec<Vec<u8>>) -> Result<(), String> {
         use rskafka::client::partition::Compression;
         use rskafka::record::Record;
-        let client = self.clients.get(partition as usize).ok_or("partition out of range")?;
+        let set = if lane == Lane::Critical { &self.critical } else { &self.standard };
+        let client = set.get(partition as usize).ok_or("partition out of range")?;
         let records: Vec<Record> = values
             .into_iter()
             .map(|v| Record {
                 key: Some(key.clone()),
                 value: Some(v),
-                headers: BTreeMap::new(),
+                headers: Default::default(),
                 timestamp: chrono::Utc::now(),
             })
             .collect();
@@ -102,224 +130,262 @@ impl Publisher for KafkaPublisher {
 }
 
 // ------------------------------------------------------------------ //
-// Pure helpers (unit tested)                                          //
+// Identity from the client certificate                                //
 // ------------------------------------------------------------------ //
 
-#[derive(Debug, PartialEq)]
-pub enum ParseError {
-    NotJson,
-    NotEventShape,
-    BatchTooLarge,
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentIdentity {
+    pub tenant: String,
+    pub endpoint: String,
+    pub uri: String,
 }
 
-/// Wrap every legacy event in a versioned envelope. The original event is
-/// kept verbatim under "event" so no field is lost during the transition.
-pub fn build_envelopes(
-    line: &[u8],
-    tenant: &str,
-    peer_ip: &str,
-    now_ns: u64,
-    max_batch: usize,
-    mut new_id: impl FnMut() -> String,
-) -> Result<Vec<Vec<u8>>, ParseError> {
-    let value: Value = serde_json::from_slice(line).map_err(|_| ParseError::NotJson)?;
-    let events = match value {
-        Value::Array(a) => a,
-        Value::Object(o) => vec![Value::Object(o)],
-        _ => return Err(ParseError::NotEventShape),
-    };
-    if events.len() > max_batch {
-        return Err(ParseError::BatchTooLarge);
-    }
-    let mut out = Vec::with_capacity(events.len());
-    for ev in events {
-        if !ev.is_object() {
-            return Err(ParseError::NotEventShape);
-        }
-        let env = json!({
-            "schema_version": SCHEMA_VERSION,
-            "tenant_id": tenant,
-            "event_id": new_id(),
-            "ingest_time_ns": now_ns,
-            "source_addr": peer_ip,
-            "event": ev,
-        });
-        out.push(serde_json::to_vec(&env).map_err(|_| ParseError::NotJson)?);
-    }
-    Ok(out)
+const URI_PREFIX: &str = "spiffe://ghostit.local/tenant/";
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
 }
 
-/// Stable FNV-1a hash so an agent always maps to the same partition.
-pub fn partition_for(tenant: &str, peer_ip: &str, partitions: i32) -> i32 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in tenant.bytes().chain(std::iter::once(b'|')).chain(peer_ip.bytes()) {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    (h % partitions.max(1) as u64) as i32
-}
-
-#[derive(Debug, PartialEq)]
-pub enum ReadLine {
-    Line,
-    Eof,
-    TooLong,
-}
-
-/// Read one newline-terminated line of at most `limit` bytes (excluding the newline).
-pub async fn read_line_bounded<R: AsyncBufRead + Unpin>(
-    r: &mut R,
-    buf: &mut Vec<u8>,
-    limit: usize,
-) -> std::io::Result<ReadLine> {
-    buf.clear();
-    let n = (&mut *r).take(limit as u64 + 1).read_until(b'\n', buf).await?;
-    if n == 0 {
-        return Ok(ReadLine::Eof);
-    }
-    if buf.ends_with(b"\n") {
-        buf.pop();
-        if buf.ends_with(b"\r") {
-            buf.pop();
-        }
-        return Ok(ReadLine::Line);
-    }
-    if buf.len() > limit {
-        return Ok(ReadLine::TooLong);
-    }
-    Ok(ReadLine::Eof) // unterminated trailing data: never publish a partial line
-}
-
-async fn load_keys(path: &str) -> HashMap<String, String> {
-    match tokio::fs::read_to_string(path).await {
-        Ok(s) => match serde_json::from_str(&s) {
-            Ok(map) => map,
-            Err(e) => {
-                log(&format!("cannot parse key file {}: {}", path, e));
-                HashMap::new()
+/// Identity URI format: spiffe://ghostit.local/tenant/<tenant>/endpoint/<endpoint>
+pub fn identity_from_der(der: &[u8]) -> Result<AgentIdentity, String> {
+    use x509_parser::extensions::GeneralName;
+    let (_, cert) = x509_parser::parse_x509_certificate(der).map_err(|e| format!("bad certificate: {e}"))?;
+    let san = cert
+        .subject_alternative_name()
+        .map_err(|e| format!("bad SAN extension: {e}"))?
+        .ok_or("certificate has no subject alternative name")?;
+    for name in &san.value.general_names {
+        if let GeneralName::URI(uri) = name {
+            if let Some(rest) = uri.strip_prefix(URI_PREFIX) {
+                if let Some((tenant, endpoint)) = rest.split_once("/endpoint/") {
+                    if valid_name(tenant) && valid_name(endpoint) {
+                        return Ok(AgentIdentity {
+                            tenant: tenant.to_string(),
+                            endpoint: endpoint.to_string(),
+                            uri: uri.to_string(),
+                        });
+                    }
+                }
             }
-        },
-        Err(e) => {
-            log(&format!("cannot read key file {}: {}", path, e));
-            HashMap::new()
         }
     }
+    Err("no valid Ghost IT identity URI in the client certificate".into())
 }
 
 // ------------------------------------------------------------------ //
-// Connection handling                                                 //
+// Validation                                                          //
+// ------------------------------------------------------------------ //
+
+pub fn validate_batch(events: &[Event], max_batch: usize, id: &AgentIdentity) -> Result<(), Status> {
+    if events.is_empty() {
+        return Err(Status::invalid_argument("empty batch"));
+    }
+    if events.len() > max_batch {
+        return Err(Status::invalid_argument(format!("batch of {} events exceeds the limit of {}", events.len(), max_batch)));
+    }
+    let boot = &events[0].boot_id;
+    let mut prev_seq = 0u64;
+    for (i, e) in events.iter().enumerate() {
+        let bad = |why: &str| Status::invalid_argument(format!("event {i}: {why}"));
+        if (!e.tenant_id.is_empty() && e.tenant_id != id.tenant)
+            || (!e.endpoint_id.is_empty() && e.endpoint_id != id.endpoint)
+            || (!e.agent_identity.is_empty() && e.agent_identity != id.uri)
+        {
+            return Err(Status::permission_denied(format!("event {i}: identity fields contradict the client certificate")));
+        }
+        if e.schema_version != 1 {
+            return Err(bad("schema_version must be 1"));
+        }
+        if e.event_id.is_empty() || e.event_id.len() > 64 {
+            return Err(bad("event_id missing or longer than 64 bytes"));
+        }
+        if e.boot_id.is_empty() || e.boot_id.len() > 64 {
+            return Err(bad("boot_id missing or longer than 64 bytes"));
+        }
+        if &e.boot_id != boot {
+            return Err(bad("all events of a batch must share one boot_id"));
+        }
+        if e.monotonic_sequence == 0 || e.monotonic_sequence <= prev_seq {
+            return Err(bad("monotonic_sequence must start at 1 and strictly increase within the batch"));
+        }
+        prev_seq = e.monotonic_sequence;
+        if e.event_time_ns == 0 {
+            return Err(bad("event_time_ns missing"));
+        }
+        if e.source_platform != "linux" && e.source_platform != "windows" {
+            return Err(bad("source_platform must be \"linux\" or \"windows\""));
+        }
+        if e.event_type.is_empty() || e.event_type.len() > 64 {
+            return Err(bad("event_type missing or longer than 64 bytes"));
+        }
+        match Priority::try_from(e.priority) {
+            Ok(Priority::Standard) | Ok(Priority::Critical) => {}
+            _ => return Err(bad("priority must be STANDARD or CRITICAL")),
+        }
+        if e.privacy_class.len() > 32 {
+            return Err(bad("privacy_class too long"));
+        }
+        if e.attributes.len() > 64 || e.attributes.iter().any(|(k, v)| k.len() > 64 || v.len() > 1024) {
+            return Err(bad("too many attributes or an attribute is too large"));
+        }
+        if let Some(p) = &e.process {
+            if p.comm.len() > 256 || p.exe_path.len() > 4096 || p.cmdline.len() > 8192 {
+                return Err(bad("process field too large"));
+            }
+        }
+        if let Some(u) = &e.user {
+            if u.user.len() > 256 || u.session_id.len() > 128 {
+                return Err(bad("user field too large"));
+            }
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ //
+// Service                                                             //
 // ------------------------------------------------------------------ //
 
 #[derive(Default)]
 pub struct Stats {
-    pub connections: AtomicU64,
-    pub refused_busy: AtomicU64,
-    pub auth_failed: AtomicU64,
-    pub accepted_events: AtomicU64,
-    pub invalid_lines: AtomicU64,
-    pub oversize_lines: AtomicU64,
+    pub batches_ok: AtomicU64,
+    pub accepted: AtomicU64,
+    pub duplicates: AtomicU64,
+    pub sequence_gaps: AtomicU64,
+    pub rejected_identity: AtomicU64,
+    pub rejected_invalid: AtomicU64,
     pub publish_errors: AtomicU64,
+    pub busy: AtomicU64,
 }
 
-fn now_ns() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
+pub struct Config {
+    pub max_batch: usize,
+    pub max_inflight: usize,
+    pub partitions: i32,
 }
 
-async fn handle_conn(stream: TcpStream, peer: SocketAddr, cfg: Arc<Config>, publisher: Arc<dyn Publisher>, stats: Arc<Stats>) {
-    let peer_ip = peer.ip().to_string();
-    let mut reader = BufReader::new(stream);
-    let mut buf = Vec::with_capacity(4096);
+pub struct Gateway {
+    publisher: Arc<dyn Publisher>,
+    cfg: Config,
+    /// "tenant/endpoint" -> (boot_id, highest durable sequence). One entry per endpoint.
+    seen: Mutex<HashMap<String, (String, u64)>>,
+    inflight: Semaphore,
+    pub stats: Arc<Stats>,
+}
 
-    // 1. Authenticate: first line is the API key.
-    let tenant = match timeout(AUTH_TIMEOUT, read_line_bounded(&mut reader, &mut buf, AUTH_LINE_MAX)).await {
-        Ok(Ok(ReadLine::Line)) => {
-            let key = String::from_utf8_lossy(&buf).trim().to_string();
-            let keys = load_keys(&cfg.keys_path).await;
-            match keys.get(&key) {
-                Some(t) => t.clone(),
-                None => {
-                    stats.auth_failed.fetch_add(1, Ordering::Relaxed);
-                    log(&format!("[{}] REJECTED -- invalid or missing API key", peer_ip));
-                    return;
-                }
+impl Gateway {
+    pub fn new(publisher: Arc<dyn Publisher>, cfg: Config) -> Self {
+        let inflight = Semaphore::new(cfg.max_inflight);
+        Self { publisher, cfg, seen: Mutex::new(HashMap::new()), inflight, stats: Arc::new(Stats::default()) }
+    }
+}
+
+#[tonic::async_trait]
+impl Ingest for Gateway {
+    async fn send_batch(&self, request: Request<EventBatch>) -> Result<Response<BatchAck>, Status> {
+        let _permit = self.inflight.try_acquire().map_err(|_| {
+            self.stats.busy.fetch_add(1, Ordering::Relaxed);
+            Status::resource_exhausted("gateway busy, retry with backoff")
+        })?;
+
+        // 1. Identity comes only from the verified client certificate.
+        let id = match request.peer_certs().as_ref().and_then(|c| c.first()) {
+            Some(der) => identity_from_der(der.as_ref()).map_err(|e| {
+                self.stats.rejected_identity.fetch_add(1, Ordering::Relaxed);
+                log(&format!("rejected: {e}"));
+                Status::unauthenticated(e)
+            })?,
+            None => {
+                self.stats.rejected_identity.fetch_add(1, Ordering::Relaxed);
+                return Err(Status::unauthenticated("client certificate required"));
+            }
+        };
+
+        // 2. Validate the whole batch before anything is published.
+        let mut events = request.into_inner().events;
+        if let Err(s) = validate_batch(&events, self.cfg.max_batch, &id) {
+            if s.code() == tonic::Code::PermissionDenied {
+                self.stats.rejected_identity.fetch_add(1, Ordering::Relaxed);
+                log(&format!("[{}/{}] identity spoofing attempt: {}", id.tenant, id.endpoint, s.message()));
+            } else {
+                self.stats.rejected_invalid.fetch_add(1, Ordering::Relaxed);
+            }
+            return Err(s);
+        }
+
+        // 3. Replay protection: skip what is already durable for this endpoint and boot.
+        let key = format!("{}/{}", id.tenant, id.endpoint);
+        let boot = events[0].boot_id.clone();
+        let max_seq = events.last().map(|e| e.monotonic_sequence).unwrap_or(0);
+        let last_seen = {
+            let seen = self.seen.lock().unwrap();
+            match seen.get(&key) {
+                Some((b, last)) if *b == boot => *last,
+                _ => 0,
+            }
+        };
+        let total = events.len();
+        events.retain(|e| e.monotonic_sequence > last_seen);
+        let duplicates = (total - events.len()) as u32;
+        if let Some(first) = events.first() {
+            if last_seen > 0 && first.monotonic_sequence > last_seen + 1 {
+                self.stats.sequence_gaps.fetch_add(first.monotonic_sequence - last_seen - 1, Ordering::Relaxed);
             }
         }
-        _ => {
-            stats.auth_failed.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-    };
-    log(&format!("[{}] Authenticated as tenant={}", peer_ip, tenant));
-    let key_bytes = format!("{}|{}", tenant, peer_ip).into_bytes();
-    let partition = partition_for(&tenant, &peer_ip, cfg.partitions);
 
-    // 2. Stream events.
-    let mut invalid = 0u32;
-    loop {
-        match timeout(cfg.idle, read_line_bounded(&mut reader, &mut buf, cfg.max_line)).await {
-            Ok(Ok(ReadLine::Line)) => {
-                if buf.is_empty() {
+        // 4. Stamp identity and ingest time, then publish (critical lane first).
+        if !events.is_empty() {
+            let ingest = now_ns();
+            let (mut critical, mut standard) = (Vec::new(), Vec::new());
+            for e in events.iter_mut() {
+                e.tenant_id = id.tenant.clone();
+                e.endpoint_id = id.endpoint.clone();
+                e.agent_identity = id.uri.clone();
+                e.ingest_time_ns = ingest;
+                let bytes = e.encode_to_vec();
+                if e.priority == Priority::Critical as i32 {
+                    critical.push(bytes);
+                } else {
+                    standard.push(bytes);
+                }
+            }
+            let kafka_key = key.clone().into_bytes();
+            let partition = partition_for(&key, self.cfg.partitions);
+            for (lane, values) in [(Lane::Critical, critical), (Lane::Standard, standard)] {
+                if values.is_empty() {
                     continue;
                 }
-                let built = build_envelopes(&buf, &tenant, &peer_ip, now_ns(), cfg.max_batch, || {
-                    uuid::Uuid::new_v4().to_string()
-                });
-                match built {
-                    Ok(values) if values.is_empty() => {}
-                    Ok(values) => {
-                        let n = values.len() as u64;
-                        match publisher.publish(partition, key_bytes.clone(), values).await {
-                            Ok(()) => {
-                                stats.accepted_events.fetch_add(n, Ordering::Relaxed);
-                            }
-                            Err(e) => {
-                                stats.publish_errors.fetch_add(1, Ordering::Relaxed);
-                                log(&format!("[{}] publish failed, closing connection: {}", peer_ip, e));
-                                return; // agent keeps its outbox and reconnects
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        stats.invalid_lines.fetch_add(1, Ordering::Relaxed);
-                        invalid += 1;
-                        if invalid >= MAX_INVALID_LINES {
-                            log(&format!("[{}] too many invalid lines, closing", peer_ip));
-                            return;
-                        }
-                    }
+                if let Err(e) = self.publisher.publish(lane, partition, kafka_key.clone(), values).await {
+                    self.stats.publish_errors.fetch_add(1, Ordering::Relaxed);
+                    log(&format!("[{}] broker did not confirm the write: {}", key, e));
+                    return Err(Status::unavailable("broker did not confirm the write; keep the batch and retry"));
                 }
             }
-            Ok(Ok(ReadLine::TooLong)) => {
-                stats.oversize_lines.fetch_add(1, Ordering::Relaxed);
-                log(&format!("[{}] line exceeds {} bytes, closing", peer_ip, cfg.max_line));
-                return;
+            // 5. Only now does the replay window advance.
+            let mut seen = self.seen.lock().unwrap();
+            let entry = seen.entry(key.clone()).or_insert((boot.clone(), 0));
+            if entry.0 != boot {
+                *entry = (boot.clone(), 0);
             }
-            Ok(Ok(ReadLine::Eof)) | Ok(Err(_)) | Err(_) => return,
+            entry.1 = entry.1.max(max_seq);
         }
+
+        self.stats.batches_ok.fetch_add(1, Ordering::Relaxed);
+        self.stats.accepted.fetch_add(events.len() as u64, Ordering::Relaxed);
+        self.stats.duplicates.fetch_add(duplicates as u64, Ordering::Relaxed);
+        Ok(Response::new(BatchAck {
+            accepted_through_sequence: max_seq,
+            durable: true,
+            accepted: events.len() as u32,
+            duplicates,
+        }))
     }
 }
 
-pub async fn serve(listener: TcpListener, cfg: Arc<Config>, publisher: Arc<dyn Publisher>, stats: Arc<Stats>) {
-    let slots = Arc::new(Semaphore::new(cfg.max_conn));
-    loop {
-        let (stream, peer) = match listener.accept().await {
-            Ok(x) => x,
-            Err(_) => continue,
-        };
-        let permit = match slots.clone().try_acquire_owned() {
-            Ok(p) => p,
-            Err(_) => {
-                stats.refused_busy.fetch_add(1, Ordering::Relaxed);
-                continue; // dropping the stream refuses the connection
-            }
-        };
-        stats.connections.fetch_add(1, Ordering::Relaxed);
-        let (cfg, publisher, stats) = (cfg.clone(), publisher.clone(), stats.clone());
-        tokio::spawn(async move {
-            handle_conn(stream, peer, cfg, publisher, stats).await;
-            drop(permit);
-        });
-    }
+pub fn tls_config(cert_pem: Vec<u8>, key_pem: Vec<u8>, client_ca_pem: Vec<u8>) -> ServerTlsConfig {
+    ServerTlsConfig::new()
+        .identity(Identity::from_pem(cert_pem, key_pem))
+        .client_ca_root(Certificate::from_pem(client_ca_pem)) // clients without a valid cert cannot connect
 }
 
 // ------------------------------------------------------------------ //
@@ -327,222 +393,341 @@ pub async fn serve(listener: TcpListener, cfg: Arc<Config>, publisher: Arc<dyn P
 // ------------------------------------------------------------------ //
 
 #[tokio::main]
-async fn main() {
-    let listen: String = env_or("GHOST_GW_LISTEN", "0.0.0.0:9100".to_string());
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let listen: SocketAddr = env_or("GHOST_GW_LISTEN", "0.0.0.0:9443".to_string()).parse()?;
     let brokers: String = env_or("GHOST_GW_BROKERS", "redpanda:9092".to_string());
-    let topic: String = env_or("GHOST_GW_TOPIC", "ghost.events.v1".to_string());
-    let cfg = Arc::new(Config {
-        keys_path: env_or("GHOST_API_KEYS_PATH", "/etc/ghostit/secrets/api_keys.json".to_string()),
-        max_conn: env_or("GHOST_GW_MAX_CONN", 1024usize),
-        max_line: env_or("GHOST_GW_MAX_LINE", 1_048_576usize),
-        max_batch: env_or("GHOST_GW_MAX_BATCH", 1000usize),
-        idle: Duration::from_secs(env_or("GHOST_GW_IDLE_SECS", 120u64)),
-        partitions: env_or("GHOST_GW_PARTITIONS", 3i32),
-    });
+    let standard_topic: String = env_or("GHOST_GW_TOPIC_STANDARD", "ghost.events.v2".to_string());
+    let critical_topic: String = env_or("GHOST_GW_TOPIC_CRITICAL", "ghost.events.critical.v2".to_string());
+    let partitions: i32 = env_or("GHOST_GW_PARTITIONS", 3);
+    let pki: String = env_or("GHOST_GW_PKI_DIR", "/etc/ghostit/secrets/pki".to_string());
+    let cert = std::fs::read(env_or("GHOST_GW_TLS_CERT", format!("{pki}/gateway.crt")))?;
+    let key = std::fs::read(env_or("GHOST_GW_TLS_KEY", format!("{pki}/gateway.key")))?;
+    let ca = std::fs::read(env_or("GHOST_GW_CLIENT_CA", format!("{pki}/ca.crt")))?;
 
-    log(&format!("connecting to broker(s) {} topic {} ({} partitions)", brokers, topic, cfg.partitions));
+    log(&format!("connecting to broker(s) {brokers}, topics {standard_topic} + {critical_topic} ({partitions} partitions)"));
     let publisher = loop {
-        match KafkaPublisher::connect(brokers.split(',').map(|s| s.to_string()).collect(), &topic, cfg.partitions).await {
+        match KafkaPublisher::connect(
+            brokers.split(',').map(|s| s.to_string()).collect(),
+            &critical_topic,
+            &standard_topic,
+            partitions,
+        )
+        .await
+        {
             Ok(p) => break Arc::new(p),
             Err(e) => {
-                log(&format!("broker not ready ({}), retrying in 3s", e));
+                log(&format!("broker not ready ({e}), retrying in 3s"));
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
         }
     };
 
-    let listener = TcpListener::bind(&listen).await.expect("cannot bind listen address");
-    log(&format!("listening on {}", listen));
-    let stats = Arc::new(Stats::default());
-
-    let s = stats.clone();
+    let gateway = Gateway::new(
+        publisher,
+        Config {
+            max_batch: env_or("GHOST_GW_MAX_BATCH", 1000usize),
+            max_inflight: env_or("GHOST_GW_MAX_INFLIGHT", 256usize),
+            partitions,
+        },
+    );
+    let stats = gateway.stats.clone();
     tokio::spawn(async move {
         let mut last = 0u64;
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
-            let acc = s.accepted_events.load(Ordering::Relaxed);
-            let sig = acc + s.auth_failed.load(Ordering::Relaxed) + s.publish_errors.load(Ordering::Relaxed)
-                + s.invalid_lines.load(Ordering::Relaxed) + s.refused_busy.load(Ordering::Relaxed);
+            let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
+            let sig = g(&stats.batches_ok) + g(&stats.rejected_identity) + g(&stats.rejected_invalid)
+                + g(&stats.publish_errors) + g(&stats.busy);
             if sig != last {
                 last = sig;
                 log(&format!(
-                    "stats accepted={} auth_failed={} invalid_lines={} oversize={} publish_errors={} refused_busy={}",
-                    acc,
-                    s.auth_failed.load(Ordering::Relaxed),
-                    s.invalid_lines.load(Ordering::Relaxed),
-                    s.oversize_lines.load(Ordering::Relaxed),
-                    s.publish_errors.load(Ordering::Relaxed),
-                    s.refused_busy.load(Ordering::Relaxed),
+                    "stats batches_ok={} accepted={} duplicates={} sequence_gaps={} rejected_identity={} rejected_invalid={} publish_errors={} busy={}",
+                    g(&stats.batches_ok), g(&stats.accepted), g(&stats.duplicates), g(&stats.sequence_gaps),
+                    g(&stats.rejected_identity), g(&stats.rejected_invalid), g(&stats.publish_errors), g(&stats.busy)
                 ));
             }
         }
     });
 
-    tokio::select! {
-        _ = serve(listener, cfg, publisher, stats) => {}
-        _ = tokio::signal::ctrl_c() => { log("shutting down"); }
-    }
+    log(&format!("gRPC + mTLS listening on {listen}"));
+    Server::builder()
+        .tls_config(tls_config(cert, key, ca))?
+        .concurrency_limit_per_connection(16)
+        .timeout(Duration::from_secs(15))
+        .add_service(
+            IngestServer::new(gateway)
+                .max_decoding_message_size(4 * 1024 * 1024)
+                .max_encoding_message_size(64 * 1024),
+        )
+        .serve_with_shutdown(listen, async {
+            let _ = tokio::signal::ctrl_c().await;
+            log("shutting down");
+        })
+        .await?;
+    Ok(())
 }
 
 // ------------------------------------------------------------------ //
-// Tests                                                               //
+// Tests (real TLS handshakes against certificates from scripts/pki.sh) //
 // ------------------------------------------------------------------ //
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-    use tokio::io::AsyncWriteExt;
+    use pb::ingest_client::IngestClient;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::atomic::AtomicBool;
+    use tokio::net::TcpListener;
+    use tokio_stream::wrappers::TcpListenerStream;
+    use tonic::transport::{Channel, ClientTlsConfig};
 
-    fn ids() -> impl FnMut() -> String {
-        let mut n = 0;
-        move || {
-            n += 1;
-            format!("id-{}", n)
+    static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn pki_script() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts/pki.sh")
+    }
+
+    fn run_pki(args: &[&str]) {
+        let ok = Command::new("bash").arg(pki_script()).args(args).output().unwrap();
+        assert!(ok.status.success(), "pki.sh failed: {}", String::from_utf8_lossy(&ok.stderr));
+    }
+
+    fn new_dir() -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gwpki-{}-{}", std::process::id(), DIR_COUNTER.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    struct Pki {
+        dir: PathBuf,
+    }
+
+    impl Pki {
+        fn new() -> Self {
+            let dir = new_dir();
+            let d = dir.to_str().unwrap();
+            run_pki(&["init", d]);
+            run_pki(&["gateway", d, "localhost", "127.0.0.1"]);
+            run_pki(&["agent", d, "customer-test-001", "laptop-1"]);
+            Pki { dir }
         }
-    }
-
-    #[test]
-    fn array_batch_becomes_one_envelope_per_event() {
-        let line = br#"[{"pid":1,"comm":"a.exe"},{"pid":2,"comm":"b.exe"}]"#;
-        let out = build_envelopes(line, "t1", "10.0.0.5", 42, 1000, ids()).unwrap();
-        assert_eq!(out.len(), 2);
-        let v: Value = serde_json::from_slice(&out[1]).unwrap();
-        assert_eq!(v["tenant_id"], "t1");
-        assert_eq!(v["event_id"], "id-2");
-        assert_eq!(v["schema_version"], 1);
-        assert_eq!(v["event"]["comm"], "b.exe"); // original event preserved verbatim
-        assert_eq!(v["source_addr"], "10.0.0.5");
-    }
-
-    #[test]
-    fn single_object_is_accepted() {
-        let out = build_envelopes(br#"{"pid":7}"#, "t", "ip", 1, 10, ids()).unwrap();
-        assert_eq!(out.len(), 1);
-    }
-
-    #[test]
-    fn bad_shapes_are_rejected() {
-        assert_eq!(build_envelopes(b"not json", "t", "ip", 1, 10, ids()), Err(ParseError::NotJson));
-        assert_eq!(build_envelopes(b"42", "t", "ip", 1, 10, ids()), Err(ParseError::NotEventShape));
-        assert_eq!(build_envelopes(b"[1,2]", "t", "ip", 1, 10, ids()), Err(ParseError::NotEventShape));
-        assert_eq!(
-            build_envelopes(br#"[{"a":1},{"a":2},{"a":3}]"#, "t", "ip", 1, 2, ids()),
-            Err(ParseError::BatchTooLarge)
-        );
-    }
-
-    #[test]
-    fn partition_is_stable_and_in_range() {
-        let a = partition_for("tenant", "10.0.0.9", 3);
-        assert_eq!(a, partition_for("tenant", "10.0.0.9", 3));
-        for i in 0..200 {
-            let p = partition_for("tenant", &format!("10.0.0.{}", i), 3);
-            assert!((0..3).contains(&p));
+        fn ca(&self) -> PathBuf {
+            self.dir.join("ca.crt")
         }
-        assert_eq!(partition_for("x", "y", 0), 0);
-    }
-
-    #[tokio::test]
-    async fn bounded_reader_handles_normal_long_and_unterminated() {
-        let mut buf = Vec::new();
-        let mut r = BufReader::new(&b"hello\r\nworld"[..]);
-        assert_eq!(read_line_bounded(&mut r, &mut buf, 16).await.unwrap(), ReadLine::Line);
-        assert_eq!(buf, b"hello");
-        assert_eq!(read_line_bounded(&mut r, &mut buf, 16).await.unwrap(), ReadLine::Eof); // no newline
-        let mut r2 = BufReader::new(&b"0123456789ABCDEFGHIJ\n"[..]);
-        assert_eq!(read_line_bounded(&mut r2, &mut buf, 8).await.unwrap(), ReadLine::TooLong);
+        fn agent(&self) -> (PathBuf, PathBuf) {
+            (
+                self.dir.join("agents/customer-test-001__laptop-1.crt"),
+                self.dir.join("agents/customer-test-001__laptop-1.key"),
+            )
+        }
     }
 
     #[derive(Default)]
-    struct MemoryPublisher {
-        records: Mutex<Vec<(i32, Vec<u8>, Vec<Vec<u8>>)>>,
-        fail: bool,
+    struct MemPub {
+        records: Mutex<Vec<(Lane, i32, Vec<u8>, Vec<Vec<u8>>)>>,
+        fail: AtomicBool,
     }
 
     #[async_trait::async_trait]
-    impl Publisher for MemoryPublisher {
-        async fn publish(&self, partition: i32, key: Vec<u8>, values: Vec<Vec<u8>>) -> Result<(), String> {
-            if self.fail {
+    impl Publisher for MemPub {
+        async fn publish(&self, lane: Lane, partition: i32, key: Vec<u8>, values: Vec<Vec<u8>>) -> Result<(), String> {
+            if self.fail.load(Ordering::Relaxed) {
                 return Err("broker down".into());
             }
-            self.records.lock().unwrap().push((partition, key, values));
+            self.records.lock().unwrap().push((lane, partition, key, values));
             Ok(())
         }
     }
 
-    async fn start(publisher: Arc<MemoryPublisher>, keys_json: &str) -> (SocketAddr, Arc<Stats>) {
-        let path = std::env::temp_dir().join(format!("gw-keys-{}.json", uuid::Uuid::new_v4()));
-        std::fs::write(&path, keys_json).unwrap();
-        let cfg = Arc::new(Config {
-            keys_path: path.to_string_lossy().to_string(),
-            max_conn: 8,
-            max_line: 4096,
-            max_batch: 100,
-            idle: Duration::from_secs(5),
-            partitions: 3,
-        });
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let stats = Arc::new(Stats::default());
-        tokio::spawn(serve(listener, cfg, publisher, stats.clone()));
-        (addr, stats)
-    }
-
-    async fn wait_for(stats: &Stats, f: impl Fn(&Stats) -> bool) {
-        for _ in 0..100 {
-            if f(stats) {
-                return;
+    impl MemPub {
+        fn events(&self) -> Vec<(Lane, Event)> {
+            let mut out = Vec::new();
+            for (lane, _, _, values) in self.records.lock().unwrap().iter() {
+                for v in values {
+                    out.push((*lane, Event::decode(v.as_slice()).unwrap()));
+                }
             }
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            out
         }
-        panic!("condition not reached");
+    }
+
+    async fn start(publisher: Arc<MemPub>, pki: &Pki, max_batch: usize) -> (u16, Arc<Stats>) {
+        let gw = Gateway::new(publisher, Config { max_batch, max_inflight: 64, partitions: 3 });
+        let stats = gw.stats.clone();
+        let tls = tls_config(
+            std::fs::read(pki.dir.join("gateway.crt")).unwrap(),
+            std::fs::read(pki.dir.join("gateway.key")).unwrap(),
+            std::fs::read(pki.ca()).unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(
+            Server::builder()
+                .tls_config(tls)
+                .unwrap()
+                .add_service(IngestServer::new(gw))
+                .serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        (port, stats)
+    }
+
+    fn ev(seq: u64, critical: bool) -> Event {
+        Event {
+            schema_version: 1,
+            event_id: format!("evt-{seq}"),
+            boot_id: "boot-1".into(),
+            monotonic_sequence: seq,
+            event_time_ns: 1_700_000_000_000_000_000 + seq,
+            source_platform: "linux".into(),
+            event_type: "process_exec".into(),
+            priority: if critical { Priority::Critical as i32 } else { Priority::Standard as i32 },
+            ..Default::default()
+        }
+    }
+
+    async fn send(port: u16, ca: &Path, identity: Option<(PathBuf, PathBuf)>, events: Vec<Event>) -> Result<BatchAck, String> {
+        let mut tls = ClientTlsConfig::new()
+            .ca_certificate(Certificate::from_pem(std::fs::read(ca).unwrap()))
+            .domain_name("localhost");
+        if let Some((c, k)) = identity {
+            tls = tls.identity(Identity::from_pem(std::fs::read(c).unwrap(), std::fs::read(k).unwrap()));
+        }
+        let channel: Channel = Channel::from_shared(format!("https://127.0.0.1:{port}"))
+            .unwrap()
+            .tls_config(tls)
+            .unwrap()
+            .connect()
+            .await
+            .map_err(|e| format!("connect: {e}"))?;
+        IngestClient::new(channel)
+            .send_batch(EventBatch { events })
+            .await
+            .map(|r| r.into_inner())
+            .map_err(|s| format!("{:?}: {}", s.code(), s.message()))
     }
 
     #[tokio::test]
-    async fn valid_key_events_are_published_with_tenant() {
-        let p = Arc::new(MemoryPublisher::default());
-        let (addr, stats) = start(p.clone(), r#"{"goodkey":"customer-test-001"}"#).await;
-        let mut c = TcpStream::connect(addr).await.unwrap();
-        c.write_all(b"goodkey\n[{\"pid\":1,\"comm\":\"mshta.exe\"}]\n").await.unwrap();
-        wait_for(&stats, |s| s.accepted_events.load(Ordering::Relaxed) == 1).await;
-        let recs = p.records.lock().unwrap();
-        let v: Value = serde_json::from_slice(&recs[0].2[0]).unwrap();
-        assert_eq!(v["tenant_id"], "customer-test-001");
-        assert_eq!(v["event"]["comm"], "mshta.exe");
+    async fn valid_agent_gets_durable_ack_and_identity_is_stamped_from_certificate() {
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, stats) = start(p.clone(), &pki, 100).await;
+        let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false), ev(2, true), ev(3, false)]).await.unwrap();
+        assert!(ack.durable);
+        assert_eq!((ack.accepted, ack.duplicates, ack.accepted_through_sequence), (3, 0, 3));
+        let got = p.events();
+        assert_eq!(got.len(), 3);
+        for (_, e) in &got {
+            assert_eq!(e.tenant_id, "customer-test-001");
+            assert_eq!(e.endpoint_id, "laptop-1");
+            assert_eq!(e.agent_identity, "spiffe://ghostit.local/tenant/customer-test-001/endpoint/laptop-1");
+            assert!(e.ingest_time_ns > 0);
+        }
+        // critical lane is published first and kept separate
+        assert_eq!(p.records.lock().unwrap()[0].0, Lane::Critical);
+        assert_eq!(got.iter().filter(|(l, _)| *l == Lane::Critical).count(), 1);
+        assert_eq!(stats.accepted.load(Ordering::Relaxed), 3);
     }
 
     #[tokio::test]
-    async fn invalid_key_is_rejected_and_nothing_is_published() {
-        let p = Arc::new(MemoryPublisher::default());
-        let (addr, stats) = start(p.clone(), r#"{"goodkey":"t"}"#).await;
-        let mut c = TcpStream::connect(addr).await.unwrap();
-        c.write_all(b"wrongkey\n[{\"pid\":1}]\n").await.unwrap();
-        wait_for(&stats, |s| s.auth_failed.load(Ordering::Relaxed) == 1).await;
+    async fn client_without_certificate_is_refused() {
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, _) = start(p.clone(), &pki, 100).await;
+        let r = send(port, &pki.ca(), None, vec![ev(1, false)]).await;
+        assert!(r.is_err(), "unexpectedly accepted: {:?}", r);
         assert!(p.records.lock().unwrap().is_empty());
-        assert_eq!(stats.accepted_events.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
-    async fn broker_failure_closes_connection_and_counts_error() {
-        let p = Arc::new(MemoryPublisher { fail: true, ..Default::default() });
-        let (addr, stats) = start(p, r#"{"k":"t"}"#).await;
-        let mut c = TcpStream::connect(addr).await.unwrap();
-        c.write_all(b"k\n[{\"pid\":1}]\n").await.unwrap();
-        wait_for(&stats, |s| s.publish_errors.load(Ordering::Relaxed) == 1).await;
-        assert_eq!(stats.accepted_events.load(Ordering::Relaxed), 0);
-    }
-
-    #[tokio::test]
-    async fn oversize_line_is_refused() {
-        let p = Arc::new(MemoryPublisher::default());
-        let (addr, stats) = start(p.clone(), r#"{"k":"t"}"#).await;
-        let mut c = TcpStream::connect(addr).await.unwrap();
-        let mut payload = b"k\n".to_vec();
-        payload.extend(vec![b'x'; 9000]);
-        payload.push(b'\n');
-        c.write_all(&payload).await.unwrap();
-        wait_for(&stats, |s| s.oversize_lines.load(Ordering::Relaxed) == 1).await;
+    async fn certificate_from_another_ca_is_refused() {
+        let pki = Pki::new();
+        let rogue = Pki::new(); // different CA, same names
+        let p = Arc::new(MemPub::default());
+        let (port, _) = start(p.clone(), &pki, 100).await;
+        let r = send(port, &pki.ca(), Some(rogue.agent()), vec![ev(1, false)]).await;
+        assert!(r.is_err(), "unexpectedly accepted: {:?}", r);
         assert!(p.records.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn spoofed_tenant_is_rejected() {
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, stats) = start(p.clone(), &pki, 100).await;
+        let mut e = ev(1, false);
+        e.tenant_id = "someone-else".into();
+        let r = send(port, &pki.ca(), Some(pki.agent()), vec![e]).await;
+        assert!(r.unwrap_err().starts_with("PermissionDenied"));
+        assert!(p.records.lock().unwrap().is_empty());
+        assert_eq!(stats.rejected_identity.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn replayed_batch_is_acknowledged_but_not_republished() {
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, stats) = start(p.clone(), &pki, 100).await;
+        let batch = vec![ev(1, false), ev(2, false)];
+        send(port, &pki.ca(), Some(pki.agent()), batch.clone()).await.unwrap();
+        let ack = send(port, &pki.ca(), Some(pki.agent()), batch).await.unwrap();
+        assert_eq!((ack.accepted, ack.duplicates, ack.durable), (0, 2, true));
+        assert_eq!(p.events().len(), 2);
+        // a gap is counted, not rejected
+        send(port, &pki.ca(), Some(pki.agent()), vec![ev(6, false)]).await.unwrap();
+        assert_eq!(stats.sequence_gaps.load(Ordering::Relaxed), 3);
+    }
+
+    #[tokio::test]
+    async fn broker_failure_means_no_ack_and_retry_succeeds_without_loss() {
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, stats) = start(p.clone(), &pki, 100).await;
+        p.fail.store(true, Ordering::Relaxed);
+        let r = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false), ev(2, false)]).await;
+        assert!(r.unwrap_err().starts_with("Unavailable"));
+        assert_eq!(stats.publish_errors.load(Ordering::Relaxed), 1);
+        p.fail.store(false, Ordering::Relaxed);
+        let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false), ev(2, false)]).await.unwrap();
+        assert_eq!((ack.accepted, ack.duplicates), (2, 0)); // the failed attempt did not advance the window
+        assert_eq!(p.events().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn invalid_batches_are_rejected_before_publishing() {
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, _) = start(p.clone(), &pki, 3).await;
+        let id = || Some(pki.agent());
+        let mut no_id = ev(1, false);
+        no_id.event_id.clear();
+        assert!(send(port, &pki.ca(), id(), vec![no_id]).await.unwrap_err().starts_with("InvalidArgument"));
+        assert!(send(port, &pki.ca(), id(), vec![ev(2, false), ev(1, false)]).await.unwrap_err().starts_with("InvalidArgument"));
+        let mut other_boot = ev(2, false);
+        other_boot.boot_id = "boot-2".into();
+        assert!(send(port, &pki.ca(), id(), vec![ev(1, false), other_boot]).await.unwrap_err().starts_with("InvalidArgument"));
+        let mut bad_platform = ev(1, false);
+        bad_platform.source_platform = "macos".into();
+        assert!(send(port, &pki.ca(), id(), vec![bad_platform]).await.unwrap_err().starts_with("InvalidArgument"));
+        let too_big: Vec<Event> = (1..=4).map(|i| ev(i, false)).collect();
+        assert!(send(port, &pki.ca(), id(), too_big).await.unwrap_err().starts_with("InvalidArgument"));
+        assert!(send(port, &pki.ca(), id(), vec![]).await.unwrap_err().starts_with("InvalidArgument"));
+        assert!(p.records.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn identity_parsing_and_partitioning() {
+        let pki = Pki::new();
+        let out = Command::new("openssl")
+            .args(["x509", "-in", pki.agent().0.to_str().unwrap(), "-outform", "DER"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let id = identity_from_der(&out.stdout).unwrap();
+        assert_eq!((id.tenant.as_str(), id.endpoint.as_str()), ("customer-test-001", "laptop-1"));
+        assert!(identity_from_der(b"garbage").is_err());
+        let p = partition_for("customer-test-001/laptop-1", 3);
+        assert_eq!(p, partition_for("customer-test-001/laptop-1", 3));
+        assert!((0..3).contains(&p));
     }
 }

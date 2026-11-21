@@ -1,0 +1,64 @@
+syntax = "proto3";
+package ghostit.v1;
+
+// Event contract v1 (blueprint section 06). Fields marked [gateway] are set or
+// verified by the gateway from the authenticated certificate identity; an agent
+// may leave them empty but can never override them.
+
+enum Priority {
+  PRIORITY_UNSPECIFIED = 0;
+  PRIORITY_STANDARD = 1;
+  PRIORITY_CRITICAL = 2;
+}
+
+message ProcessIdentity {
+  uint32 pid = 1;
+  uint64 start_time_ns = 2;       // PIDs are reused: pid + start_time identifies a process
+  uint32 ppid = 3;
+  uint64 parent_start_time_ns = 4;
+  string comm = 5;
+  string exe_path = 6;
+  string cmdline = 7;
+}
+
+message UserSession {
+  uint32 uid = 1;
+  string user = 2;
+  string session_id = 3;
+}
+
+message Event {
+  uint32 schema_version = 1;      // must be 1
+  string tenant_id = 2;           // [gateway] from the client certificate
+  string endpoint_id = 3;         // [gateway] from the client certificate
+  string agent_identity = 4;      // [gateway] certificate identity URI
+  string event_id = 5;            // unique per event (UUID)
+  string boot_id = 6;             // identifies one boot of the endpoint
+  uint64 monotonic_sequence = 7;  // strictly increasing per (endpoint, boot_id), starts at 1
+  uint64 event_time_ns = 8;
+  uint64 ingest_time_ns = 9;      // [gateway]
+  string source_platform = 10;    // "linux" | "windows"
+  string event_type = 11;
+  Priority priority = 12;
+  ProcessIdentity process = 13;
+  UserSession user = 14;
+  map<string, string> attributes = 15;
+  string privacy_class = 16;
+}
+
+message EventBatch {
+  repeated Event events = 1;      // all events of one batch share one boot_id
+}
+
+message BatchAck {
+  uint64 accepted_through_sequence = 1; // highest sequence now durable (new or already known)
+  bool durable = 2;                     // true only after the broker confirmed the write
+  uint32 accepted = 3;                  // new events written in this call
+  uint32 duplicates = 4;                // events already durable, skipped
+}
+
+service Ingest {
+  // The only success reply is a durable acknowledgement. Any error means the
+  // agent must keep the batch in its outbox and retry.
+  rpc SendBatch(EventBatch) returns (BatchAck);
+}
