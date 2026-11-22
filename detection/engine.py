@@ -454,6 +454,56 @@ class DetectionEngine:
         return data.get("total", 0)
 
     def _fetch_new(self) -> list[dict]:
+        """Event source switch: HTTP polling (default) or the replicated topics."""
+        import os as _os
+        if not hasattr(self, "_topic_src"):
+            self._topic_src = None
+            if _os.environ.get("GHOST_EVENT_SOURCE", "http") == "topic":
+                from topic_source import TopicSource
+                self._topic_src = TopicSource.from_env()
+                log.warning("Event source: replicated topics (HTTP polling disabled for the main stream)")
+        if self._topic_src is None:
+            return self._fetch_new_http()
+        events = self._topic_src.fetch()
+        return events + self._fetch_supplemental()
+
+    def _fetch_supplemental(self) -> list:
+        """Events that never pass through the gateway (auth log tailer, /tmp and /dev/shm opens)
+        are still read from the pipeline store, exactly as the polling path does."""
+        extra: list = []
+        try:
+            probe = api_get(f"{self.api}/events?limit=1&offset=0&min_score=0")
+            pe = probe.get("events", [])
+            if pe:
+                self._max_seen_id = pe[0].get("id", 0)
+        except Exception:
+            pass
+        if not hasattr(self, "_max_seen_id"):
+            self._max_seen_id = getattr(self, "max_id_at_start", 0)
+        floor = getattr(self, "max_id_at_start", 0)
+        for prefix in ("/tmp/", "/dev/shm/"):
+            try:
+                tmp_data = api_get(
+                    f"{self.api}/events/file-opens?path_prefix={prefix}"
+                    f"&since_id={floor}&limit=50"
+                )
+                for e in tmp_data.get("events", []):
+                    if e.get("id", 0) > self._max_seen_id - 10000:
+                        if not any(x.get("id") == e.get("id") for x in extra):
+                            extra.append(e)
+            except Exception:
+                pass
+        try:
+            auth_data = api_get(f"{self.api}/events?limit=50&type=auth_failure")
+            for e in auth_data.get("events", []):
+                if e.get("id", 0) > floor:
+                    if not any(x.get("id") == e.get("id") for x in extra):
+                        extra.append(e)
+        except Exception:
+            pass
+        return extra
+
+    def _fetch_new_http(self) -> list[dict]:
         """Fetch events newer than max_seen_id using /events/since cursor."""
         import time as _time
         # Skip if within startup suppression window

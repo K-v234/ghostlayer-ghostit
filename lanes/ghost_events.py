@@ -1,0 +1,90 @@
+"""Shared decoding of gateway events (Protobuf) for the replicated-topic lanes.
+
+event_to_legacy()   -> dict shape the detectors already read (superset)
+to_pipeline_event() -> dict shape the old pipeline ingest stores (agent-style fields only)
+"""
+import time
+from collections import OrderedDict
+
+import ingest_pb2 as pb
+
+NUMERIC_ATTRS = ("pid", "ppid", "uid", "gid", "dport", "sport")
+PIPELINE_KEYS = ("pid", "ppid", "uid", "gid", "comm", "args", "path", "type", "ts",
+                 "score", "daddr", "dport", "source_ip", "file", "host")
+
+
+def decode(raw):
+    """Return an Event, or None when the bytes are not a gateway event."""
+    try:
+        ev = pb.Event()
+        ev.ParseFromString(raw)
+    except Exception:
+        return None
+    return ev if ev.event_id and ev.tenant_id else None
+
+
+def event_to_legacy(ev, event_id):
+    d = {
+        "id": event_id,
+        "type": ev.event_type,
+        "event_type": ev.event_type,
+        "ts": ev.event_time_ns,
+        "received_at": ev.ingest_time_ns // 1_000_000_000,
+        "host": ev.endpoint_id,
+        "customer_id": ev.tenant_id,
+        "source_platform": ev.source_platform,
+        "event_uuid": ev.event_id,
+        "score": 0,
+    }
+    if ev.HasField("process"):
+        p = ev.process
+        d.update({"pid": p.pid, "ppid": p.ppid, "comm": p.comm, "args": p.cmdline, "path": p.exe_path})
+    if ev.HasField("user"):
+        d["uid"] = ev.user.uid
+    for k, v in ev.attributes.items():
+        if k in NUMERIC_ATTRS:
+            try:
+                d[k] = int(v)
+            except ValueError:
+                pass
+        elif k == "score":
+            try:
+                d[k] = float(v)
+            except ValueError:
+                pass
+        else:
+            d[k] = v
+    return d
+
+
+def to_pipeline_event(ev):
+    legacy = event_to_legacy(ev, 0)
+    return {k: legacy[k] for k in PIPELINE_KEYS if k in legacy}
+
+
+class Deduper:
+    """Bounded memory of recent event ids (the gateway is at-least-once)."""
+
+    def __init__(self, size=50000):
+        self._seen = OrderedDict()
+        self._size = size
+
+    def seen_before(self, key):
+        if key in self._seen:
+            self._seen.move_to_end(key)
+            return True
+        self._seen[key] = None
+        if len(self._seen) > self._size:
+            self._seen.popitem(last=False)
+        return False
+
+
+class IdAllocator:
+    """Local, increasing ids for events that have not been stored yet."""
+
+    def __init__(self):
+        self._n = time.time_ns() // 1000
+
+    def next(self):
+        self._n += 1
+        return self._n

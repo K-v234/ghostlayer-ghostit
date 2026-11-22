@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""Storage lane: replicated topics -> existing pipeline ingest.
+
+An independent consumer group that keeps the pipeline store (dashboard, window
+queries, auth/file supplemental queries) fed while detection reads the topics
+directly. It is retired when ClickHouse replaces the store.
+The pipeline has no ack frame: "forwarded" means "written to its socket". On a
+forwarding failure the process exits and the uncommitted batch is read again.
+"""
+import json
+import logging
+import os
+import signal
+import socket
+import sys
+import time
+from collections import defaultdict
+
+from ghost_events import to_pipeline_event
+from topic_source import TopicSource
+
+log = logging.getLogger("storage_lane")
+
+
+def load_tenant_keys(path):
+    with open(path) as f:
+        keys = json.load(f)
+    out = {}
+    for key, tenant in keys.items():
+        out.setdefault(tenant, key)
+    return out
+
+
+class Forwarder:
+    """One short connection per batch: key line, then one JSON array line."""
+
+    def __init__(self, host, port, keys_path, max_batch=500):
+        self.host, self.port, self.keys_path, self.max_batch = host, port, keys_path, max_batch
+
+    def send(self, tenant, events):
+        key = load_tenant_keys(self.keys_path).get(tenant)
+        if key is None:
+            return False
+        for i in range(0, len(events), self.max_batch):
+            line = json.dumps(events[i:i + self.max_batch], separators=(",", ":"))
+            with socket.create_connection((self.host, self.port), timeout=5) as s:
+                s.sendall((key + "\n" + line + "\n").encode())
+        return True
+
+
+def process_once(src, fwd, stats):
+    """One fetch+forward step. Raises OSError/ValueError when forwarding fails."""
+    by_tenant = defaultdict(list)
+    for ev in src.fetch_events():
+        by_tenant[ev.tenant_id].append(to_pipeline_event(ev))
+    for tenant, events in by_tenant.items():
+        if fwd.send(tenant, events):
+            stats["forwarded"] += len(events)
+        else:
+            stats["no_key"] += len(events)
+            log.error("no API key registered for tenant %r; %d events dropped", tenant, len(events))
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [storage-lane] %(message)s")
+    src = TopicSource.from_env(group="ghost-store-v1", offset_reset="earliest")
+    fwd = Forwarder(os.environ.get("GHOST_BR_PIPELINE_HOST", "pipeline"),
+                    int(os.environ.get("GHOST_BR_PIPELINE_PORT", "9000")),
+                    os.environ.get("GHOST_API_KEYS_PATH", "/etc/ghostit/secrets/api_keys.json"))
+    stop = {"flag": False}
+    signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
+    signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
+    stats = {"forwarded": 0, "no_key": 0}
+    last, last_log = 0, time.time()
+    log.info("storage lane running")
+    try:
+        while not stop["flag"]:
+            try:
+                process_once(src, fwd, stats)
+            except (OSError, ValueError) as e:
+                log.error("forward failed (%s); exiting so the batch is read again", e)
+                src.close()
+                time.sleep(3)
+                sys.exit(1)
+            sig = stats["forwarded"] + stats["no_key"]
+            if sig != last and time.time() - last_log >= 10:
+                last, last_log = sig, time.time()
+                log.info("stats forwarded=%d dropped_no_key=%d duplicates=%d malformed=%d",
+                         stats["forwarded"], stats["no_key"], src.stats["duplicates"], src.stats["malformed"])
+    finally:
+        src.close()
+
+
+if __name__ == "__main__":
+    main()

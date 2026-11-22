@@ -38,5 +38,28 @@ services:
       - "127.0.0.1:9443:9443"
     restart: unless-stopped
 
+  storage-lane:
+    build:
+      context: .
+      dockerfile: lanes/Dockerfile.storage
+    container_name: ghostit-storage-lane
+    user: "${GHOST_UID}:${GHOST_GID}"
+    depends_on:
+      - redpanda
+      - pipeline
+    environment:
+      - GHOST_BROKERS=redpanda:9092
+      - GHOST_BR_PIPELINE_HOST=pipeline
+      - GHOST_BR_PIPELINE_PORT=9000
+      - GHOST_API_KEYS_PATH=/etc/ghostit/secrets/api_keys.json
+    volumes:
+      - /etc/ghostit/secrets:/etc/ghostit/secrets:ro
+    restart: unless-stopped
+
+  detection:
+    environment:
+      - GHOST_BROKERS=redpanda:9092
+      - GHOST_EVENT_SOURCE=${GHOST_EVENT_SOURCE:-http}
+
 volumes:
   ghostit-redpanda-data:
