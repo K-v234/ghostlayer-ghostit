@@ -235,6 +235,7 @@ def _check_and_observe_dna(comm: str, parent_comm: str, event_type: str, path: s
         _BG["dna_dropped"] = _BG.get("dna_dropped", 0) + 1
 from detection.chain_tracker import ChainTracker
 from detection.lineage    import LineageTracer
+from detection.checkpoint import Checkpointer
 from detection.aggregator import analyze_window
 from detection.behavioral.engine import BehavioralAIEngine
 from detection.ransomware.ema_detector import RansomwareEMADetector
@@ -523,6 +524,9 @@ class DetectionEngine:
             log.warning(f"Redis unavailable, falling back to plain poll interval: {ex}")
 
         log.info("C15 FileEntropyMonitor started")
+        # Stage D: restore the detector state the last run checkpointed (never blocks or fails start-up)
+        self._ckpt = Checkpointer(self)
+        self._ckpt.load()
         log.info(f"Engine ready — starting at offset {self.last_offset}")
 
     def _seed_seen_ids(self) -> set:
@@ -1451,6 +1455,10 @@ class DetectionEngine:
     def run(self):
 
         log.info(f"Running — poll={self.poll}s window={self.window}s")
+        import signal as _sig
+        def _on_term(*_a):
+            raise KeyboardInterrupt()          # docker stop: leave the loop through the normal path, which saves
+        _sig.signal(_sig.SIGTERM, _on_term)
 
         total = 0
 
@@ -1459,6 +1467,7 @@ class DetectionEngine:
             try:
 
                 n = self.run_once()
+                self._ckpt.maybe_save()
 
                 total += n
 
@@ -1471,6 +1480,7 @@ class DetectionEngine:
             except KeyboardInterrupt:
 
                 log.info(f"Stopped — total: {total}")
+                self._ckpt.save(force=True)
 
                 break
 
