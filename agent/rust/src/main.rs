@@ -66,6 +66,9 @@ async fn main() -> Result<()> {
         config.api_key.clone(),
     ).await?;
 
+    // Command channel (blueprint 05 C): runs only when GHOST_CONTROL_URL is set
+    ghostit_control::spawn_from_env(env!("CARGO_PKG_VERSION"));
+
     // Start eBPF event loop (C1)
     info!("Starting eBPF event loop");
     events::run_event_loop(pipeline, &config).await?;

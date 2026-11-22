@@ -1,0 +1,151 @@
+//! Signed command envelopes: verify the exact signed bytes first, parse second, then apply the agent-side checks.
+//! Mirrors control/signing.py (`verify`, `check`).
+use chrono::{DateTime, Utc};
+use ed25519_dalek::{Signature, VerifyingKey};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Envelope {
+    pub v: u32,
+    pub command_id: String,
+    pub tenant_id: String,
+    pub endpoint_id: String,
+    pub action_class: String,
+    pub parameters: Map<String, Value>,
+    pub created_at: String,
+    pub not_before: String,
+    pub expires_at: String,
+    pub policy_version: i64,
+    pub actor: String,
+    pub idempotency_key: String,
+    pub verification: Vec<String>,
+    pub signer: String,
+}
+
+/// signer id -> {"ed25519": public key hex}
+pub type Trust = HashMap<String, HashMap<String, String>>;
+
+pub fn parse_trust(json: &str) -> Result<Trust, String> {
+    serde_json::from_str(json).map_err(|e| format!("bad trust file: {e}"))
+}
+
+/// The parsed envelope only if the signature is valid for a trusted signer named inside it. Never panics.
+pub fn verify(envelope: &[u8], signature: &[u8], trust: &Trust) -> Option<Envelope> {
+    let env: Envelope = serde_json::from_slice(envelope).ok()?;
+    if env.v != 1 {
+        return None;
+    }
+    let keys = trust.get(&env.signer)?;
+    if keys.len() != 1 {
+        return None; // a policy asking for any algorithm we cannot check fails closed
+    }
+    let pk: [u8; 32] = hex::decode(keys.get("ed25519")?).ok()?.try_into().ok()?;
+    let sig: [u8; 64] = signature.try_into().ok()?;
+    VerifyingKey::from_bytes(&pk).ok()?.verify_strict(envelope, &Signature::from_bytes(&sig)).ok()?;
+    Some(env)
+}
+
+fn parse_time(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s).ok().map(|t| t.with_timezone(&Utc))
+}
+
+/// None if the command may run, otherwise the reason it must be rejected.
+pub fn check(
+    env: &Envelope,
+    tenant: &str,
+    endpoint: &str,
+    now: DateTime<Utc>,
+    executed: &dyn Fn(&str) -> bool,
+    supported: &[&str],
+    skew_s: i64,
+) -> Option<&'static str> {
+    if env.tenant_id != tenant || env.endpoint_id != endpoint {
+        return Some("wrong_target");
+    }
+    if executed(&env.command_id) {
+        return Some("replayed");
+    }
+    let (nb, exp) = match (parse_time(&env.not_before), parse_time(&env.expires_at)) {
+        (Some(a), Some(b)) => (a.timestamp(), b.timestamp()),
+        _ => return Some("bad_time"),
+    };
+    let ts = now.timestamp();
+    if ts + skew_s < nb {
+        return Some("not_yet_valid");
+    }
+    if ts - skew_s >= exp {
+        return Some("expired");
+    }
+    if !supported.contains(&env.action_class.as_str()) {
+        return Some("unsupported_action");
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    // Produced by the Python control service code (control/signing.py): the two implementations must agree byte for byte.
+    const PUB: &str = "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664";
+    const ENV: &str = r#"{"action_class":"ping","actor":"keerthi","command_id":"11111111-2222-3333-4444-555555555555","created_at":"2026-01-01T00:00:00Z","endpoint_id":"laptop-7","expires_at":"2026-01-01T00:15:00Z","idempotency_key":"idem-1","not_before":"2026-01-01T00:00:00Z","parameters":{"echo":"héllo \"q\" ☃","n":7,"ok":true},"policy_version":3,"signer":"vec-key","tenant_id":"acme","v":1,"verification":["ack"]}"#;
+    const SIG: &str = "ba45a60dcc368099e89e45e21ada27034ef796f32a5aca91fe80bc8763b20442465ebfd0a58002936b82c2664846544b91d85f5ea7e63f39d9ff2a9f3b58f601";
+
+    fn trust() -> Trust {
+        parse_trust(&format!(r#"{{"vec-key":{{"ed25519":"{PUB}"}}}}"#)).unwrap()
+    }
+    fn at(s: &str) -> DateTime<Utc> {
+        parse_time(s).unwrap()
+    }
+    fn chk(env: &Envelope, now: &str, seen: bool, supported: &[&str]) -> Option<&'static str> {
+        check(env, "acme", "laptop-7", at(now), &|_| seen, supported, 60)
+    }
+
+    #[test]
+    fn accepts_an_envelope_signed_by_the_python_implementation() {
+        let env = verify(ENV.as_bytes(), &hex::decode(SIG).unwrap(), &trust()).expect("python-signed envelope must verify");
+        assert_eq!(env.command_id, "11111111-2222-3333-4444-555555555555");
+        assert_eq!(env.parameters["echo"], "héllo \"q\" ☃");
+        assert_eq!(env.policy_version, 3);
+    }
+
+    #[test]
+    fn rejects_every_kind_of_tampering_and_misconfiguration() {
+        let sig = hex::decode(SIG).unwrap();
+        assert!(verify(ENV.replace("ping", "isolate_network").as_bytes(), &sig, &trust()).is_none());
+        assert!(verify(ENV.replace("\"acme\"", "\"evil\"").as_bytes(), &sig, &trust()).is_none());
+        let mut bad = sig.clone();
+        bad[10] ^= 1;
+        assert!(verify(ENV.as_bytes(), &bad, &trust()).is_none());
+        assert!(verify(ENV.as_bytes(), &sig[..63], &trust()).is_none());
+        assert!(verify(ENV.as_bytes(), &sig, &Trust::new()).is_none());
+        let two_algs = parse_trust(&format!(r#"{{"vec-key":{{"ed25519":"{PUB}","ml-dsa-65":"00"}}}}"#)).unwrap();
+        assert!(verify(ENV.as_bytes(), &sig, &two_algs).is_none());
+        let other = parse_trust(r#"{"vec-key":{"ed25519":"0000000000000000000000000000000000000000000000000000000000000000"}}"#).unwrap();
+        assert!(verify(ENV.as_bytes(), &sig, &other).is_none());
+        for junk in [&b""[..], b"{", b"\xff\xfe", b"[]", b"{\"v\":1}"] {
+            assert!(verify(junk, &sig, &trust()).is_none());
+        }
+        // a validly signed envelope from a signer that is not trusted
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let signed = sk.sign(ENV.as_bytes()).to_bytes();
+        assert!(verify(ENV.as_bytes(), &signed, &trust()).is_none());
+    }
+
+    #[test]
+    fn agent_side_checks_match_the_python_reference() {
+        let env = verify(ENV.as_bytes(), &hex::decode(SIG).unwrap(), &trust()).unwrap();
+        let ok = ["ping"];
+        assert_eq!(chk(&env, "2026-01-01T00:05:00Z", false, &ok), None);
+        assert_eq!(check(&env, "other", "laptop-7", at("2026-01-01T00:05:00Z"), &|_| false, &ok, 60), Some("wrong_target"));
+        assert_eq!(check(&env, "acme", "other", at("2026-01-01T00:05:00Z"), &|_| false, &ok, 60), Some("wrong_target"));
+        assert_eq!(chk(&env, "2026-01-01T00:05:00Z", true, &ok), Some("replayed"));
+        assert_eq!(chk(&env, "2026-01-01T00:20:00Z", false, &ok), Some("expired"));
+        assert_eq!(chk(&env, "2025-12-31T23:00:00Z", false, &ok), Some("not_yet_valid"));
+        assert_eq!(chk(&env, "2025-12-31T23:59:30Z", false, &ok), None); // inside the 60 s skew
+        assert_eq!(chk(&env, "2026-01-01T00:05:00Z", false, &["report_status"]), Some("unsupported_action"));
+    }
+}
