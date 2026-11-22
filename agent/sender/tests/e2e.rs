@@ -38,6 +38,9 @@ impl Ingest for Mock {
         let mut s = self.0.lock().unwrap();
         if s.fail_next > 0 { s.fail_next -= 1; return Err(Status::unavailable("broker down")); }
         let evs = req.into_inner().events;
+        if evs.iter().any(|e| e.attributes.contains_key("poison")) {
+            return Err(Status::invalid_argument("event: too many attributes or an attribute is too large"));
+        }
         let last = evs.last().unwrap().monotonic_sequence;
         s.batches.push(evs.iter().map(|e| (e.monotonic_sequence, e.event_id.clone(), e.priority)).collect());
         if s.non_durable_next > 0 {
@@ -85,7 +88,7 @@ fn outbox_persists_and_acks_only_through_sequence() {
     // a different boot's ack must not delete this boot's records
     assert_eq!(o.ack_through("boot-B", 100).unwrap(), 0);
     // new boot: old records drain first, then sequence restarts at 1
-    let o2 = Outbox::open(d.path(), "boot-B").unwrap();
+    let o2 = Outbox::open(d.path(), "boot-C").unwrap();
     assert_eq!(o2.push(json!({"type":"exec"})).unwrap(), 1);
     assert!(o2.peek_batch(10).iter().all(|r| r.boot_id == "boot-A"), "a batch never mixes boots");
 }
@@ -214,4 +217,90 @@ fn buffered_push_survives_reopen_after_sync() {
     let o = Outbox::open(d.path(), "b").unwrap();
     assert_eq!(o.len(), 100);
     assert_eq!(o.push(json!({"type":"exec"})).unwrap(), 101);
+}
+
+#[test]
+fn restart_in_same_boot_never_reuses_sequence_numbers() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Outbox::open(d.path(), "b").unwrap();
+    for _ in 0..3 { o.push(json!({"type":"exec"})).unwrap(); }
+    o.ack_through("b", 3).unwrap();
+    drop(o);
+    let o = Outbox::open(d.path(), "b").unwrap();
+    assert_eq!(o.len(), 0);
+    assert_eq!(o.push(json!({"type":"exec"})).unwrap(), 4, "gateway would drop a reused sequence as a replay");
+}
+
+#[test]
+fn compaction_keeps_live_records_and_sequence_floor() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Outbox::open(d.path(), "b").unwrap();
+    o.set_compact_threshold(10);
+    for _ in 0..50 { o.push(json!({"type":"exec"})).unwrap(); }
+    for s in (5..=40).step_by(5) { o.ack_through("b", s).unwrap(); }
+    drop(o);
+    let size = std::fs::metadata(d.path().join("outbox.log")).unwrap().len();
+    let o = Outbox::open(d.path(), "b").unwrap();
+    let left: Vec<u64> = o.peek_batch(100).iter().map(|r| r.seq).collect();
+    assert_eq!(left, (41..=50).collect::<Vec<_>>());
+    assert_eq!(o.push(json!({"type":"exec"})).unwrap(), 51);
+    assert!(size < 50 * 120, "file was compacted ({size} bytes)");
+}
+
+#[test]
+fn cap_drops_standard_but_never_critical() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Outbox::open(d.path(), "b").unwrap();
+    o.set_max_live(5);
+    for _ in 0..10 { o.push_with(json!({"type":"exec"}), false).unwrap(); }
+    assert_eq!(o.len(), 5);
+    assert_eq!(o.dropped(), 5);
+    o.push_with(json!({"type":"credential_dump"}), true).unwrap();
+    assert_eq!(o.len(), 6);
+}
+
+#[tokio::test]
+async fn poison_event_is_quarantined_and_does_not_block_the_rest() {
+    let p = pki();
+    let (url, st) = start(&p, true).await;
+    let d = tempfile::tempdir().unwrap();
+    let o = Outbox::open(d.path(), "b").unwrap();
+    for i in 0..5 {
+        let ev = if i == 2 { json!({"type":"tls_client_hello","poison":"x"}) } else { json!({"type":"exec","i":i}) };
+        o.push(ev).unwrap();
+    }
+    let mut c = cfg(&p, &url, true);
+    c.batch_size = 100;
+    let mut client = connect(&c).await.unwrap();
+    assert_eq!(drain(&o, &mut client, &c).await.unwrap(), 5);
+    assert!(o.is_empty(), "nothing left blocking the outbox");
+    assert_eq!(o.rejected(), 1);
+    let rej = std::fs::read_to_string(d.path().join("rejected.log")).unwrap();
+    assert_eq!(rej.lines().count(), 1);
+    assert!(rej.contains("too many attributes"));
+    let got: Vec<u64> = st.lock().unwrap().batches.iter().flatten().map(|e| e.0).collect();
+    assert_eq!(got, vec![1, 2, 4, 5]);
+}
+
+#[test]
+fn lane_marker_from_agent_routes_critical_and_is_not_an_attribute() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Outbox::open(d.path(), "b").unwrap();
+    o.push(json!({"type":"exec","pid":1,"lane":"critical"})).unwrap();
+    let r = o.peek_batch(1);
+    let e = mapper::map_event(&r[0], "linux");
+    assert_eq!(e.priority, Priority::Critical as i32);
+    assert!(!e.attributes.contains_key("lane"));
+}
+
+#[test]
+fn lost_state_with_time_floor_never_goes_backwards() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Outbox::open_with_floor(d.path(), "b", 1_000_000).unwrap();
+    for _ in 0..3 { o.push(json!({"type":"exec"})).unwrap(); }
+    o.ack_through("b", 1_000_002).unwrap();
+    drop(o);
+    std::fs::remove_file(d.path().join("outbox.log")).unwrap(); // state lost, same boot
+    let o = Outbox::open_with_floor(d.path(), "b", 2_000_000).unwrap();
+    assert_eq!(o.push(json!({"type":"exec"})).unwrap(), 2_000_000);
 }

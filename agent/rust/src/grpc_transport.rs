@@ -19,7 +19,12 @@ fn env(k: &str) -> Result<String> {
 
 pub fn start() -> Result<Arc<Outbox>> {
     let dir = std::env::var("GHOST_OUTBOX_DIR").unwrap_or_else(|_| "/var/lib/ghostit/outbox-v2".into());
-    let outbox = Arc::new(Outbox::open(Path::new(&dir), &linux_boot_id())?);
+    // sequence floor = now in microseconds: never reuses numbers the gateway has already seen
+    let floor = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(1);
+    let outbox = Arc::new(Outbox::open_with_floor(Path::new(&dir), &linux_boot_id(), floor)?);
     let cfg = sender::Config {
         endpoint: env("GHOST_GW_URL")?,
         domain: env("GHOST_GW_DOMAIN")?,
@@ -49,4 +54,13 @@ pub fn push(outbox: &Outbox, event: Value) {
     if let Err(e) = tokio::task::block_in_place(|| outbox.push_with(event, critical)) {
         tracing::error!(error = %e, "gRPC outbox write failed -- event lost");
     }
+}
+
+/// Event from the agent's critical ring buffer: tagged so the mapper routes it to
+/// the critical lane whatever its type is called.
+pub fn push_critical(outbox: &Outbox, mut event: Value) {
+    if let Value::Object(m) = &mut event {
+        m.insert("lane".to_string(), Value::String("critical".to_string()));
+    }
+    push(outbox, event);
 }

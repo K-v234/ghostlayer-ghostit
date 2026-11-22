@@ -234,6 +234,15 @@ impl PipelineForwarder {
         Ok(())
     }
 
+    /// Event from the agent's critical ring buffer (exec, privilege, memory).
+    pub async fn forward_critical(&mut self, event: Value) -> Result<()> {
+        if let Some(ob) = &self.grpc {
+            crate::grpc_transport::push_critical(ob, event);
+            return Ok(());
+        }
+        self.forward(event).await
+    }
+
     pub async fn flush(&mut self) -> Result<()> {
         if self.grpc.is_some() {
             return Ok(());

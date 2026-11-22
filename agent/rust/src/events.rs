@@ -334,7 +334,7 @@ pub async fn run_event_loop(
         loop {
             match rx_critical.try_recv() {
                 Ok(event) => {
-                    pipeline.forward(event).await?;
+                    pipeline.forward_critical(event).await?;
                     count += 1;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,

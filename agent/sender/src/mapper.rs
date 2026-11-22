@@ -24,6 +24,10 @@ fn to_ns(x: f64) -> u64 {
 }
 
 pub fn is_critical(v: &Value) -> bool {
+    // the agent marks events that came from its critical ring buffer with lane=critical
+    if first_str(v, &["lane"]) == Some("critical") {
+        return true;
+    }
     let ty = first_str(v, &["event_type", "type"]).unwrap_or("");
     CRITICAL_TYPES.contains(&ty)
         || first_str(v, &["severity"]).map_or(false, |s| s.eq_ignore_ascii_case("critical"))
@@ -42,7 +46,7 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
 
     let known = [
         "event_type", "type", "pid", "ppid", "comm", "process", "exe", "exe_path", "cmdline",
-        "uid", "user", "username", "timestamp", "ts",
+        "uid", "user", "username", "timestamp", "ts", "lane",
     ];
     let mut attributes = HashMap::new();
     if let Some(obj) = v.as_object() {

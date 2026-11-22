@@ -40,3 +40,6 @@ agent-releases/api_keys.json
 data/model_keys/
 data/tenancy.json
 agent/sender/target/
+agent/ebpf/vmlinux.h
+agent/ebpf/*.bpf.o
+agent/ebpf/ghost_agent

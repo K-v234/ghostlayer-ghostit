@@ -49,8 +49,39 @@ pub async fn connect(cfg: &Config) -> Result<IngestClient<Channel>, SendError> {
     Ok(IngestClient::new(ch))
 }
 
+enum Outcome {
+    Done(usize),
+    Rejected(String), // permanent: the gateway will never accept this content
+}
+
+async fn send_once(
+    outbox: &Outbox,
+    client: &mut IngestClient<Channel>,
+    cfg: &Config,
+    recs: &[crate::outbox::Record],
+) -> Result<Outcome, SendError> {
+    let boot = recs[0].boot_id.clone();
+    let batch = EventBatch { events: recs.iter().map(|r| map_event(r, &cfg.platform)).collect() };
+    match client.send_batch(batch).await {
+        Ok(resp) => {
+            let ack = resp.into_inner();
+            if !ack.durable {
+                return Err(SendError::NotDurable);
+            }
+            // never trust an ack beyond what this batch contained
+            let last = recs.last().unwrap().seq;
+            let through = ack.accepted_through_sequence.min(last);
+            outbox.ack_through(&boot, through).map(Outcome::Done).map_err(SendError::Io)
+        }
+        Err(st) if st.code() == tonic::Code::InvalidArgument => Ok(Outcome::Rejected(st.message().to_string())),
+        Err(st) => Err(SendError::Rpc(st)),
+    }
+}
+
 /// Sends one batch. Records are removed only up to the sequence the gateway
-/// confirmed as durable. Returns the number of records removed.
+/// confirmed as durable. A permanently rejected batch is split so one bad event
+/// can never block the others: the bad event goes to rejected.log and is skipped.
+/// Transient errors (unavailable, not durable, ...) leave everything in place.
 pub async fn send_one_batch(
     outbox: &Outbox,
     client: &mut IngestClient<Channel>,
@@ -60,16 +91,29 @@ pub async fn send_one_batch(
     if recs.is_empty() {
         return Ok(0);
     }
-    let boot = recs[0].boot_id.clone();
-    let batch = EventBatch { events: recs.iter().map(|r| map_event(r, &cfg.platform)).collect() };
-    let ack = client.send_batch(batch).await.map_err(SendError::Rpc)?.into_inner();
-    if !ack.durable {
-        return Err(SendError::NotDurable);
+    match send_once(outbox, client, cfg, &recs).await? {
+        Outcome::Done(n) => Ok(n),
+        Outcome::Rejected(first_reason) => {
+            let mut removed = 0;
+            let mut reason = first_reason;
+            if recs.len() > 1 {
+                for r in &recs {
+                    match send_once(outbox, client, cfg, std::slice::from_ref(r)).await? {
+                        Outcome::Done(n) => removed += n,
+                        Outcome::Rejected(why) => {
+                            outbox.dead_letter(r, &why).map_err(SendError::Io)?;
+                            removed += outbox.ack_through(&r.boot_id, r.seq).map_err(SendError::Io)?;
+                        }
+                    }
+                }
+            } else {
+                outbox.dead_letter(&recs[0], &reason).map_err(SendError::Io)?;
+                removed += outbox.ack_through(&recs[0].boot_id, recs[0].seq).map_err(SendError::Io)?;
+                reason.clear();
+            }
+            Ok(removed)
+        }
     }
-    // never trust an ack beyond what this batch contained
-    let last = recs.last().unwrap().seq;
-    let through = ack.accepted_through_sequence.min(last);
-    outbox.ack_through(&boot, through).map_err(SendError::Io)
 }
 
 /// Drains the outbox completely, or returns the first error (records stay).
