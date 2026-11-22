@@ -5,13 +5,13 @@ COPY alert-engine/ ./alert-engine/
 COPY detectors/ ./detectors/
 COPY causal-engine/ ./causal-engine/
 COPY lanes/ ./lanes/
+COPY db/ ./db/
 COPY gateway/proto/ ./proto/
-RUN pip install --no-cache-dir requests duckdb pytz numpy scikit-learn redis confluent-kafka==2.5.3 grpcio-tools \
+RUN pip install --no-cache-dir requests duckdb pytz "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" numpy scikit-learn redis confluent-kafka==2.5.3 grpcio-tools \
  && python -m grpc_tools.protoc -I proto --python_out=lanes proto/ingest.proto \
  && pip uninstall -y grpcio-tools grpcio
-ENV PYTHONPATH=/app/lanes
+ENV PYTHONPATH=/app/lanes:/app/db
 ENV CHAIN_STATE_PATH=/data/chain_state.json
-ENV INCIDENTS_DB_PATH=/data/ghostit_incidents.duckdb
 ENV CORTEX_DB_PATH=/data/cortex.duckdb
 ENV TEMPORAL_DB_PATH=/data/temporal_memory.duckdb
 ENV THRESHOLDS_DB_PATH=/data/adaptive_thresholds.duckdb

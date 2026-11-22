@@ -136,18 +136,13 @@ class AlertCorrelator:
     def _close_stale_incidents(self):
         """Close open incidents from previous sessions older than 4 hours."""
         try:
-            from datetime import datetime, timezone, timedelta
-            import duckdb, os
-            db_path = os.environ.get("INCIDENTS_DB_PATH",
-                os.path.expanduser("~/ghostlayer/data/ghostit_incidents.duckdb"))
-            cutoff = datetime.now(timezone.utc) - timedelta(hours=4)
-            with duckdb.connect(db_path) as con:
-                result = con.execute(
-                    "UPDATE incidents SET closed=TRUE, updated_at=? WHERE closed=FALSE AND created_at < ?",
-                    [datetime.now(timezone.utc), cutoff]
-                )
-        except Exception:
-            pass
+            n = self._store.close_stale(4)
+            if n:
+                import logging
+                logging.getLogger(__name__).info("closed %d stale incidents from earlier sessions", n)
+        except Exception as ex:
+            import logging
+            logging.getLogger(__name__).warning("stale-incident cleanup skipped: %s", ex)
 
     def stop(self): self._running=False; self._flush_all()
 

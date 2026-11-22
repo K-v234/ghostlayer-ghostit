@@ -30,5 +30,14 @@ services:
       timeout: 3s
       retries: 20
 
+  # Services that use PostgreSQL: connection settings + wait until it is healthy.
+  detection:
+    environment:
+      GHOST_PG_HOST: postgres
+      GHOST_PG_PASSWORD: ${GHOST_PG_PASSWORD:?set GHOST_PG_PASSWORD in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
 volumes:
   ghostit-pg-data:
