@@ -18,6 +18,27 @@ fn first_u64(v: &Value, keys: &[&str]) -> Option<u64> {
     keys.iter().find_map(|k| v.get(*k).and_then(Value::as_u64))
 }
 
+// Gateway validation limits (gateway/src/main.rs). Anything above them is clipped here
+// so one oversized field never costs the whole event.
+const MAX_ATTRS: usize = 64;
+const MAX_KEY: usize = 64;
+const MAX_VALUE: usize = 1024;
+const MAX_EVENT_TYPE: usize = 64;
+const MAX_COMM: usize = 256;
+const MAX_EXE: usize = 4096;
+const MAX_CMDLINE: usize = 8192;
+const MAX_USER: usize = 256;
+
+/// Clips to at most `max` bytes on a char boundary.
+fn clip(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut n = max;
+        while !s.is_char_boundary(n) { n -= 1; }
+        s.truncate(n);
+    }
+    s
+}
+
 fn to_ns(x: f64) -> u64 {
     let ns = if x > 1e17 { x } else if x > 1e14 { x * 1e3 } else if x > 1e11 { x * 1e6 } else { x * 1e9 };
     ns as u64
@@ -49,6 +70,8 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
         "uid", "user", "username", "timestamp", "ts", "lane",
     ];
     let mut attributes = HashMap::new();
+    let mut truncated: Vec<(String, usize)> = Vec::new();
+    let mut dropped = 0usize;
     if let Some(obj) = v.as_object() {
         for (k, val) in obj {
             if known.contains(&k.as_str()) {
@@ -59,8 +82,23 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
                 Value::Null => continue,
                 other => other.to_string(),
             };
-            attributes.insert(k.clone(), s);
+            if attributes.len() >= MAX_ATTRS - 4 {
+                dropped += 1; // keep room for the bookkeeping attributes below
+                continue;
+            }
+            let key = clip(k.clone(), MAX_KEY);
+            if s.len() > MAX_VALUE {
+                truncated.push((key.clone(), s.len()));
+            }
+            attributes.insert(key, clip(s, MAX_VALUE));
         }
+    }
+    // record what was clipped so downstream knows the value is incomplete
+    for (k, orig) in truncated.into_iter().take(3) {
+        attributes.insert(clip(format!("{}_orig_len", k), MAX_KEY), orig.to_string());
+    }
+    if dropped > 0 {
+        attributes.insert("attrs_dropped".to_string(), dropped.to_string());
     }
 
     Event {
@@ -74,20 +112,20 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
         event_time_ns: time_ns,
         ingest_time_ns: 0,
         source_platform: platform.to_string(),
-        event_type,
+        event_type: clip(event_type, MAX_EVENT_TYPE),
         priority: if is_critical(v) { Priority::Critical } else { Priority::Standard } as i32,
         process: Some(ProcessIdentity {
             pid: first_u64(v, &["pid"]).unwrap_or(0) as u32,
             start_time_ns: 0,
             ppid: first_u64(v, &["ppid"]).unwrap_or(0) as u32,
             parent_start_time_ns: 0,
-            comm: first_str(v, &["comm", "process"]).unwrap_or("").to_string(),
-            exe_path: first_str(v, &["exe", "exe_path"]).unwrap_or("").to_string(),
-            cmdline: first_str(v, &["cmdline"]).unwrap_or("").to_string(),
+            comm: clip(first_str(v, &["comm", "process"]).unwrap_or("").to_string(), MAX_COMM),
+            exe_path: clip(first_str(v, &["exe", "exe_path"]).unwrap_or("").to_string(), MAX_EXE),
+            cmdline: clip(first_str(v, &["cmdline"]).unwrap_or("").to_string(), MAX_CMDLINE),
         }),
         user: Some(UserSession {
             uid: first_u64(v, &["uid"]).unwrap_or(0) as u32,
-            user: first_str(v, &["user", "username"]).unwrap_or("").to_string(),
+            user: clip(first_str(v, &["user", "username"]).unwrap_or("").to_string(), MAX_USER),
             session_id: String::new(),
         }),
         attributes,

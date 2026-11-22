@@ -304,3 +304,21 @@ fn lost_state_with_time_floor_never_goes_backwards() {
     let o = Outbox::open_with_floor(d.path(), "b", 2_000_000).unwrap();
     assert_eq!(o.push(json!({"type":"exec"})).unwrap(), 2_000_000);
 }
+
+#[test]
+fn oversized_fields_are_clipped_to_gateway_limits_not_rejected() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Outbox::open(d.path(), "b").unwrap();
+    let hello = "ab".repeat(2048); // the real tls_client_hello case: 4096 hex chars
+    let mut ev = json!({"type":"tls_client_hello","pid":1,"comm":"curl","file":hello,"daddr":"1.2.3.4"});
+    for i in 0..100 { ev[format!("zz_extra_{i}")] = json!("v"); }
+    ev[ "k".repeat(200) ] = json!("é".repeat(900)); // multi-byte value > 1024 bytes
+    o.push(ev).unwrap();
+    let e = mapper::map_event(&o.peek_batch(1)[0], "linux");
+    assert!(e.attributes.len() <= 64);
+    assert!(e.attributes.iter().all(|(k, v)| k.len() <= 64 && v.len() <= 1024));
+    assert_eq!(e.attributes.get("file").unwrap().len(), 1024);
+    assert_eq!(e.attributes.get("file_orig_len").unwrap(), "4096");
+    assert!(e.attributes.contains_key("attrs_dropped"));
+    assert_eq!(e.process.unwrap().comm, "curl");
+}
