@@ -1,0 +1,18 @@
+{
+  "capsule_id": "gcrf.pipeline.consumer_lag.recover",
+  "version": "1.0.0",
+  "signer": "ghost-recovery-release-key",
+  "scope": {"component": "pipeline_consumer", "classifications": ["benign_failure"]},
+  "causal_signature": ["consumer_lag_high", "consumer_stalled"],
+  "preconditions": ["broker_reachable", "critical_lane_unaffected"],
+  "risk_envelope": {"max_blast_radius": 1, "autonomy_tier": 1},
+  "actions": [
+    {"type": "restart_consumer", "idempotent": true, "timeout_seconds": 60}
+  ],
+  "rollback": "none_required_no_state_changed_before_commit",
+  "verification": ["lag_below_threshold", "no_offset_gap", "consumer_group_active"],
+  "min_independent_witnesses": 2,
+  "evidence_contract": ["before_after_committed_offsets", "command_ids", "witness_results"],
+  "recovery_budget": {"max_attempts": 2, "cooldown_seconds": 300, "lease_ttl_seconds": 120},
+  "approval_tier": "policy_defined"
+}

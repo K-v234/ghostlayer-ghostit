@@ -1,0 +1,53 @@
+{
+  "manifest": {
+    "actions": [
+      {
+        "idempotent": true,
+        "timeout_seconds": 60,
+        "type": "restart_consumer"
+      }
+    ],
+    "approval_tier": "policy_defined",
+    "capsule_id": "gcrf.pipeline.consumer_lag.recover",
+    "causal_signature": [
+      "consumer_lag_high",
+      "consumer_stalled"
+    ],
+    "evidence_contract": [
+      "before_after_committed_offsets",
+      "command_ids",
+      "witness_results"
+    ],
+    "min_independent_witnesses": 2,
+    "preconditions": [
+      "broker_reachable",
+      "critical_lane_unaffected"
+    ],
+    "recovery_budget": {
+      "cooldown_seconds": 300,
+      "lease_ttl_seconds": 120,
+      "max_attempts": 2
+    },
+    "risk_envelope": {
+      "autonomy_tier": 1,
+      "max_blast_radius": 1
+    },
+    "rollback": "none_required_no_state_changed_before_commit",
+    "scope": {
+      "classifications": [
+        "benign_failure"
+      ],
+      "component": "pipeline_consumer"
+    },
+    "signer": "ghost-recovery-release-key",
+    "verification": [
+      "lag_below_threshold",
+      "no_offset_gap",
+      "consumer_group_active"
+    ],
+    "version": "1.0.0"
+  },
+  "signatures": {
+    "ed25519": "b9f07e42ec8e40187643b3eb7004db052e6c9333fa11ea76a4ea92c9c0ba60ca15f7dc7ee7d8bc210778d856cc86c5576ba9fd8f3a4884d676ea42ce93e9b301"
+  }
+}

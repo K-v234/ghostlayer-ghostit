@@ -1,0 +1,61 @@
+"""GCRF controller: observes the configured resources, runs recovery transactions, resumes approved ones.
+Environment: GCRF_RESOURCES (JSON list), GCRF_POLL_S (30), GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED (false = simulation).
+Example resource: {"tenant":"default","kind":"consumer","group":"ghost-detection-v1-standard","topic":"ghost.events.v2",
+                   "critical_group":"ghost-detection-v1-critical","critical_topic":"ghost.events.critical.v2"}"""
+import json
+import logging
+import os
+import time
+
+from . import engine as E
+from . import store
+from .adapters import ConsumerLagAdapter, RedpandaProbe
+
+log = logging.getLogger("gcrf")
+ALIVE = os.environ.get("GCRF_ALIVE_FILE", "/tmp/gcrf-alive")
+
+
+def build(resources):
+    probe = RedpandaProbe()
+    out = {}
+    for r in resources:
+        if r.get("kind") != "consumer":
+            raise SystemExit("unknown resource kind: %r" % r.get("kind"))
+        key = "consumer:%s:%s" % (r["group"], r["topic"])
+        out[key] = (r.get("tenant", "default"), ConsumerLagAdapter(
+            probe, r["group"], r["topic"], r.get("critical_group"), r.get("critical_topic")))
+    return out
+
+
+def cycle(eng, adapters, last):
+    for key, (tenant, adapter) in adapters.items():
+        res = eng.run(tenant, key, adapter)
+        if last.get(key) != (res.outcome, res.reason):
+            log.info("%s -> %s %s", key, res.outcome, res.reason)
+            last[key] = (res.outcome, res.reason)
+    for rec in store.approved_recoveries():
+        pair = adapters.get(rec["resource"])
+        if pair:
+            res = eng.resume(str(rec["recovery_id"]), pair[1])
+            log.info("approved recovery %s -> %s", rec["recovery_id"], res.outcome)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [gcrf] %(levelname)s %(message)s")
+    adapters = build(json.loads(os.environ.get("GCRF_RESOURCES", "[]")))
+    eng = E.Engine()
+    log.info("GCRF started: %d resource(s), %s, trusted signers: %s", len(adapters),
+             "SIMULATION (nothing is executed)" if eng.simulate else "ACTIONS ENABLED", sorted(eng.trust))
+    last, poll = {}, float(os.environ.get("GCRF_POLL_S", 30))
+    while True:
+        try:
+            eng.reconcile()
+            cycle(eng, adapters, last)
+        except Exception as e:
+            log.error("cycle failed (will retry): %s", e)
+        open(ALIVE, "w").write(str(time.time()))
+        time.sleep(poll)
+
+
+if __name__ == "__main__":
+    main()
