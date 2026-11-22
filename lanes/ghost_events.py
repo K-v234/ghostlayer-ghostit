@@ -10,7 +10,7 @@ import ingest_pb2 as pb
 
 NUMERIC_ATTRS = ("pid", "ppid", "uid", "gid", "dport", "sport")
 PIPELINE_KEYS = ("pid", "ppid", "uid", "gid", "comm", "args", "path", "type", "ts",
-                 "score", "daddr", "dport", "source_ip", "file", "host")
+                 "score", "daddr", "dport", "source_ip", "file", "host", "machine_id")
 
 
 def decode(raw):
@@ -31,6 +31,7 @@ def event_to_legacy(ev, event_id):
         "ts": ev.event_time_ns,
         "received_at": ev.ingest_time_ns // 1_000_000_000,
         "host": ev.endpoint_id,
+        "machine_id": ev.endpoint_id,
         "customer_id": ev.tenant_id,
         "source_platform": ev.source_platform,
         "event_uuid": ev.event_id,

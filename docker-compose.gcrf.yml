@@ -1,7 +1,9 @@
 # GCRF controller (Ghost Causal Recovery Fabric). Add to the compose file list:
 #   docker compose -f docker-compose.yml -f docker-compose.blueprint.yml -f docker-compose.postgres.yml \
-#                  -f docker-compose.clickhouse.yml -f docker-compose.gcrf.yml ...
+#                  -f docker-compose.clickhouse.yml -f docker-compose.gcrf.yml -f docker-compose.control.yml
 # Starts in SIMULATION mode: stages 1-5 run for real, repairs are planned and recorded, nothing is executed.
+# Endpoint repairs are commands signed with the COMMAND key (GCRF_COMMAND_KEY_FILE, read-only mount) and queued
+# through the command store, so tenant policy and the audit trail apply. Without that file GCRF cannot act on endpoints.
 services:
   gcrf:
     build:
@@ -9,16 +11,23 @@ services:
       dockerfile: docker/Dockerfile.gcrf
     container_name: ghostit-gcrf
     restart: unless-stopped
-    user: "10001:10001"
+    user: "${CONTROL_USER:-10001:10001}"
     mem_limit: 192m
     environment:
       GHOST_PG_HOST: postgres
       GHOST_PG_PASSWORD: ${GHOST_PG_PASSWORD:?set GHOST_PG_PASSWORD in .env}
       GHOST_BROKERS: redpanda:9092
-      GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED: "false"
-      GCRF_POLL_S: "30"
+      GHOST_CH_HOST: clickhouse
+      GHOST_CH_PASSWORD: ${GHOST_CH_PASSWORD:?set GHOST_CH_PASSWORD in .env}
+      GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED: "${GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED:-false}"
+      GCRF_COMMAND_KEY_FILE: /run/gcrf/command.key
+      GCRF_COMMAND_SIGNER: ghost-command-key-1
+      GCRF_SILENCE_S: "${GCRF_SILENCE_S:-120}"
+      GCRF_POLL_S: "${GCRF_POLL_S:-30}"
       GCRF_LAG_THRESHOLD: "${GCRF_LAG_THRESHOLD:-5000}"
-      GCRF_RESOURCES: '[{"kind":"consumer","tenant":"default","group":"ghost-detection-v1-standard","topic":"ghost.events.v2","critical_group":"ghost-detection-v1-critical","critical_topic":"ghost.events.critical.v2"}]'
+      GCRF_RESOURCES: '[{"kind":"consumer","tenant":"default","group":"ghost-detection-v1-standard","topic":"ghost.events.v2","critical_group":"ghost-detection-v1-critical","critical_topic":"ghost.events.critical.v2"},{"kind":"endpoint","tenant":"customer-test-001","endpoint":"vm-test"}]'
+    volumes:
+      - ${GCRF_COMMAND_KEY_FILE:?set GCRF_COMMAND_KEY_FILE in .env (absolute path of the command key)}:/run/gcrf/command.key:ro
     depends_on:
       postgres:
         condition: service_healthy

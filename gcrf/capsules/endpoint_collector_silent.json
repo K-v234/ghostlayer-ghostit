@@ -1,0 +1,18 @@
+{
+  "capsule_id": "gcrf.endpoint.collector_silent.recover",
+  "version": "1.0.0",
+  "signer": "ghost-recovery-release-key",
+  "scope": {"component": "endpoint_agent", "classifications": ["benign_failure"]},
+  "causal_signature": ["telemetry_silent", "agent_alive", "collector_unhealthy"],
+  "preconditions": ["agent_reachable", "restart_allowed_by_policy"],
+  "risk_envelope": {"max_blast_radius": 1, "autonomy_tier": 1},
+  "actions": [
+    {"type": "restart_collector", "idempotent": true, "timeout_seconds": 60}
+  ],
+  "rollback": "none_required_restart_leaves_no_state_to_restore",
+  "verification": ["collector_attached", "fresh_telemetry", "channel_roundtrip"],
+  "min_independent_witnesses": 2,
+  "evidence_contract": ["probe_result", "command_ids", "witness_results"],
+  "recovery_budget": {"max_attempts": 2, "cooldown_seconds": 300, "lease_ttl_seconds": 180},
+  "approval_tier": "policy_defined"
+}

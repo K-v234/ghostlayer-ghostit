@@ -12,11 +12,12 @@ from . import signing
 ACTIONS = {
     "ping": "read",
     "report_status": "read",
+    "probe_collector": "read",
     "restart_collector": "service",
     "isolate_network": "disruptive",
     "release_isolation": "disruptive",
 }
-DEFAULT_ALLOWED = ("ping", "report_status")      # with no active policy only read-only actions may be sent
+DEFAULT_ALLOWED = ("ping", "report_status", "probe_collector")      # with no active policy only read-only actions may be sent
 POLICY_NAME = "command-policy"
 MIN_TTL_S, MAX_TTL_S = 30, 86400
 MAX_RESULT_BYTES = 16384

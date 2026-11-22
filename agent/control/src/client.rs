@@ -88,7 +88,7 @@ pub fn identity_from_cert(cert_pem: &[u8], trust_domain: &str) -> Result<Identit
 }
 
 /// Decide and perform one command. Returns the outcome and result to report. Pure apart from the state file.
-pub fn process(
+pub async fn process(
     cmd: &crate::pb::Command,
     trust: &Trust,
     me: &Identity,
@@ -110,7 +110,7 @@ pub fn process(
     }
     let result = match envelope::check(&env, &me.tenant, &me.endpoint, now, &|id| store.contains(id), exec::SUPPORTED, SKEW_S) {
         Some(reason) => rejected(reason),
-        None => exec::execute(&env, agent_version, started),
+        None => exec::execute(&env, agent_version, started).await,
     };
     if let Err(e) = store.record(&env.command_id, result.0, &result.1) {
         error!(error = %e, "cannot persist execution state");
@@ -151,7 +151,7 @@ async fn session(cfg: &Config, me: &Identity, store: &mut Executed, started: Ins
         let cmds = client.poll_commands(PollRequest { max: 10 }).await.map_err(|s| format!("poll: {s}"))?.into_inner().commands;
         *backoff = Duration::from_secs(1);
         for c in cmds {
-            let (outcome, result_json) = process(&c, &cfg.trust, me, Utc::now(), store, &cfg.agent_version, started);
+            let (outcome, result_json) = process(&c, &cfg.trust, me, Utc::now(), store, &cfg.agent_version, started).await;
             info!(command_id = %c.command_id, outcome, "command processed");
             if let Err(s) = client.report_result(CommandResult { command_id: c.command_id.clone(), outcome, result_json }).await {
                 warn!(command_id = %c.command_id, error = %s, "result not delivered; it will be re-reported when the command is redelivered");
@@ -216,24 +216,24 @@ mod tests {
     fn now() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339("2026-01-01T00:05:00Z").unwrap().with_timezone(&Utc)
     }
-    fn run1(c: &Command, s: &mut Executed) -> (i32, String) {
-        process(c, &trust(), &me(), now(), s, "1.0", Instant::now())
+    async fn run1(c: &Command, s: &mut Executed) -> (i32, String) {
+        process(c, &trust(), &me(), now(), s, "1.0", Instant::now()).await
     }
 
-    #[test]
-    fn runs_a_valid_command_once_and_re_reports_the_stored_outcome_on_redelivery() {
+    #[tokio::test]
+    async fn runs_a_valid_command_once_and_re_reports_the_stored_outcome_on_redelivery() {
         let d = tempfile::tempdir().unwrap();
         let mut s = Executed::open(&d.path().join("e.log")).unwrap();
         let c = cmd("c1", &env_text("c1", "ping", "2026-01-01T00:15:00Z", "laptop-7"));
-        let first = run1(&c, &mut s);
+        let first = run1(&c, &mut s).await;
         assert_eq!(first, (Outcome::Succeeded as i32, r#"{"pong":"hi"}"#.to_string()));
-        assert_eq!(run1(&c, &mut s), first); // same outcome, not a rejection, and not executed again
+        assert_eq!(run1(&c, &mut s).await, first); // same outcome, not a rejection, and not executed again
         let mut reopened = Executed::open(&d.path().join("e.log")).unwrap(); // and it survives an agent restart
-        assert_eq!(run1(&c, &mut reopened), first);
+        assert_eq!(run1(&c, &mut reopened).await, first);
     }
 
-    #[test]
-    fn rejects_forged_expired_misdirected_and_unsupported_commands() {
+    #[tokio::test]
+    async fn rejects_forged_expired_misdirected_and_unsupported_commands() {
         let d = tempfile::tempdir().unwrap();
         let mut s = Executed::open(&d.path().join("e.log")).unwrap();
         let reason = |r: (i32, String)| {
@@ -243,20 +243,20 @@ mod tests {
         let good = env_text("c2", "ping", "2026-01-01T00:15:00Z", "laptop-7");
         let mut forged = cmd("c2", &good);
         forged.envelope = good.replace("ping", "report_status").into_bytes();
-        assert_eq!(reason(run1(&forged, &mut s)), "bad_signature");
+        assert_eq!(reason(run1(&forged, &mut s).await), "bad_signature");
         assert!(!s.contains("c2")); // a forgery is not recorded
-        assert_eq!(reason(run1(&cmd("other", &good), &mut s)), "id_mismatch");
-        assert_eq!(reason(run1(&cmd("c3", &env_text("c3", "ping", "2026-01-01T00:02:00Z", "laptop-7")), &mut s)), "expired");
-        assert_eq!(reason(run1(&cmd("c4", &env_text("c4", "ping", "2026-01-01T00:15:00Z", "someone-else")), &mut s)), "wrong_target");
-        assert_eq!(reason(run1(&cmd("c5", &env_text("c5", "isolate_network", "2026-01-01T00:15:00Z", "laptop-7")), &mut s)), "unsupported_action");
+        assert_eq!(reason(run1(&cmd("other", &good), &mut s).await), "id_mismatch");
+        assert_eq!(reason(run1(&cmd("c3", &env_text("c3", "ping", "2026-01-01T00:02:00Z", "laptop-7")), &mut s).await), "expired");
+        assert_eq!(reason(run1(&cmd("c4", &env_text("c4", "ping", "2026-01-01T00:15:00Z", "someone-else")), &mut s).await), "wrong_target");
+        assert_eq!(reason(run1(&cmd("c5", &env_text("c5", "isolate_network", "2026-01-01T00:15:00Z", "laptop-7")), &mut s).await), "unsupported_action");
         assert!(s.contains("c3") && s.contains("c5")); // legitimate refusals are recorded and re-reportable
     }
 
-    #[test]
-    fn report_status_returns_agent_facts() {
+    #[tokio::test]
+    async fn report_status_returns_agent_facts() {
         let d = tempfile::tempdir().unwrap();
         let mut s = Executed::open(&d.path().join("e.log")).unwrap();
-        let (o, j) = run1(&cmd("c6", &env_text("c6", "report_status", "2026-01-01T00:15:00Z", "laptop-7")), &mut s);
+        let (o, j) = run1(&cmd("c6", &env_text("c6", "report_status", "2026-01-01T00:15:00Z", "laptop-7")), &mut s).await;
         assert_eq!(o, Outcome::Succeeded as i32);
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
         assert_eq!((v["agent_version"].as_str(), v["platform"].as_str()), (Some("1.0"), Some("linux")));

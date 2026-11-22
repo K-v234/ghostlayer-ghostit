@@ -1,0 +1,54 @@
+{
+  "manifest": {
+    "actions": [
+      {
+        "idempotent": true,
+        "timeout_seconds": 60,
+        "type": "restart_collector"
+      }
+    ],
+    "approval_tier": "policy_defined",
+    "capsule_id": "gcrf.endpoint.collector_silent.recover",
+    "causal_signature": [
+      "telemetry_silent",
+      "agent_alive",
+      "collector_unhealthy"
+    ],
+    "evidence_contract": [
+      "probe_result",
+      "command_ids",
+      "witness_results"
+    ],
+    "min_independent_witnesses": 2,
+    "preconditions": [
+      "agent_reachable",
+      "restart_allowed_by_policy"
+    ],
+    "recovery_budget": {
+      "cooldown_seconds": 300,
+      "lease_ttl_seconds": 180,
+      "max_attempts": 2
+    },
+    "risk_envelope": {
+      "autonomy_tier": 1,
+      "max_blast_radius": 1
+    },
+    "rollback": "none_required_restart_leaves_no_state_to_restore",
+    "scope": {
+      "classifications": [
+        "benign_failure"
+      ],
+      "component": "endpoint_agent"
+    },
+    "signer": "ghost-recovery-release-key",
+    "verification": [
+      "collector_attached",
+      "fresh_telemetry",
+      "channel_roundtrip"
+    ],
+    "version": "1.0.0"
+  },
+  "signatures": {
+    "ed25519": "88412bf812f4a73e9228a1794fad7a506c1792881773b2b12198ee3885a884930cbb7355bf47e285611bce766f13803f9e39eb390ba84752ce7df542d259ef0f"
+  }
+}

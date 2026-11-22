@@ -10,6 +10,9 @@ import time
 from . import engine as E
 from . import store
 from .adapters import ConsumerLagAdapter, RedpandaProbe
+from .endpoint import EndpointAdapter
+from .executor import CommandChannel
+from .telemetry import ClickHouseTelemetry
 
 log = logging.getLogger("gcrf")
 ALIVE = os.environ.get("GCRF_ALIVE_FILE", "/tmp/gcrf-alive")
@@ -18,7 +21,13 @@ ALIVE = os.environ.get("GCRF_ALIVE_FILE", "/tmp/gcrf-alive")
 def build(resources):
     probe = RedpandaProbe()
     out = {}
+    channel, telemetry = CommandChannel.from_env(), ClickHouseTelemetry()
     for r in resources:
+        if r.get("kind") == "endpoint":
+            key = "endpoint:%s/%s" % (r["tenant"], r["endpoint"])
+            out[key] = (r["tenant"], EndpointAdapter(r["tenant"], r["endpoint"], channel, telemetry,
+                                                      silence_s=r.get("silence_s"), sustain=r.get("sustain", 2)))
+            continue
         if r.get("kind") != "consumer":
             raise SystemExit("unknown resource kind: %r" % r.get("kind"))
         key = "consumer:%s:%s" % (r["group"], r["topic"])

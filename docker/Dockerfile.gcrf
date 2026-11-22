@@ -1,7 +1,8 @@
 FROM python:3.11-slim
 WORKDIR /app
+RUN pip install --no-cache-dir --default-timeout=120 --retries 10 "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" cryptography "confluent-kafka==2.5.3"
 COPY gcrf/ ./gcrf/
+COPY control/ ./control/
 COPY db/ ./db/
-RUN pip install --no-cache-dir "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" cryptography "confluent-kafka==2.5.3"
 ENV PYTHONPATH=/app:/app/db
 CMD ["python3", "-m", "gcrf.service"]

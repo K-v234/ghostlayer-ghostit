@@ -7,5 +7,7 @@ pub mod client;
 pub mod envelope;
 pub mod exec;
 pub mod state;
+pub mod vitals;
 
 pub use client::{run, spawn_from_env, Config};
+pub use vitals::VITALS;

@@ -211,9 +211,12 @@ pub async fn run_event_loop(
     let (tx_standard, rx_standard) = mpsc::sync_channel::<serde_json::Value>(10000); // standard: drop if full
 
     // Spawn std thread for BPF polling (not async — avoids runtime conflict)
-    let tx_crit_clone = tx_critical.clone();
-    let tx_std_clone = tx_standard.clone();
-    std::thread::spawn(move || {
+    // One BPF session = load, attach, poll until asked to stop, detach. Restartable by the command channel.
+    fn bpf_session(
+        bpf_path: String,
+        tx_crit_clone: mpsc::SyncSender<serde_json::Value>,
+        tx_std_clone: mpsc::SyncSender<serde_json::Value>,
+    ) {
         let mut builder = ObjectBuilder::default();
         let mut obj = match builder.open_file(&bpf_path) {
             Ok(o) => match o.load() {
@@ -316,13 +319,25 @@ pub async fn run_event_loop(
         };
 
         info!("Ring buffer polling started");
+        ghostit_control::VITALS.collector_started(attached as u32);
         loop {
+            if ghostit_control::VITALS.stop_requested() {
+                info!("BPF session stopping: detaching programs");
+                break;
+            }
             if let Err(e) = rb.poll(Duration::from_millis(100)) {
                 error!("Poll error: {}", e);
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-    });
+        drop(rb);
+        drop(links);
+        ghostit_control::VITALS.collector_exited();
+    }
+    {
+        let (bp, tc, ts) = (bpf_path.clone(), tx_critical.clone(), tx_standard.clone());
+        std::thread::spawn(move || bpf_session(bp, tc, ts));
+    }
 
     // Async task: drain both channels and forward to pipeline
     // Critical channel drained first on every tick — exec, privilege, memory events
@@ -330,11 +345,23 @@ pub async fn run_event_loop(
     let mut count = 0u64;
 
     loop {
+        // restart_collector: wait for the old session to detach, then start a new one
+        if ghostit_control::VITALS.take_restart_request() {
+            info!("Collector restart requested");
+            for _ in 0..100 {
+                if !ghostit_control::VITALS.collector_up() { break; }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            ghostit_control::VITALS.clear_stop();
+            let (bp, tc, ts) = (bpf_path.clone(), tx_critical.clone(), tx_standard.clone());
+            std::thread::spawn(move || bpf_session(bp, tc, ts));
+        }
         // Drain critical channel first — always
         loop {
             match rx_critical.try_recv() {
                 Ok(event) => {
                     pipeline.forward_critical(event).await?;
+                    ghostit_control::VITALS.note_event();
                     count += 1;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -349,6 +376,7 @@ pub async fn run_event_loop(
             match rx_standard.try_recv() {
                 Ok(event) => {
                     pipeline.forward(event).await?;
+                    ghostit_control::VITALS.note_event();
                     count += 1;
                     if count % 1000 == 0 {
                         debug!(count, "Events forwarded");
