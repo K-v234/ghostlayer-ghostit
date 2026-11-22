@@ -13,6 +13,7 @@ use tracing_subscriber::EnvFilter;
 
 mod config;
 mod events;
+mod grpc_transport;
 mod pipeline;
 mod protection;
 mod updater;

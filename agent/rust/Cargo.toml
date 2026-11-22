@@ -29,6 +29,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # gRPC (C7)
 tonic = "0.12"
 prost = "0.13"
+ghostit-sender = { path = "../sender" }
 
 # Error handling
 anyhow = "1"

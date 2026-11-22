@@ -62,6 +62,7 @@ pub struct PipelineForwarder {
     outbox:           Arc<DurableOutbox>,
     customer_id:      String,
     api_key:          String,
+    grpc:             Option<Arc<ghostit_sender::outbox::Outbox>>,
 }
 
 impl PipelineForwarder {
@@ -73,6 +74,17 @@ impl PipelineForwarder {
         customer_id: String,
         api_key: String,
     ) -> Result<Self> {
+        if std::env::var("GHOST_TRANSPORT").as_deref() == Ok("grpc") {
+            let grpc = crate::grpc_transport::start()?;
+            info!("Transport: gRPC + mTLS gateway (GHOST_TRANSPORT=grpc)");
+            return Ok(Self {
+                host: host.to_string(), port, batch_size, flush_interval_ms,
+                batch: Arc::new(Mutex::new(Vec::new())),
+                stream: Arc::new(Mutex::new(None)),
+                outbox: Arc::new(DurableOutbox::new(PathBuf::from("/dev/null"))),
+                customer_id, api_key, grpc: Some(grpc),
+            });
+        }
         let outbox_path = std::env::var("GHOST_OUTBOX_PATH")
             .unwrap_or_else(|_| "/var/lib/ghostit/outbox.jsonl".to_string());
         let outbox = Arc::new(DurableOutbox::new(PathBuf::from(outbox_path)));
@@ -86,6 +98,7 @@ impl PipelineForwarder {
             outbox,
             customer_id,
             api_key,
+            grpc: None,
         };
 
         forwarder.connect().await;
@@ -203,6 +216,10 @@ impl PipelineForwarder {
     }
 
     pub async fn forward(&mut self, mut event: Value) -> Result<()> {
+        if let Some(ob) = &self.grpc {
+            crate::grpc_transport::push(ob, event);
+            return Ok(());
+        }
         if let Value::Object(ref mut map) = event {
             map.insert("customer_id".to_string(), Value::String(self.customer_id.clone()));
         }
@@ -218,6 +235,9 @@ impl PipelineForwarder {
     }
 
     pub async fn flush(&mut self) -> Result<()> {
+        if self.grpc.is_some() {
+            return Ok(());
+        }
         let mut batch = self.batch.lock().await;
         if batch.is_empty() {
             return Ok(());

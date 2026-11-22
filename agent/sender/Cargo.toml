@@ -1,0 +1,26 @@
+[package]
+name = "ghostit-sender"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "ghostit_sender"
+path = "src/lib.rs"
+
+[dependencies]
+tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-ring"] }
+prost = "0.13"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[build-dependencies]
+tonic-build = "0.13"
+protoc-bin-vendored = "3"
+
+[dev-dependencies]
+tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-ring", "router"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+rcgen = "0.13"
+tempfile = "3"
