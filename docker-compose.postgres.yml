@@ -1,0 +1,34 @@
+# PostgreSQL: incidents, endpoints, policies, commands (blueprint). Events/analytics go to ClickHouse.
+# Use together with the other files:
+#   docker compose -f docker-compose.yml -f docker-compose.blueprint.yml -f docker-compose.postgres.yml ...
+# The password comes from GHOST_PG_PASSWORD in .env (never committed).
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ghostit
+      POSTGRES_DB: ghostit
+      POSTGRES_PASSWORD: ${GHOST_PG_PASSWORD:?set GHOST_PG_PASSWORD in .env}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - effective_cache_size=512MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=60
+      - -c
+      - wal_compression=on
+    volumes:
+      - ghostit-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ghostit -d ghostit"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  ghostit-pg-data:
