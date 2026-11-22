@@ -227,11 +227,11 @@ class Shipping(Base):
 
     def test_odd_values_are_clamped_not_fatal(self):
         write_parquet(self.root, "2026/11/22/09/batch_odd.parquet",
-                      [ev(1, pid=-5, received_at=0, dport=70000, comm=None, file=None, score=None)])
+                      [ev(77, pid=-5, received_at=0, dport=70000, comm=None, file=None, score=None)])
         sh.register_new(self.root)
         sh.ship_pending(self.ch, self.root)
         r = self.ch.rows("SELECT pid, dport, comm, file, score, toString(received_dt) FROM ghost_events "
-                         "WHERE id = %d" % (1_800_000_000_000_001))[0]
+                         "WHERE id = %d" % (1_800_000_000_000_077))[0]
         self.assertEqual(r[:5], (0, 65535, "", "", 0))
         self.assertTrue(r[5].startswith("2026-11-22 09:"))                          # 0 became the file's hour
 

@@ -96,7 +96,7 @@ def register_new(root, since=None, dry_run=False) -> int:
 
 
 # ---------------------------------------------------------------- shipping
-def _columns(tbl, kind, partition_epoch):
+def _columns(tbl, kind, partition_epoch, extras=None):
     """One list per ClickHouse column, built with vectorised pyarrow (no per-row Python)."""
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -125,6 +125,10 @@ def _columns(tbl, kind, partition_epoch):
             return [False] * n
         return pc.fill_null(tbl[name].cast(pa.bool_()), False).to_pylist()
 
+    def x(name, default):                                 # host / agent / customer_id / machine_id, when the caller has them
+        v = (extras or {}).get(name)
+        return [default if i is None else str(i) for i in v] if v is not None else [default] * n
+
     received = ints("received_at", _U64)
     received = [r if r >= 1_000_000_000 else partition_epoch for r in received]   # 0 would be TTL-deleted at once
     return [
@@ -134,19 +138,22 @@ def _columns(tbl, kind, partition_epoch):
         strs("reasons"), strs("file"), strs("args"), sints("flags"), strs("daddr"),
         ints("dport", 65535), ints("family", 65535), ints("clone_flags", _U64),
         bools("dpdp_pii_flag"), sints("integrity"),
-        [kind] * n, ["linux"] * n, [""] * n, [""] * n, [""] * n,
+        [kind] * n, x("host", "linux"), x("agent", ""), x("customer_id", ""), x("machine_id", ""),
     ]
 
 
-def ship_file(ch, root, rel, kind, hour, expect_rows=None) -> int:
+def ship_file(ch, root, rel, kind, hour, expect_rows=None, extras=None) -> int:
     """Insert one Parquet file into ghost_events. Returns rows inserted. Idempotent (dedup tokens)."""
     import pyarrow as pa
     import pyarrow.parquet as pq
     pf = pq.ParquetFile(os.path.join(root, rel))
     epoch = int(hour.timestamp())
+    if extras is not None and any(len(v) != pf.metadata.num_rows for v in extras.values()):
+        raise RuntimeError("host/agent/customer values do not line up with the rows of " + rel)
     total = 0
     for i, batch in enumerate(pf.iter_batches(batch_size=BATCH_ROWS)):
-        cols = _columns(pa.Table.from_batches([batch]), kind, epoch)
+        ex = {k: v[total:total + batch.num_rows] for k, v in extras.items()} if extras is not None else None
+        cols = _columns(pa.Table.from_batches([batch]), kind, epoch, ex)
         ch.insert("ghost_events", events_ch.EVENT_COLUMNS, cols,
                   {"insert_deduplication_token": "%s#%d" % (rel, i)})
         total += batch.num_rows
@@ -188,6 +195,32 @@ def ship_pending(ch, root, limit=50, max_seconds=None) -> dict:
     return {"shipped_files": shipped, "rows": rows, "failed_files": failed}
 
 
+def parse_rel(rel):
+    """(kind, partition hour) from a catalogue path: [alerts/]YYYY/MM/DD/HH/file.parquet"""
+    parts = rel.replace(os.sep, "/").split("/")
+    kind = "alert" if parts[0] == "alerts" else "raw"
+    p = parts[1:] if kind == "alert" else parts
+    if len(p) != 5:
+        raise ValueError("not a catalogue path: " + rel)
+    return kind, datetime(int(p[0]), int(p[1]), int(p[2]), int(p[3]), tzinfo=timezone.utc)
+
+
+def ingest_file(ch, root, rel, kind, hour, extras=None) -> int:
+    """Register one freshly written Parquet file and ship it now. On failure it stays 'failed' for the loop."""
+    meta = file_meta(os.path.join(root, rel))
+    with ghostit_db.connect() as con:
+        cat.register_file(con, dict(path=rel, kind=kind, partition_hour=hour, **meta))
+    try:
+        n = ship_file(ch, root, rel, kind, hour, meta["rows"], extras)
+    except Exception as ex:
+        with ghostit_db.connect() as con:
+            cat.mark_failed(con, rel, ex)
+        raise
+    with ghostit_db.connect() as con:
+        cat.mark_shipped(con, rel)
+    return n
+
+
 def verify(ch) -> dict:
     with ghostit_db.connect() as con:
         cat_rows = cat.shipped_rows(con)
@@ -197,10 +230,10 @@ def verify(ch) -> dict:
             "clickhouse_rows": ch_rows, "match": cat_rows == ch_rows}
 
 
-def run_once(ch, root, since_hours=3) -> dict:
+def run_once(ch, root, since_hours=3, max_seconds=None) -> dict:
     since = datetime.now(timezone.utc) - timedelta(hours=since_hours) if since_hours else None
     added = register_new(root, since)
-    out = ship_pending(ch, root)
+    out = ship_pending(ch, root, max_seconds=max_seconds)
     out["registered"] = added
     return out
 

@@ -1,9 +1,11 @@
 FROM python:3.11-slim
 WORKDIR /app
 COPY pipeline/ ./pipeline/
+COPY db/ ./db/
 COPY integrations/threat_intel/ ./integrations/threat_intel/
 COPY causal-engine/ ./causal-engine/
 RUN pip install --no-cache-dir duckdb
+ENV PYTHONPATH=/app/db
 ENV CORTEX_DB_PATH=/data/cortex.duckdb
 ENV TEMPORAL_DB_PATH=/data/temporal_memory.duckdb
 ENV THRESHOLDS_DB_PATH=/data/adaptive_thresholds.duckdb
@@ -19,7 +21,8 @@ ENV REPLAY_DB_PATH=/data/attack_replay.duckdb
 ENV EVOLUTION_DB_PATH=/data/self_evolution.duckdb
 RUN pip install --no-cache-dir \
     fastapi uvicorn duckdb \
-    numpy pandas pyarrow pytz redis
+    numpy pandas pyarrow pytz redis \
+    "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" "clickhouse-connect>=0.8,<1"
 EXPOSE 8000 9000
 CMD ["python3", "pipeline/server_v2.py", \
      "--tcp-host", "0.0.0.0", \

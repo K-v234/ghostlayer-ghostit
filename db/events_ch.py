@@ -34,7 +34,8 @@ class HttpCh:
             username=kw.get("user") or os.environ.get("GHOST_CH_USER", "ghostit"),
             password=pw,
             database=kw.get("database") or os.environ.get("GHOST_CH_DB", "ghostit"),
-            connect_timeout=10, send_receive_timeout=300)
+            connect_timeout=10, send_receive_timeout=int(os.environ.get("GHOST_CH_TIMEOUT", "300")),
+            autogenerate_session_id=False)
 
     def command(self, sql):
         self.c.command(sql)

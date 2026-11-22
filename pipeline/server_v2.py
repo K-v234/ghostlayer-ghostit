@@ -299,6 +299,15 @@ def _write_parquet_batch(events, path):
     tmp_path = path + ".tmp"
     pq.write_table(table, tmp_path, compression="snappy", row_group_size=10_000)
     os.replace(tmp_path, path)
+def _ship_to_clickhouse(path, events):
+    """Best effort: the Parquet file + WAL are the durable copy; ClickHouse gets it now, or the shipper loop later."""
+    try:
+        import event_sink
+        event_sink.ship_written(PARQUET_DIR, path, events)
+    except Exception as _ex:
+        log.warning(f"ClickHouse ship skipped: {_ex}")
+
+
 def flush_to_parquet(events):
     if not events:
         return
@@ -312,9 +321,13 @@ def flush_to_parquet(events):
     alert_events = [e for e in events if (e.get("type") or e.get("event_type") or "") == "detection"]
     raw_events   = [e for e in events if (e.get("type") or e.get("event_type") or "") != "detection"]
     if raw_events:
-        _write_parquet_batch(raw_events, parquet_path_for_now())
+        _p = parquet_path_for_now()
+        _write_parquet_batch(raw_events, _p)
+        _ship_to_clickhouse(_p, raw_events)
     if alert_events:
-        _write_parquet_batch(alert_events, alert_parquet_path_for_now())
+        _pa = alert_parquet_path_for_now()
+        _write_parquet_batch(alert_events, _pa)
+        _ship_to_clickhouse(_pa, alert_events)
 
 
 
@@ -982,15 +995,23 @@ def metrics_endpoint():
     # a real, already-proven-safe way to sum real file sizes here.
     _parquet_bytes = 0
     try:
-        for _root, _dirs, _files in os.walk(PARQUET_DIR or ""):
-            for _f in _files:
-                if _f.endswith(".parquet"):
-                    try:
-                        _parquet_bytes += os.path.getsize(os.path.join(_root, _f))
-                    except OSError:
-                        pass
+        import event_sink as _es
+        _cb = _es.catalogue_bytes()
     except Exception:
-        pass
+        _cb = None
+    if _cb is not None:
+        _parquet_bytes = _cb               # from the catalogue, no directory walk
+    else:
+        try:
+            for _root, _dirs, _files in os.walk(PARQUET_DIR or ""):
+                for _f in _files:
+                    if _f.endswith(".parquet"):
+                        try:
+                            _parquet_bytes += os.path.getsize(os.path.join(_root, _f))
+                        except OSError:
+                            pass
+        except Exception:
+            pass
     # Real P99 query latency on /events/history -- the other real,
     # measurable DuckDB migration trigger from Problem 6 (P99 > 50ms
     # sustained 24h). Samples come from the real _track_query_latency
@@ -1817,6 +1838,13 @@ def events_history(
 
 ):
 
+    try:
+        import event_sink
+        _rows = event_sink.history(file_pattern=file_pattern, comm_pattern=comm_pattern, event_type=event_type,
+                                   customer_id=customer_id, min_score=min_score, days_back=days_back, limit=limit)
+        return {"total": len(_rows), "days_searched": days_back, "events": _rows}
+    except Exception as _ex:
+        log.warning(f"ClickHouse history failed, falling back to the Parquet scan: {_ex}")
     conn = get_duckdb()
 
     try:
@@ -2231,6 +2259,12 @@ def run_heartbeat_server(host, port):
 def _retention_cleanup():
     while True:
         time.sleep(3600)
+        try:
+            import event_sink as _es
+            if _es.retention(PARQUET_DIR) is not None:
+                continue                   # the catalogue did it; no directory walk
+        except Exception as _ex:
+            log.warning(f"catalogue retention failed, walking the tree: {_ex}")
         # Real Week 3 split: alerts (real evidence of past
         # detections) get a full year of retention -- previously
         # shared the exact same 90-day cutoff as routine raw
@@ -2280,6 +2314,15 @@ def main():
     log.info(f"Legacy DB: {LEGACY_DB or 'none'}")
 
     if EVENT_SEQ == 0:
+        try:
+            import event_sink
+            _mx = event_sink.max_event_id()
+            if _mx:
+                EVENT_SEQ = int(_mx) + 1
+                log.info(f"Event ID seeded from ClickHouse/catalogue: {EVENT_SEQ}")
+        except Exception as ex:
+            log.warning(f"ClickHouse event ID seed failed: {ex}")
+    if EVENT_SEQ == 0:
 
         try:
 
@@ -2311,6 +2354,11 @@ def main():
 
     threading.Thread(target=_flush_loop, daemon=True).start()
     threading.Thread(target=_retention_cleanup, daemon=True).start()
+    try:
+        import event_sink
+        event_sink.start_background(PARQUET_DIR)
+    except Exception as ex:
+        log.warning(f"event shipper not started: {ex}")
     threading.Thread(target=run_tcp_server, args=(args.tcp_host, args.tcp_port), daemon=True).start()
     threading.Thread(target=run_heartbeat_server, args=(args.tcp_host, 9001), daemon=True).start()
     log.info(f"Ghost IT Pipeline v2 — HTTP {args.http_host}:{args.http_port}")
