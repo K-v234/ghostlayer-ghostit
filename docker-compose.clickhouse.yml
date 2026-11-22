@@ -1,0 +1,29 @@
+# ClickHouse: events and analytics (blueprint). PostgreSQL keeps incidents/endpoints/policies/commands.
+# Use together with the other files:
+#   docker compose -f docker-compose.yml -f docker-compose.blueprint.yml -f docker-compose.postgres.yml -f docker-compose.clickhouse.yml ...
+# The password comes from GHOST_CH_PASSWORD in .env (never committed). Not published on any host port.
+services:
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: ghostit
+      CLICKHOUSE_USER: ghostit
+      CLICKHOUSE_PASSWORD: ${GHOST_CH_PASSWORD:?set GHOST_CH_PASSWORD in .env}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "0"
+    volumes:
+      - ghostit-ch-data:/var/lib/clickhouse
+      - ./clickhouse/config.d/ghost.xml:/etc/clickhouse-server/config.d/ghost.xml:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  ghostit-ch-data:
