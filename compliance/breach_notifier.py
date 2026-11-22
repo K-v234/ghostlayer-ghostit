@@ -15,11 +15,12 @@ from datetime import datetime, timezone, timedelta
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from typing import Optional
-import duckdb
+
+import compliance_store as cs
+import ghostit_db
 
 log = logging.getLogger(__name__)
 
-DB_PATH    = os.path.expanduser("~/ghostlayer/data/ghostit_incidents.duckdb")
 NOTIFY_SLA = timedelta(hours=72)
 
 @dataclass
@@ -51,9 +52,8 @@ class BreachRecord:
 
 
 class BreachNotifier:
-    def __init__(self, db_path=DB_PATH,
-                 smtp_host="localhost", smtp_port=25):
-        self.db_path   = db_path
+    def __init__(self, dsn=None, smtp_host="localhost", smtp_port=25):
+        self.dsn       = dsn
         self.smtp_host = smtp_host
         self.smtp_port = smtp_port
         self._init_schema()
@@ -63,21 +63,10 @@ class BreachNotifier:
         self._thread.start()
         log.info("C12 BreachNotifier started — 72h SLA monitoring active")
 
-    def _conn(self): return duckdb.connect(self.db_path)
+    def _conn(self): return ghostit_db.connect(self.dsn)
 
     def _init_schema(self):
-        with self._conn() as con:
-            con.execute("""CREATE TABLE IF NOT EXISTS breach_records (
-                breach_id        VARCHAR PRIMARY KEY,
-                incident_id      VARCHAR NOT NULL,
-                customer_id      VARCHAR NOT NULL,
-                dpo_email        VARCHAR NOT NULL,
-                detected_at      TIMESTAMPTZ NOT NULL,
-                notified_at      TIMESTAMPTZ,
-                notification_due TIMESTAMPTZ NOT NULL,
-                severity         VARCHAR NOT NULL,
-                summary          VARCHAR NOT NULL,
-                notified         BOOLEAN NOT NULL DEFAULT FALSE)""")
+        ghostit_db.migrate(self.dsn)
 
     def register_breach(self, incident_id: str, customer_id: str,
                         dpo_email: str, severity: str, summary: str) -> BreachRecord:
@@ -89,11 +78,7 @@ class BreachNotifier:
             notification_due=now + NOTIFY_SLA,
             severity=severity, summary=summary)
         with self._conn() as con:
-            con.execute(
-                "INSERT INTO breach_records VALUES (?,?,?,?,?,?,?,?,?,?)",
-                [r.breach_id, r.incident_id, r.customer_id, r.dpo_email,
-                 r.detected_at, r.notified_at, r.notification_due,
-                 r.severity, r.summary, r.notified])
+            cs.add_breach(con, r.__dict__)
         log.warning(f"Breach registered: {r.breach_id} — DPO notification due by {r.notification_due}")
         return r
 
@@ -144,21 +129,17 @@ Chennai, India
     def _check_pending(self):
         now = datetime.now(timezone.utc)
         with self._conn() as con:
-            rows = con.execute(
-                "SELECT * FROM breach_records WHERE notified=FALSE").fetchall()
+            rows = cs.pending_breaches(con)
         for row in rows:
-            r = BreachRecord(*row)
+            r = BreachRecord(**row)
             # Notify if due within next 6 hours or overdue
             if r.notification_due - now <= timedelta(hours=6):
                 self._send_notification(r)
                 with self._conn() as con:
-                    con.execute(
-                        "UPDATE breach_records SET notified=TRUE, notified_at=? WHERE breach_id=?",
-                        [now, r.breach_id])
+                    cs.mark_breach_notified(con, r.breach_id, now)
 
     def pending_count(self) -> int:
         with self._conn() as con:
-            return con.execute(
-                "SELECT COUNT(*) FROM breach_records WHERE notified=FALSE").fetchone()[0]
+            return cs.pending_breach_count(con)
 
 breach_notifier = BreachNotifier()

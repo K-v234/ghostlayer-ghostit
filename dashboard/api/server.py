@@ -23,7 +23,6 @@ logging.basicConfig(level=logging.INFO,
     datefmt="%Y-%m-%dT%H:%M:%S")
 
 EVENTS_DB    = os.path.expanduser("~/ghostlayer/data/events.db")
-INCIDENT_DB  = os.path.expanduser("~/ghostlayer/data/ghostit_incidents.duckdb")
 PIPELINE_API = os.environ.get("PIPELINE_API", "http://127.0.0.1:8000")
 
 INTERNAL_SECRET = os.environ.get("GHOST_INTERNAL_SECRET", "")
@@ -110,7 +109,17 @@ def _verify_token(token: str) -> bool:
         return False
     return True
 
-def _incident_conn(): return duckdb.connect(INCIDENT_DB, read_only=True)
+_PG_READY = False
+
+
+def _pg():
+    """Pooled PostgreSQL connection; the schema is migrated once per process."""
+    global _PG_READY
+    import ghostit_db
+    if not _PG_READY:
+        ghostit_db.migrate()
+        _PG_READY = True
+    return ghostit_db.pool().connection()
 
 @app.post("/api/auth/login")
 async def login(request: Request):
@@ -287,25 +296,9 @@ def get_playbook_endpoint(rule_id: str, session=Depends(_verify_session)):
 @app.get("/api/incidents")
 def get_incidents(limit: int = 50, session=Depends(_verify_session)):
     try:
-        with _incident_conn() as con:
-            rows = con.execute(f"""
-                SELECT incident_id, created_at, updated_at, host, severity,
-                       confidence, tactic_id, tactic_name, technique_id,
-                       technique_name, alert_count, sources, summary, closed
-                FROM incidents
-                ORDER BY updated_at DESC LIMIT {int(limit)}
-            """).fetchall()
-        incidents = [
-            {"incident_id": r[0], "created_at": str(r[1]), "updated_at": str(r[2]),
-             "host": r[3], "severity": r[4], "confidence": r[5],
-             "tactic_id": r[6], "tactic_name": r[7],
-             "technique_id": r[8], "technique_name": r[9],
-             "alert_count": r[10],
-             "sources": json.loads(r[11]) if isinstance(r[11], str) else (r[11] or []),
-             "summary": r[12], "closed": r[13]}
-            for r in rows
-        ]
-        return {"total": len(incidents), "incidents": incidents}
+        import dashboard_queries
+        with _pg() as conn:
+            return dashboard_queries.incidents_payload(conn, limit)
     except Exception as ex:
         log.error(f"incidents error: {ex}")
         return {"total": 0, "incidents": [], "error": str(ex)}
@@ -334,9 +327,9 @@ def get_stats(session=Depends(_verify_session)):
     except Exception:
         pipeline_stats = {}
     try:
-        with duckdb.connect(INCIDENT_DB, read_only=True) as con:
-            open_inc = con.execute("SELECT COUNT(*) FROM incidents WHERE closed=FALSE").fetchone()[0]
-            critical = con.execute("SELECT COUNT(*) FROM incidents WHERE severity='critical' AND closed=FALSE").fetchone()[0]
+        import dashboard_queries
+        with _pg() as conn:
+            open_inc, critical = dashboard_queries.open_counts(conn)
     except Exception:
         open_inc = critical = 0
     return {"pipeline": pipeline_stats, "open_incidents": open_inc,

@@ -25,9 +25,8 @@ def generate_report(customer_id: str) -> dict:
     from compliance.residency_enforcer import get_violations, violation_count
     from compliance.consent_api        import consent_store
     from compliance.breach_notifier    import breach_notifier
-    import duckdb
-
-    db_path = os.path.expanduser("~/ghostlayer/data/ghostit_incidents.duckdb")
+    import compliance_store as cs
+    import ghostit_db
 
     # Consent summary
     consents = consent_store.get_all(customer_id)
@@ -35,13 +34,11 @@ def generate_report(customer_id: str) -> dict:
 
     # Breach summary
     try:
-        with duckdb.connect(db_path) as con:
-            breach_rows = con.execute(
-                "SELECT * FROM breach_records WHERE customer_id=?",
-                [customer_id]).fetchall()
+        with ghostit_db.connect() as con:
+            breach_rows = cs.breaches_for(con, customer_id)
         breach_summary = [
-            {"breach_id": r[0], "detected_at": str(r[4]),
-             "notified": r[9], "severity": r[7]}
+            {"breach_id": r["breach_id"], "detected_at": str(r["detected_at"]),
+             "notified": r["notified"], "severity": r["severity"]}
             for r in breach_rows
         ]
     except Exception:
@@ -49,13 +46,11 @@ def generate_report(customer_id: str) -> dict:
 
     # Erasure summary
     try:
-        with duckdb.connect(db_path) as con:
-            erasure_rows = con.execute(
-                "SELECT erasure_id, requested_at, status, rows_deleted FROM erasure_records WHERE customer_id=?",
-                [customer_id]).fetchall()
+        with ghostit_db.connect() as con:
+            erasure_rows = cs.erasures_for(con, customer_id)
         erasure_summary = [
-            {"erasure_id": r[0], "requested_at": str(r[1]),
-             "status": r[2], "rows_deleted": r[3]}
+            {"erasure_id": r["erasure_id"], "requested_at": str(r["requested_at"]),
+             "status": r["status"], "rows_deleted": r["rows_deleted"]}
             for r in erasure_rows
         ]
     except Exception:

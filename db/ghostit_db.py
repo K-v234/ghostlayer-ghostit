@@ -45,8 +45,10 @@ def pool():
     global _pool
     if _pool is None:
         from psycopg_pool import ConnectionPool
-        _pool = ConnectionPool(dsn(), min_size=1, max_size=int(os.environ.get("GHOST_PG_POOL", "8")),
-                               kwargs={"row_factory": dict_row}, open=True)
+        _pool = ConnectionPool(dsn(), min_size=0, max_size=int(os.environ.get("GHOST_PG_POOL", "8")),
+                               timeout=float(os.environ.get("GHOST_PG_TIMEOUT", "5")),
+                               kwargs={"row_factory": dict_row},
+                               check=ConnectionPool.check_connection, open=True)
     return _pool
 
 

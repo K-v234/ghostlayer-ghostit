@@ -2,6 +2,11 @@
 # compliance/erasure_api.py
 # GhostIT C12 — DPDP Right to Erasure
 # Ghost Layer Technologies · Chennai · June 2026
+#
+# Alerts, incidents and consent records are deleted from PostgreSQL in one transaction.
+# NOTE: telemetry events are still in the old events store (DuckDB) and, once it exists, the
+# ClickHouse event store; step 1 below only reaches the DuckDB one. Erasing events from
+# ClickHouse is part of that stage.
 
 import os
 import uuid
@@ -11,9 +16,11 @@ from datetime import datetime, timezone
 from typing import Optional
 import duckdb
 
+import compliance_store as cs
+import ghostit_db
+
 log = logging.getLogger(__name__)
 
-DB_PATH = os.path.expanduser("~/ghostlayer/data/ghostit_incidents.duckdb")
 EVENTS_DB = os.path.expanduser("~/ghostlayer/data/events.db")
 
 def _now(): return datetime.now(timezone.utc)
@@ -39,23 +46,16 @@ class ErasureRecord:
 
 
 class ErasureAPI:
-    def __init__(self, db_path=DB_PATH, events_db=EVENTS_DB):
-        self.db_path   = db_path
+    def __init__(self, dsn=None, events_db=EVENTS_DB):
+        self.dsn       = dsn
         self.events_db = events_db
         self._init_schema()
 
-    def _conn(self):       return duckdb.connect(self.db_path)
+    def _conn(self):        return ghostit_db.connect(self.dsn)
     def _events_conn(self): return duckdb.connect(self.events_db)
 
     def _init_schema(self):
-        with self._conn() as con:
-            con.execute("""CREATE TABLE IF NOT EXISTS erasure_records (
-                erasure_id   VARCHAR PRIMARY KEY,
-                customer_id  VARCHAR NOT NULL,
-                requested_at TIMESTAMPTZ NOT NULL,
-                completed_at TIMESTAMPTZ,
-                rows_deleted INTEGER NOT NULL DEFAULT 0,
-                status       VARCHAR NOT NULL DEFAULT 'pending')""")
+        ghostit_db.migrate(self.dsn)
 
     def request_erasure(self, customer_id: str) -> ErasureRecord:
         r = ErasureRecord(
@@ -63,16 +63,14 @@ class ErasureAPI:
             requested_at=_now(), completed_at=None,
             rows_deleted=0, status="pending")
         with self._conn() as con:
-            con.execute("INSERT INTO erasure_records VALUES (?,?,?,?,?,?)",
-                [r.erasure_id, r.customer_id, r.requested_at,
-                 r.completed_at, r.rows_deleted, r.status])
+            cs.start_erasure(con, r.__dict__)
         log.info(f"Erasure requested: {r.erasure_id} for customer {customer_id}")
         total = self._execute_erasure(r)
         return self._complete(r.erasure_id, total)
 
     def _execute_erasure(self, r: ErasureRecord) -> int:
         total = 0
-        # 1. Delete from ghost_events (telemetry)
+        # 1. Delete from ghost_events (telemetry) -- old DuckDB events store only
         try:
             with self._events_conn() as con:
                 result = con.execute(
@@ -82,42 +80,25 @@ class ErasureAPI:
         except Exception as ex:
             log.error(f"Events erasure failed: {ex}")
 
-        # 2. Delete from incidents + alerts (C17 store)
+        # 2. Delete alerts, incidents and consent records (PostgreSQL, one transaction)
         try:
             with self._conn() as con:
-                con.execute(
-                    "DELETE FROM alerts WHERE host=?", [r.customer_id])
-                result = con.execute(
-                    "DELETE FROM incidents WHERE host=?", [r.customer_id])
-                total += result.fetchone()[0] if result else 0
+                gone = cs.erase_customer(con, r.customer_id)
+            total += gone["alerts"] + gone["incidents"] + gone["consents"]
         except Exception as ex:
-            log.error(f"Incident erasure failed: {ex}")
-
-        # 3. Delete consent records
-        try:
-            with self._conn() as con:
-                con.execute(
-                    "DELETE FROM consent_records WHERE customer_id=?", [r.customer_id])
-        except Exception as ex:
-            log.error(f"Consent erasure failed: {ex}")
+            log.error(f"Incident/consent erasure failed: {ex}")
 
         log.info(f"Erasure {r.erasure_id}: {total} rows deleted for {r.customer_id}")
         return total
 
     def _complete(self, erasure_id: str, rows: int) -> ErasureRecord:
-        now = _now()
         with self._conn() as con:
-            con.execute(
-                "UPDATE erasure_records SET status='complete', completed_at=?, rows_deleted=? WHERE erasure_id=?",
-                [now, rows, erasure_id])
-            row = con.execute(
-                "SELECT * FROM erasure_records WHERE erasure_id=?", [erasure_id]).fetchone()
-        return ErasureRecord(*row)
+            row = cs.finish_erasure(con, erasure_id, rows, _now())
+        return ErasureRecord(**row)
 
     def get_status(self, erasure_id: str) -> Optional[ErasureRecord]:
         with self._conn() as con:
-            row = con.execute(
-                "SELECT * FROM erasure_records WHERE erasure_id=?", [erasure_id]).fetchone()
-        return ErasureRecord(*row) if row else None
+            row = cs.erasure_row(con, erasure_id)
+        return ErasureRecord(**row) if row else None
 
 erasure_api = ErasureAPI()

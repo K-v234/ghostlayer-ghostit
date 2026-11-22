@@ -1,0 +1,92 @@
+"""PostgreSQL access for the DPDP compliance records (consent, breach, erasure).
+
+Every function takes a connection from ghostit_db.connect() (dict rows); commit is the caller's `with`.
+"""
+
+_BREACH_COLS = ("breach_id, incident_id, customer_id, dpo_email, detected_at, notified_at, "
+                "notification_due, severity, summary, notified")
+_CONSENT_COLS = "consent_id, customer_id, entity, purpose, granted, granted_at, expires_at, revoked_at"
+_ERASURE_COLS = "erasure_id, customer_id, requested_at, completed_at, rows_deleted, status"
+
+
+# ---------------------------------------------------------------- consent
+def add_consent(conn, r: dict):
+    conn.execute("INSERT INTO consent_records (" + _CONSENT_COLS + ") VALUES "
+                 "(%(consent_id)s, %(customer_id)s, %(entity)s, %(purpose)s, %(granted)s, "
+                 "%(granted_at)s, %(expires_at)s, %(revoked_at)s)", r)
+
+
+def revoke_consent(conn, consent_id, when) -> bool:
+    return conn.execute("UPDATE consent_records SET granted = false, revoked_at = %s WHERE consent_id = %s",
+                        (when, consent_id)).rowcount > 0
+
+
+def latest_active_consent(conn, customer_id, purpose):
+    return conn.execute(
+        "SELECT granted, expires_at FROM consent_records "
+        "WHERE customer_id = %s AND purpose = %s AND revoked_at IS NULL "
+        "ORDER BY granted_at DESC LIMIT 1", (customer_id, purpose)).fetchone()
+
+
+def consents_for(conn, customer_id):
+    return conn.execute("SELECT " + _CONSENT_COLS + " FROM consent_records WHERE customer_id = %s "
+                        "ORDER BY granted_at DESC", (customer_id,)).fetchall()
+
+
+# ---------------------------------------------------------------- breach notification
+def add_breach(conn, r: dict):
+    conn.execute("INSERT INTO breach_records (" + _BREACH_COLS + ") VALUES "
+                 "(%(breach_id)s, %(incident_id)s, %(customer_id)s, %(dpo_email)s, %(detected_at)s, "
+                 "%(notified_at)s, %(notification_due)s, %(severity)s, %(summary)s, %(notified)s)", r)
+
+
+def pending_breaches(conn):
+    return conn.execute("SELECT " + _BREACH_COLS + " FROM breach_records WHERE NOT notified "
+                        "ORDER BY notification_due").fetchall()
+
+
+def mark_breach_notified(conn, breach_id, when) -> bool:
+    return conn.execute("UPDATE breach_records SET notified = true, notified_at = %s WHERE breach_id = %s",
+                        (when, breach_id)).rowcount > 0
+
+
+def pending_breach_count(conn) -> int:
+    return conn.execute("SELECT count(*) AS n FROM breach_records WHERE NOT notified").fetchone()["n"]
+
+
+def breaches_for(conn, customer_id):
+    return conn.execute("SELECT " + _BREACH_COLS + " FROM breach_records WHERE customer_id = %s "
+                        "ORDER BY detected_at", (customer_id,)).fetchall()
+
+
+# ---------------------------------------------------------------- erasure
+def start_erasure(conn, r: dict):
+    conn.execute("INSERT INTO erasure_records (" + _ERASURE_COLS + ") VALUES "
+                 "(%(erasure_id)s, %(customer_id)s, %(requested_at)s, %(completed_at)s, "
+                 "%(rows_deleted)s, %(status)s)", r)
+
+
+def finish_erasure(conn, erasure_id, rows, when, status="complete"):
+    conn.execute("UPDATE erasure_records SET status = %s, completed_at = %s, rows_deleted = %s "
+                 "WHERE erasure_id = %s", (status, when, rows, erasure_id))
+    return erasure_row(conn, erasure_id)
+
+
+def erasure_row(conn, erasure_id):
+    return conn.execute("SELECT " + _ERASURE_COLS + " FROM erasure_records WHERE erasure_id = %s",
+                        (erasure_id,)).fetchone()
+
+
+def erasures_for(conn, customer_id):
+    return conn.execute("SELECT " + _ERASURE_COLS + " FROM erasure_records WHERE customer_id = %s "
+                        "ORDER BY requested_at", (customer_id,)).fetchall()
+
+
+def erase_customer(conn, customer_id) -> dict:
+    """Delete a customer's alerts, incidents and consent records in ONE transaction (all or nothing).
+    Breach records and the erasure audit trail are deliberately kept: they are legal records."""
+    with conn.transaction():
+        a = conn.execute("DELETE FROM alerts WHERE host = %s", (customer_id,)).rowcount
+        i = conn.execute("DELETE FROM incidents WHERE host = %s", (customer_id,)).rowcount
+        c = conn.execute("DELETE FROM consent_records WHERE customer_id = %s", (customer_id,)).rowcount
+    return {"alerts": a, "incidents": i, "consents": c}
