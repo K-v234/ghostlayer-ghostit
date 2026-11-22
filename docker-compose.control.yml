@@ -1,0 +1,32 @@
+# Command channel (blueprint section 05 C): its own container, port and authentication, separate from the telemetry
+# gateway. Add to the compose file list:  ... -f docker-compose.gcrf.yml -f docker-compose.control.yml
+# CONTROL_USER must be the uid:gid that owns the PKI files.
+# This service holds NO command-signing key: it only delivers commands that were signed at enqueue time.
+services:
+  control:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.control
+    container_name: ghostit-control
+    restart: unless-stopped
+    user: "${CONTROL_USER:?set CONTROL_USER in .env (uid:gid that owns /etc/ghostit/secrets/pki)}"
+    mem_limit: 192m
+    ports:
+      - "9444:9444"
+    environment:
+      GHOST_PG_HOST: postgres
+      GHOST_PG_PASSWORD: ${GHOST_PG_PASSWORD:?set GHOST_PG_PASSWORD in .env}
+      GHOST_CTL_LISTEN: 0.0.0.0:9444
+      GHOST_CTL_PKI_DIR: /etc/ghostit/secrets/pki
+      GHOST_CTL_POLL_S: "5"
+    volumes:
+      - /etc/ghostit/secrets/pki:/etc/ghostit/secrets/pki:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/control-alive') < 60 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

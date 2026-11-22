@@ -1,0 +1,63 @@
+syntax = "proto3";
+package ghostit.control.v1;
+
+// Command channel (blueprint section 05 C). Separate listener and separate service from telemetry.
+// The agent's tenant and endpoint come ONLY from its client certificate (SPIFFE URI SAN); no message
+// field can name another endpoint. A command is delivered as the exact bytes that were signed; the agent
+// verifies the signature before it parses anything.
+
+service Control {
+  // Registers the endpoint (identity from the certificate) and returns server time and the poll interval.
+  rpc CheckIn(CheckInRequest) returns (CheckInReply);
+  // Commands queued for this endpoint that are due and unexpired. A command that was delivered but never
+  // reported is delivered again after a delay (the agent de-duplicates by command_id).
+  rpc PollCommands(PollRequest) returns (PollReply);
+  // Execution state. Repeating a report is safe.
+  rpc ReportResult(CommandResult) returns (ResultAck);
+}
+
+message CheckInRequest {
+  string hostname = 1;
+  string platform = 2;                // "linux" | "windows"
+  string agent_version = 3;
+  map<string, string> attributes = 4;
+}
+
+message CheckInReply {
+  string tenant_id = 1;               // as seen from the certificate
+  string endpoint_id = 2;
+  uint64 server_time_ns = 3;
+  uint32 poll_interval_s = 4;
+}
+
+message PollRequest {
+  uint32 max = 1;                     // 0 = server default; server caps it
+}
+
+message Command {
+  string command_id = 1;
+  bytes envelope = 2;                 // UTF-8 JSON, exactly the signed bytes
+  bytes signature = 3;                // Ed25519 over envelope
+  string signer = 4;                  // key id; also inside the signed envelope
+}
+
+message PollReply {
+  repeated Command commands = 1;
+}
+
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OUTCOME_SUCCEEDED = 1;
+  OUTCOME_FAILED = 2;
+  OUTCOME_REJECTED = 3;               // the agent refused it: expired, replayed, unsigned, out of policy, unsupported
+}
+
+message CommandResult {
+  string command_id = 1;
+  Outcome outcome = 2;
+  string result_json = 3;             // before/after hashes, logs, reason; capped by the server
+}
+
+message ResultAck {
+  bool recorded = 1;                  // true for a new record and for a repeat of the same outcome
+}
