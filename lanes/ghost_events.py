@@ -41,17 +41,28 @@ def event_to_legacy(ev, event_id):
         d.update({"pid": p.pid, "ppid": p.ppid, "comm": p.comm, "args": p.cmdline, "path": p.exe_path})
     if ev.HasField("user"):
         d["uid"] = ev.user.uid
+    # The wire format carries extra fields as strings; the sender lists which of them
+    # were numbers (_num) or booleans (_bool) so the detectors get the original types.
+    nums = set(filter(None, ev.attributes.get("_num", "").split(",")))
+    bools = set(filter(None, ev.attributes.get("_bool", "").split(",")))
     for k, v in ev.attributes.items():
-        if k in NUMERIC_ATTRS:
-            try:
-                d[k] = int(v)
-            except ValueError:
-                pass
-        elif k == "score":
+        if k in ("_num", "_bool"):
+            continue
+        if k == "score":
             try:
                 d[k] = float(v)
             except ValueError:
                 pass
+        elif k in nums or k in NUMERIC_ATTRS:
+            try:
+                d[k] = int(v)
+            except ValueError:
+                try:
+                    d[k] = float(v)
+                except ValueError:
+                    d[k] = v
+        elif k in bools:
+            d[k] = (v == "true")
         else:
             d[k] = v
     return d

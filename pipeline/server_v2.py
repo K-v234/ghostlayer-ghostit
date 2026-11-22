@@ -1162,6 +1162,47 @@ def threat_mesh_check(comm: str, resource: str):
         from threat_mesh import ThreatMesh
     mesh = ThreatMesh()
     return JSONResponse(mesh.check_immunity(comm, resource))
+_DNA_SINGLETON = None
+_DNA_LOCK = __import__("threading").Lock()
+
+
+def _behavioral_dna():
+    """One long-lived BehavioralDNA for the process instead of a new instance per request."""
+    global _DNA_SINGLETON
+    if _DNA_SINGLETON is None:
+        with _DNA_LOCK:
+            if _DNA_SINGLETON is None:
+                import sys as _sys
+                _sys.path.insert(0, "/app/causal-engine")
+                try:
+                    from behavioral_dna import BehavioralDNA
+                except ImportError:
+                    _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
+                    from behavioral_dna import BehavioralDNA
+                _DNA_SINGLETON = BehavioralDNA()
+    return _DNA_SINGLETON
+
+
+from pydantic import BaseModel as _DnaBaseModel
+
+
+class _DnaBatch(_DnaBaseModel):
+    observations: list[tuple[str, str, str, str, int]]   # comm, parent_comm, event_type, path, count
+
+
+@app.post("/behavioral-dna/observe-batch")
+def dna_observe_batch(body: _DnaBatch):
+    """Same effect as calling /behavioral-dna/observe `count` times per entry, in one request."""
+    dna = _behavioral_dna()
+    n = 0
+    with _DNA_LOCK:
+        for comm, parent_comm, event_type, path, count in body.observations:
+            for _ in range(max(1, min(count, 1000))):
+                dna.observe(comm, parent_comm, event_type, path)
+                n += 1
+    return JSONResponse({"status": "observed", "count": n})
+
+
 @app.post("/behavioral-dna/observe")
 def dna_observe(comm: str, parent_comm: str, event_type: str, path: str = ""):
     """Record a real behavioral observation, building this comm's
@@ -1341,6 +1382,28 @@ def predict_next(tactic: str):
         _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
         from predictive_inference import predict_next_tactics
     return JSONResponse(predict_next_tactics(tactic))
+_AT_SINGLETON = None
+_AT_LOCK = __import__("threading").Lock()
+
+
+def _adaptive_thresholds():
+    """One long-lived AdaptiveThresholds (one DuckDB connection) for the whole process,
+    instead of opening the database again on every request."""
+    global _AT_SINGLETON
+    if _AT_SINGLETON is None:
+        with _AT_LOCK:
+            if _AT_SINGLETON is None:
+                import sys as _sys
+                _sys.path.insert(0, "/app/causal-engine")
+                try:
+                    from adaptive_thresholds import AdaptiveThresholds
+                except ImportError:
+                    _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
+                    from adaptive_thresholds import AdaptiveThresholds
+                _AT_SINGLETON = AdaptiveThresholds()
+    return _AT_SINGLETON
+
+
 @app.post("/adaptive-thresholds/observe")
 def adaptive_threshold_observe(pillar: str, score: float):
     """HTTP-based score observation for Adaptive Threshold Calibration
@@ -1353,8 +1416,22 @@ def adaptive_threshold_observe(pillar: str, score: float):
     except ImportError:
         _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
         from adaptive_thresholds import AdaptiveThresholds
-    AdaptiveThresholds().observe(pillar, score)
+    _adaptive_thresholds().observe(pillar, score)
     return JSONResponse({"status": "observed", "pillar": pillar})
+from pydantic import BaseModel as _BaseModel
+
+
+class _ObserveBatch(_BaseModel):
+    observations: list[tuple[str, float]]
+
+
+@app.post("/adaptive-thresholds/observe-batch")
+def adaptive_threshold_observe_batch(body: _ObserveBatch):
+    """Many (pillar, score) observations in one request and one database transaction."""
+    n = _adaptive_thresholds().observe_many(body.observations)
+    return JSONResponse({"status": "observed", "count": n})
+
+
 @app.get("/adaptive-thresholds/{pillar}")
 def adaptive_threshold_get(pillar: str):
     """Current, locally-calibrated threshold for a pillar, based on
@@ -1366,7 +1443,7 @@ def adaptive_threshold_get(pillar: str):
     except ImportError:
         _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
         from adaptive_thresholds import AdaptiveThresholds
-    return JSONResponse(AdaptiveThresholds().get_threshold(pillar))
+    return JSONResponse(_adaptive_thresholds().get_threshold(pillar))
 @app.post("/temporal-memory/sighting")
 def temporal_memory_sighting(host: str, comm: str, resource: str, pillar: str, reason: str):
     """HTTP-based sighting recorder for Temporal Attack-Graph Memory --

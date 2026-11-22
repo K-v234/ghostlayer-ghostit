@@ -7,6 +7,7 @@ gateway's retries are dropped by event_id.
 """
 import logging
 import os
+import time
 
 from ghost_events import Deduper, IdAllocator, decode, event_to_legacy
 
@@ -15,13 +16,19 @@ PARTITION_EOF = -191
 
 
 class TopicSource:
-    def __init__(self, consumers, max_batch=500, deduper=None):
+    def __init__(self, consumers, max_batch=500, deduper=None, max_lag=0, lag_check_s=10.0):
         self._consumers = consumers          # [(name, consumer)], priority order
         self._max_batch = max_batch
         self._dedupe = deduper or Deduper()
         self._ids = IdAllocator()
         self._pending = []
-        self.stats = {"events": 0, "duplicates": 0, "malformed": 0}
+        # Load policy: if the STANDARD lane is more than max_lag events behind, jump to the
+        # newest events instead of analysing stale noise while attacks wait. Skipped events
+        # stay in the topic and in storage. The critical lane is never skipped.
+        self._max_lag = max_lag
+        self._lag_check_s = lag_check_s
+        self._last_lag_check = 0.0
+        self.stats = {"events": 0, "duplicates": 0, "malformed": 0, "shed": 0}
 
     @classmethod
     def from_env(cls, group="ghost-detection-v1", offset_reset="latest"):
@@ -39,11 +46,41 @@ class TopicSource:
                 "group.id": "%s-%s" % (os.environ.get("GHOST_TOPIC_GROUP", group), name),
                 "enable.auto.commit": False,
                 "auto.offset.reset": reset,
+                # one analysis cycle can take minutes; do not get kicked out of the group
+                "max.poll.interval.ms": int(os.environ.get("GHOST_TOPIC_MAX_POLL_MS", "900000")),
             })
             c.subscribe([topic], on_assign=lambda _c, parts, n=name: log.info(
                 "topic source %s: assigned partitions %s", n, [p.partition for p in parts]))
             consumers.append((name, c))
-        return cls(consumers, max_batch=int(os.environ.get("GHOST_TOPIC_MAX_BATCH", "500")))
+        return cls(consumers,
+                   max_batch=int(os.environ.get("GHOST_TOPIC_MAX_BATCH", "500")),
+                   max_lag=int(os.environ.get("GHOST_TOPIC_MAX_LAG", "20000")))
+
+    def _shed_if_lagging(self, name, c):
+        if name != "standard" or not self._max_lag:
+            return
+        now = time.monotonic()
+        if now - self._last_lag_check < self._lag_check_s:
+            return
+        self._last_lag_check = now
+        try:
+            from confluent_kafka import TopicPartition
+            for tp in c.assignment():
+                pos = c.position([tp])[0].offset
+                if pos < 0:
+                    continue                      # nothing consumed yet
+                _lo, hi = c.get_watermark_offsets(tp, cached=False)
+                lag = hi - pos
+                if lag > self._max_lag:
+                    end = TopicPartition(tp.topic, tp.partition, hi)
+                    c.seek(end)
+                    c.commit(offsets=[end], asynchronous=False)
+                    self.stats["shed"] += lag
+                    log.warning("standard lane %d events behind (limit %d): skipped to newest; "
+                                "skipped events remain in storage (total shed %d)",
+                                lag, self._max_lag, self.stats["shed"])
+        except Exception as e:
+            log.error("lag check failed: %s", e)
 
     def _commit_previous(self):
         for c in self._pending:
@@ -56,6 +93,10 @@ class TopicSource:
     def fetch_events(self, timeout=0.5):
         """Return decoded, de-duplicated protobuf events (critical lane first)."""
         self._commit_previous()
+        # lag check runs for every lane BEFORE reading, so a busy critical lane that fills
+        # the batch cannot starve the standard lane of its check
+        for name, c in self._consumers:
+            self._shed_if_lagging(name, c)
         out, remaining = [], self._max_batch
         for i, (_name, c) in enumerate(self._consumers):
             if remaining <= 0:

@@ -322,3 +322,20 @@ fn oversized_fields_are_clipped_to_gateway_limits_not_rejected() {
     assert!(e.attributes.contains_key("attrs_dropped"));
     assert_eq!(e.process.unwrap().comm, "curl");
 }
+
+#[test]
+fn ts_is_preserved_opaquely_and_types_are_recorded() {
+    let d = tempfile::tempdir().unwrap();
+    let o = Outbox::open(d.path(), "b").unwrap();
+    // real eBPF event: ts is nanoseconds since boot, NOT an epoch value
+    o.push(json!({"type":"read","pid":7,"ts":8182774485194u64,"flags":7,"ok":true,"path":"123"})).unwrap();
+    let r = o.peek_batch(1);
+    let e = mapper::map_event(&r[0], "linux");
+    assert_eq!(e.attributes.get("ts").unwrap(), "8182774485194");
+    let nums: Vec<&str> = e.attributes.get("_num").unwrap().split(',').collect();
+    assert!(nums.contains(&"flags") && nums.contains(&"ts") && !nums.contains(&"path"));
+    assert_eq!(e.attributes.get("_bool").unwrap(), "ok");
+    assert_eq!(e.attributes.get("path").unwrap(), "123");
+    // the contract time is the capture wall-clock (push time), a sane 2020s epoch value
+    assert!(e.event_time_ns > 1_600_000_000_000_000_000 && e.event_time_ns < 4_000_000_000_000_000_000, "{}", e.event_time_ns);
+}

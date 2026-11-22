@@ -58,8 +58,7 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
     let v = &rec.event;
     let event_type = first_str(v, &["event_type", "type"]).unwrap_or("unknown").to_string();
     let time_ns = v
-        .get("timestamp")
-        .or_else(|| v.get("ts"))
+        .get("timestamp") // wall-clock seconds, if the producer supplies one
         .and_then(Value::as_f64)
         .map(to_ns)
         .filter(|t| *t > 0)
@@ -67,11 +66,13 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
 
     let known = [
         "event_type", "type", "pid", "ppid", "comm", "process", "exe", "exe_path", "cmdline",
-        "uid", "user", "username", "timestamp", "ts", "lane",
+        "uid", "user", "username", "timestamp", "lane",
     ];
     let mut attributes = HashMap::new();
     let mut truncated: Vec<(String, usize)> = Vec::new();
     let mut dropped = 0usize;
+    let mut nums: Vec<String> = Vec::new();
+    let mut bools: Vec<String> = Vec::new();
     if let Some(obj) = v.as_object() {
         for (k, val) in obj {
             if known.contains(&k.as_str()) {
@@ -82,11 +83,13 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
                 Value::Null => continue,
                 other => other.to_string(),
             };
-            if attributes.len() >= MAX_ATTRS - 4 {
+            if attributes.len() >= MAX_ATTRS - 6 {
                 dropped += 1; // keep room for the bookkeeping attributes below
                 continue;
             }
             let key = clip(k.clone(), MAX_KEY);
+            // attributes are strings on the wire; remember which were numbers/booleans
+            if val.is_number() { nums.push(key.clone()); } else if val.is_boolean() { bools.push(key.clone()); }
             if s.len() > MAX_VALUE {
                 truncated.push((key.clone(), s.len()));
             }
@@ -96,6 +99,12 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
     // record what was clipped so downstream knows the value is incomplete
     for (k, orig) in truncated.into_iter().take(3) {
         attributes.insert(clip(format!("{}_orig_len", k), MAX_KEY), orig.to_string());
+    }
+    if !nums.is_empty() {
+        attributes.insert("_num".to_string(), clip(nums.join(","), MAX_VALUE));
+    }
+    if !bools.is_empty() {
+        attributes.insert("_bool".to_string(), clip(bools.join(","), MAX_VALUE));
     }
     if dropped > 0 {
         attributes.insert("attrs_dropped".to_string(), dropped.to_string());

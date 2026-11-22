@@ -95,6 +95,33 @@ class AdaptiveThresholds:
                     )
                 """, [pillar, pillar, WINDOW_SIZE])
 
+    def observe_many(self, items):
+        """Batch of (pillar, score): one lock, one multi-row insert, one trim check per pillar."""
+        items = [(str(p), float(sc)) for p, sc in items]
+        if not items:
+            return 0
+        now = time.time()
+        # distinct, ordered timestamps: the window trim cuts by ts, so equal values would never trim
+        rows = [(p, sc, now + i * 1e-6) for i, (p, sc) in enumerate(items)]
+        with self._lock:
+            for k in range(0, len(rows), 1000):          # multi-row INSERT: far faster than executemany
+                chunk = rows[k:k + 1000]
+                self.conn.execute(
+                    "INSERT INTO observations VALUES " + ",".join(["(?, ?, ?)"] * len(chunk)),
+                    [v for r in chunk for v in r])
+            for pillar in {p for p, _ in items}:
+                count = self.conn.execute(
+                    "SELECT COUNT(*) FROM observations WHERE pillar = ?", [pillar]
+                ).fetchone()[0]
+                if count > WINDOW_SIZE * 1.2:
+                    self.conn.execute("""
+                        DELETE FROM observations WHERE pillar = ? AND ts < (
+                            SELECT ts FROM observations WHERE pillar = ?
+                            ORDER BY ts DESC LIMIT 1 OFFSET ?
+                        )
+                    """, [pillar, pillar, WINDOW_SIZE])
+        return len(items)
+
     def get_threshold(self, pillar: str,
                         target_percentile: float = DEFAULT_TARGET_PERCENTILE) -> dict:
         """

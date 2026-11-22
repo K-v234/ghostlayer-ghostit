@@ -25,6 +25,75 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from detection.rules      import check_event, check_sequence, Detection
 from detection.mitre      import get_mitre_tag, KillChainStage
+import queue as _queue
+import threading as _threading
+import json as _json
+
+# Per-event calls to the pipeline must never block the detection loop. They go onto bounded
+# queues and background threads send them: threshold observations as ONE batch request,
+# everything else one at a time off the main thread. A full queue drops (and counts) the item:
+# these feed baselines and enrichment, never the detections themselves.
+_OBS_Q = _queue.Queue(maxsize=100000)
+_POST_Q = _queue.Queue(maxsize=10000)
+_BG = {"obs_sent": 0, "obs_dropped": 0, "batches_failed": 0, "post_dropped": 0}
+_BG_LOCK = _threading.Lock()
+_BG_STARTED = False
+
+
+def _obs_worker():
+    import time as _tm
+    while True:
+        try:
+            batch = [_OBS_Q.get(timeout=1.0)]
+        except _queue.Empty:
+            continue
+        while len(batch) < 5000:
+            try:
+                batch.append(_OBS_Q.get_nowait())
+            except _queue.Empty:
+                break
+        try:
+            req = urllib.request.Request(
+                "http://ghostit-pipeline:8000/adaptive-thresholds/observe-batch",
+                data=_json.dumps({"observations": batch}).encode(), method="POST",
+                headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=10).read()
+            _BG["obs_sent"] += len(batch)
+        except Exception as ex:
+            _BG["batches_failed"] += 1
+            log.debug(f"Adaptive threshold batch error: {ex}")
+        _tm.sleep(0.5)
+
+
+def _post_worker():
+    while True:
+        url = _POST_Q.get()
+        try:
+            urllib.request.urlopen(urllib.request.Request(url, method="POST"), timeout=3).read()
+        except Exception as ex:
+            log.debug(f"async pipeline post error: {ex}")
+
+
+def _bg_start():
+    global _BG_STARTED
+    if _BG_STARTED:
+        return
+    with _BG_LOCK:
+        if _BG_STARTED:
+            return
+        _BG_STARTED = True
+        for fn in (_obs_worker, _post_worker, _dna_worker):
+            _threading.Thread(target=fn, daemon=True, name=fn.__name__).start()
+
+
+def _post_async(url: str):
+    _bg_start()
+    try:
+        _POST_Q.put_nowait(url)
+    except _queue.Full:
+        _BG["post_dropped"] += 1
+
+
 def _feed_cortex(pid: int, pillar: str, reason: str):
     """
     Report a finding to the Cortex via HTTP -- see
@@ -42,8 +111,7 @@ def _feed_cortex(pid: int, pillar: str, reason: str):
         import urllib.parse
         url = (f"http://ghostit-pipeline:8000/cortex/contribute?"
                f"pid={pid}&pillar={urllib.parse.quote(pillar)}&reason={urllib.parse.quote(reason[:200])}")
-        req = urllib.request.Request(url, method="POST")
-        urllib.request.urlopen(req, timeout=3)
+        _post_async(url)
     except Exception as ex:
         log.debug(f"Cortex feed error: {ex}")
 def _feed_cortex_host(host: str, pillar: str, reason: str):
@@ -60,8 +128,7 @@ def _feed_cortex_host(host: str, pillar: str, reason: str):
         url = (f"http://ghostit-pipeline:8000/cortex/contribute?"
                f"pid=host_{urllib.parse.quote(host)}&pillar={urllib.parse.quote(pillar)}"
                f"&reason={urllib.parse.quote(reason[:200])}")
-        req = urllib.request.Request(url, method="POST")
-        urllib.request.urlopen(req, timeout=3)
+        _post_async(url)
     except Exception as ex:
         log.debug(f"Cortex host-feed error: {ex}")
 def _observe_threshold(pillar: str, score: float):
@@ -69,15 +136,17 @@ def _observe_threshold(pillar: str, score: float):
     Report a raw score observation to Adaptive Threshold Calibration,
     REGARDLESS of whether any detection fired -- calibration needs
     the full distribution of normal activity, not just the already-
-    flagged tail, to learn this deployment's genuine baseline.
+    flagged tail. Non-blocking: queued and sent in batches.
     """
+    if score is None:
+        return
+    _bg_start()
     try:
-        import urllib.parse
-        url = f"http://ghostit-pipeline:8000/adaptive-thresholds/observe?pillar={urllib.parse.quote(pillar)}&score={score}"
-        req = urllib.request.Request(url, method="POST")
-        urllib.request.urlopen(req, timeout=3)
-    except Exception as ex:
-        log.debug(f"Adaptive threshold observe error: {ex}")
+        _OBS_Q.put_nowait((str(pillar), float(score)))
+    except _queue.Full:
+        _BG["obs_dropped"] += 1
+    except (TypeError, ValueError):
+        pass
 def _feed_temporal_memory(host: str, comm: str, resource: str, pillar: str, reason: str):
     """
     Report a sighting to Temporal Attack-Graph Memory via HTTP (same
@@ -93,43 +162,77 @@ def _feed_temporal_memory(host: str, comm: str, resource: str, pillar: str, reas
             "pillar": pillar, "reason": reason[:200],
         })
         url = f"http://ghostit-pipeline:8000/temporal-memory/sighting?{params}"
-        req = urllib.request.Request(url, method="POST")
-        urllib.request.urlopen(req, timeout=3)
+        _post_async(url)
     except Exception as ex:
         log.debug(f"Temporal memory feed error: {ex}")
+_DNA_Q = _queue.Queue(maxsize=200000)
+_DNA_CHECKED = {}          # pattern -> last time we ran the (warning-only) masquerade check
+
+
+def _dna_worker():
+    import time as _tm
+    import urllib.parse
+    while True:
+        try:
+            first = _DNA_Q.get(timeout=1.0)
+        except _queue.Empty:
+            continue
+        agg = {first: 1}
+        for _ in range(20000):
+            try:
+                k = _DNA_Q.get_nowait()
+            except _queue.Empty:
+                break
+            agg[k] = agg.get(k, 0) + 1
+        try:
+            req = urllib.request.Request(
+                "http://ghostit-pipeline:8000/behavioral-dna/observe-batch",
+                data=_json.dumps({"observations": [list(k) + [n] for k, n in agg.items()]}).encode(),
+                method="POST", headers={"Content-Type": "application/json"})
+            urllib.request.urlopen(req, timeout=15).read()
+        except Exception as ex:
+            _BG["batches_failed"] += 1
+            log.debug(f"Behavioral DNA batch error: {ex}")
+        now = _tm.monotonic()
+        if len(_DNA_CHECKED) > 20000:
+            _DNA_CHECKED.clear()
+        budget = 50                                   # masquerade check: once per pattern per minute
+        for (comm, parent_comm, event_type, path) in agg:
+            if budget <= 0:
+                break
+            if now - _DNA_CHECKED.get((comm, parent_comm, event_type, path), -1e9) < 60:
+                continue
+            _DNA_CHECKED[(comm, parent_comm, event_type, path)] = now
+            budget -= 1
+            try:
+                qs = urllib.parse.urlencode({"comm": comm, "parent_comm": parent_comm,
+                                             "event_type": event_type, "path": path})
+                with urllib.request.urlopen(
+                        f"http://ghostit-pipeline:8000/behavioral-dna/check?{qs}", timeout=3) as r:
+                    result = _json.loads(r.read())
+                if result.get("masquerade_suspected"):
+                    log.warning(
+                        f"[BehavioralDNA] MASQUERADE SUSPECTED: '{comm}' claims to be "
+                        f"trusted but parent='{parent_comm}' inconsistent with typical "
+                        f"parents {result.get('typical_parents')}"
+                    )
+            except Exception as ex:
+                log.debug(f"Behavioral DNA check error: {ex}")
+        _tm.sleep(0.5)
+
+
 def _check_and_observe_dna(comm: str, parent_comm: str, event_type: str, path: str):
     """
     Behavioral DNA: observe this event to build the comm's trusted
-    profile, then check if THIS instance's lineage is consistent --
-    if masquerading is suspected, feed it into the Cortex as a real,
-    high-confidence signal (identity mismatch is genuinely strong
-    evidence, independent of anything else).
+    profile, and check (periodically) if this lineage is consistent --
+    if masquerading is suspected, a warning is logged. Non-blocking: the
+    event is queued; a background thread aggregates and sends it.
     """
-    path = path or ""
+    _bg_start()
     try:
-        import urllib.parse
-        obs_params = urllib.parse.urlencode({
-            "comm": comm, "parent_comm": parent_comm,
-            "event_type": event_type, "path": path[:200],
-        })
-        obs_url = f"http://ghostit-pipeline:8000/behavioral-dna/observe?{obs_params}"
-        urllib.request.urlopen(urllib.request.Request(obs_url, method="POST"), timeout=3)
-
-        check_params = urllib.parse.urlencode({
-            "comm": comm, "parent_comm": parent_comm,
-            "event_type": event_type, "path": path[:200],
-        })
-        check_url = f"http://ghostit-pipeline:8000/behavioral-dna/check?{check_params}"
-        with urllib.request.urlopen(check_url, timeout=3) as r:
-            result = json.loads(r.read())
-        if result.get("masquerade_suspected"):
-            log.warning(
-                f"[BehavioralDNA] MASQUERADE SUSPECTED: '{comm}' claims to be "
-                f"trusted but parent='{parent_comm}' inconsistent with typical "
-                f"parents {result.get('typical_parents')}"
-            )
-    except Exception as ex:
-        log.debug(f"Behavioral DNA check error: {ex}")
+        _DNA_Q.put_nowait((comm, parent_comm, event_type, (path or "")[:200]))
+    except _queue.Full:
+        _BG["dna_dropped"] = _BG.get("dna_dropped", 0) + 1
 from detection.chain_tracker import ChainTracker
 from detection.lineage    import LineageTracer
 from detection.aggregator import analyze_window
