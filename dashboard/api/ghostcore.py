@@ -201,6 +201,29 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
         return {"recoveries": rec, "breakers": breakers, "capsules": capsules,
                 "awaiting_approval": [x for x in rec if x["state"] == "awaiting_approval"]}
 
+    @r.get("/compliance/overview")
+    def compliance(s=Depends(verify_session)):
+        """DPDP view: current consent per purpose, breach-notification deadlines, erasure history. Read-only; tenant sessions see their own customer only."""
+        t = tenant_of(s)
+        w, a = ("", ()) if t == SUPER else (" WHERE customer_id = %s", (t,))
+        with pg() as c:
+            consents = c.execute(
+                "SELECT customer_id, entity, purpose, granted_at, expires_at, revoked_at, CASE WHEN NOT granted THEN 'denied' WHEN revoked_at IS NOT NULL THEN 'revoked' "
+                "WHEN expires_at IS NOT NULL AND expires_at < now() THEN 'expired' ELSE 'active' END AS state FROM ("
+                "SELECT DISTINCT ON (customer_id, entity, purpose) * FROM consent_records" + w +
+                " ORDER BY customer_id, entity, purpose, granted_at DESC) x ORDER BY customer_id, purpose, entity LIMIT 500", a).fetchall()
+            breaches = c.execute(
+                "SELECT breach_id, incident_id, customer_id, dpo_email, severity, summary, detected_at, notification_due, notified_at, "
+                "CASE WHEN notified THEN 'notified' WHEN notification_due < now() THEN 'overdue' WHEN notification_due < now() + interval '12 hours' THEN 'due_soon' ELSE 'pending' END AS status, "
+                "EXTRACT(EPOCH FROM notification_due - now())::float8 AS seconds_left FROM breach_records" + w + " ORDER BY detected_at DESC LIMIT 200", a).fetchall()
+            erasures = c.execute("SELECT erasure_id, customer_id, requested_at, completed_at, rows_deleted, status FROM erasure_records" + w +
+                                 " ORDER BY requested_at DESC LIMIT 100", a).fetchall()
+        counts = {}
+        for b in breaches:
+            counts[b["status"]] = counts.get(b["status"], 0) + 1
+        return {"consents": consents, "breaches": breaches, "breach_counts": counts, "erasures": erasures,
+                "known_gaps": ["Erasure removes alerts, incidents and consent records from PostgreSQL. Telemetry stored in ClickHouse is not erased yet, so erasure is not offered from this screen."]}
+
     @r.post("/healing/recoveries/{recovery_id}/decision")
     def decide(recovery_id: str, body: Decision, s=Depends(verify_session)):
         """A human decision on a repair that stopped at awaiting_approval. The dashboard only records the decision; the GCRF service

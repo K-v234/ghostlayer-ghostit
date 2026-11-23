@@ -42,7 +42,8 @@ export interface HealingOverview {
   breakers: { capsule_id: string; state: string; failures: number; opened_at: string | null }[];
   capsules: { capsule_id: string; version: string; signer: string; published_at: string; revoked: boolean }[];
 }
-export interface Inventory { total: number; endpoints: { tenant_id: string; endpoint_id: string; hostname: string; platform: string; agent_version: string; status: string; first_seen: string; last_seen: string }[] }
+export interface InventoryEndpoint { tenant_id: string; endpoint_id: string; hostname: string; platform: string; agent_version: string; status: string; first_seen: string; last_seen: string }
+export interface Inventory { total: number; endpoints: InventoryEndpoint[] }
 export interface GNode { id: string; kind: "process" | "network" | "file"; label: string; pid?: number; events: number; observed_events?: boolean; max_score?: number; focus?: boolean;
   first?: number | null; last?: number | null; more?: number; evidence?: { id: number; type: string; score: number; reason: string }[] }
 export interface GEdge { id: string; source: string; target: string; kind: "spawn" | "connect" | "file"; observed: boolean; count: number; evidence_event_id: number }
@@ -51,3 +52,19 @@ export interface Graph { focus: { event_id: number; pid: number; comm: string; t
 export interface SourceEvent { id: number; received_at: number; pid: number; ppid: number; comm: string; type: string; kind: string; score: number; alert: boolean; reasons: string;
   file: string; daddr: string; dport: number; host: string; machine_id: string; customer_id: string; args: string }
 export interface IncidentAlerts { total: number; alerts: { alert_id: string; source: string; severity: string; ts: string; pid: number; host: string; comm: string; reason: string; event_type: string }[] }
+
+export interface TimelineEvent { id: number; received_at: number; pid: number; ppid: number; comm: string; type: string; kind: string; score: number; alert: boolean; reason: string; file: string; peer: string }
+export interface Timeline { focus_id: number; window_s: number; truncated: boolean; events: TimelineEvent[] }
+
+export interface Profile {
+  has_telemetry: boolean; span_s: number; bucket_s?: number; last_event_at?: number; activity?: number[];
+  processes?: { comm: string; events: number; pids: number }[]; peers?: { addr: string; port: number; events: number }[]; types?: { type: string; events: number }[];
+  alerts?: { tagged: number; tagged_top_score: number; untagged: number; untagged_top_score: number };
+  new_processes?: { comm: string; events: number }[]; drift_compared_s?: number; drift_known?: boolean;
+}
+export interface EndpointProfile { endpoint: InventoryEndpoint; profile: Profile }
+
+export interface Consent { customer_id: string; entity: string; purpose: string; granted_at: string; expires_at: string | null; revoked_at: string | null; state: "active" | "revoked" | "expired" | "denied" }
+export interface Breach { breach_id: string; incident_id: string; customer_id: string; dpo_email: string; severity: string; summary: string; detected_at: string; notification_due: string; notified_at: string | null; status: "notified" | "overdue" | "due_soon" | "pending"; seconds_left: number }
+export interface ErasureRec { erasure_id: string; customer_id: string; requested_at: string; completed_at: string | null; rows_deleted: number; status: string }
+export interface ComplianceOverview { consents: Consent[]; breaches: Breach[]; breach_counts: Record<string, number>; erasures: ErasureRec[]; known_gaps: string[] }

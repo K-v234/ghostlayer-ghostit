@@ -7,6 +7,9 @@ import { api } from "../lib/api";
 import { LIVE_LIMIT, useLive, useSession } from "../stores/session";
 import { VirtualTable } from "../components/VirtualTable";
 import { Collective } from "../features/collective/Collective";
+import { Defence } from "../features/defence/Defence";
+import { ProfileView } from "../features/endpoints/Endpoints";
+import { Trust } from "../features/trust/Trust";
 import { Login } from "../features/auth/Login";
 import { ago } from "../lib/format";
 import type { LiveEvent } from "../lib/types";
@@ -124,6 +127,58 @@ describe("screens", () => {
     expect(screen.getByText("v2")).toBeTruthy();
     expect(screen.getByText(/bad signature/)).toBeTruthy();
     expect(screen.getByText(/114 windows/)).toBeTruthy();
+  });
+
+  it("a repair decision needs a second confirmation, and tenants never see the buttons", async () => {
+    const rec = { recovery_id: "r-1", tenant_id: "t", resource: "svc:agent", capsule_id: "c", capsule_version: "1", state: "awaiting_approval", attempt: 1, simulated: false, approved_by: null, reason: "blast radius", started_at: "2026-11-23T05:00:00Z", finished_at: null, time_to_recovery_s: null, stages: [], fingerprint: {} };
+    const calls: [string, RequestInit | undefined][] = [];
+    const respond = (role: string) => vi.spyOn(globalThis, "fetch").mockImplementation(async (u, init) => {
+      calls.push([String(u), init]);
+      const url = String(u);
+      if (url.includes("/me")) return new Response(JSON.stringify({ username: "a", tenant: "x", role }), { status: 200 });
+      if (url.includes("/decision")) return new Response("{}", { status: 200 });
+      return new Response(JSON.stringify({ recoveries: [rec], breakers: [], capsules: [], awaiting_approval: [rec] }), { status: 200 });
+    });
+    respond("tenant"); render(wrapQ(<Defence />)); await screen.findAllByText("blast radius", { exact: false });
+    await waitFor(() => expect(calls.some(([u]) => u.includes("/me"))).toBe(true));
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    cleanup(); vi.restoreAllMocks(); calls.length = 0;
+    respond("operator"); render(wrapQ(<Defence />));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    expect(calls.some(([u]) => u.includes("/decision"))).toBe(false);          // one click only asks
+    fireEvent.click(await screen.findByRole("button", { name: /Yes, approve/ }));
+    await waitFor(() => expect(calls.some(([u, i]) => u.includes("/recoveries/r-1/decision") && i?.method === "POST" && String(i.body).includes("approve"))).toBe(true));
+  });
+
+  it("an endpoint profile shows counts, says when nothing can be compared, and never invents drift", async () => {
+    const ep = { tenant_id: "acme", endpoint_id: "vm-a", hostname: "h", platform: "linux", agent_version: "1", status: "active", first_seen: "", last_seen: "" };
+    const prof = (extra: object) => vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ endpoint: ep, profile: {
+      has_telemetry: true, span_s: 3600, bucket_s: 300, last_event_at: 1795415661, activity: [1, 5, 2], processes: [{ comm: "nginx", events: 1200, pids: 3 }],
+      peers: [], types: [{ type: "exec", events: 9 }], alerts: { tagged: 0, tagged_top_score: 0, untagged: 584, untagged_top_score: 91 }, new_processes: [], drift_compared_s: 21600, drift_known: false, ...extra } }), { status: 200 }));
+    prof({}); render(wrapQ(<ProfileView ep={ep} />));
+    await screen.findByText("nginx");
+    expect(screen.getByText(/No earlier telemetry to compare against/)).toBeTruthy();          // no baseline: it must not claim "nothing is new"
+    expect(screen.getByText(/584 not tagged to any machine/)).toBeTruthy();
+    expect(screen.getByText(/none tagged to this endpoint/)).toBeTruthy();
+    cleanup(); vi.restoreAllMocks();
+    prof({ drift_known: true, new_processes: [{ comm: "newtool", events: 4 }] }); render(wrapQ(<ProfileView ep={ep} />));
+    await screen.findByText("newtool");
+  });
+
+  it("compliance shows deadlines honestly, states the erasure gap, and offers no erase action", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+      consents: [{ customer_id: "acme", entity: "app", purpose: "analytics", granted_at: "2026-01-01T00:00:00Z", expires_at: null, revoked_at: "2026-03-01T00:00:00Z", state: "revoked" }],
+      breaches: [{ breach_id: "b1", incident_id: "i1", customer_id: "acme", dpo_email: "dpo@acme.test", severity: "high", summary: "exfiltration", detected_at: "2026-11-20T00:00:00Z", notification_due: "2026-11-23T00:00:00Z", notified_at: null, status: "overdue", seconds_left: -7200 },
+                 { breach_id: "b2", incident_id: "i2", customer_id: "acme", dpo_email: "dpo@acme.test", severity: "low", summary: "scan", detected_at: "2026-11-22T00:00:00Z", notification_due: "2026-11-25T00:00:00Z", notified_at: null, status: "pending", seconds_left: 172800 }],
+      breach_counts: { overdue: 1, pending: 1 }, erasures: [{ erasure_id: "e1", customer_id: "acme", requested_at: "2026-11-01T00:00:00Z", completed_at: null, rows_deleted: 12, status: "complete" }],
+      known_gaps: ["Telemetry stored in ClickHouse is not erased yet"] }), { status: 200 }));
+    render(wrapQ(<Trust />));
+    await screen.findByText(/exfiltration/);
+    expect(screen.getByText(/2 hours overdue/)).toBeTruthy();
+    expect(screen.getByText(/2 days left/)).toBeTruthy();
+    expect(screen.getByText("revoked")).toBeTruthy();
+    expect(screen.getByRole("note").textContent).toMatch(/not erased yet/);
+    expect(screen.queryByRole("button")).toBeNull();                                   // read-only: no erase, no notify
   });
 
   it("login stores the token on success and shows an error on bad credentials", async () => {

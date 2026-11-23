@@ -11,6 +11,7 @@ const CommandCentre = lazyNamed(() => import("../features/command/CommandCentre"
 const Investigation = lazyNamed(() => import("../features/investigation/Investigation"), "Investigation");
 const Endpoints = lazyNamed(() => import("../features/endpoints/Endpoints"), "Endpoints");
 const Defence = lazyNamed(() => import("../features/defence/Defence"), "Defence");
+const Trust = lazyNamed(() => import("../features/trust/Trust"), "Trust");
 const Collective = lazyNamed(() => import("../features/collective/Collective"), "Collective");
 
 const wrap = (el: JSX.Element) => <Suspense fallback={<p className="empty" role="status">Loading…</p>}>{el}</Suspense>;
@@ -24,7 +25,7 @@ export const routes = [{
     { path: "collective", element: wrap(<Collective />) },
     { path: "deception", element: <Pending title="Deception Operations" needs={["Canary and honeypot lifecycle API from the deception service", "Decoy interaction history in PostgreSQL"]} /> },
     { path: "neuromorphic", element: <Pending title="Neuromorphic Intelligence" needs={["SNN shadow runtime (not built yet)", "Per-version latency, drift and comparison results"]} /> },
-    { path: "trust", element: <Pending title="Trust and Quantum Security" needs={["Agent certificate and key-rotation inventory from the PKI", "Signed-model lineage and software provenance records"]} /> },
+    { path: "trust", element: wrap(<Trust />) },
   ],
 }];
 

@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { ago } from "../../lib/format";
-import type { GEdge, GNode, Graph, SourceEvent } from "../../lib/types";
+import type { GEdge, GNode, Graph, SourceEvent, Timeline, TimelineEvent } from "../../lib/types";
 import { Empty, Panel, QueryState, Tag } from "../../components/ui";
+import { VirtualTable, type Column } from "../../components/VirtualTable";
 import { GraphCanvas } from "./GraphCanvas";
 import type { Hit } from "./layout";
 
@@ -17,11 +18,33 @@ function SourceEventView({ id }: { id: number }) {
   );
 }
 
+const tlCols = (focus: number): Column<TimelineEvent>[] => [
+  { key: "t", header: "When", width: "80px", cell: (e) => ago(e.received_at) },
+  { key: "type", header: "Type", width: "110px", cell: (e) => <Tag tone={e.alert ? (e.score >= 90 ? "bad" : "warn") : undefined}>{e.type}</Tag> },
+  { key: "who", header: "Process", width: "minmax(120px, 1fr)", cell: (e) => `${e.comm} (${e.pid})` },
+  { key: "what", header: "Detail", width: "minmax(200px, 3fr)", cell: (e) => (e.id === focus ? "▶ " : "") + (e.reason || e.file || e.peer || "") },
+];
+
+function TimelineView({ alertId, window, onPick }: { alertId: number; window: number; onPick: (id: number) => void }) {
+  const q = useQuery({ queryKey: ["timeline", alertId, window], queryFn: () => api<Timeline>(`/api/v2/investigation/timeline?alert_id=${alertId}&window=${window}`), staleTime: 30_000,
+    retry: (n, err) => err instanceof ApiError && err.status === 404 && n < 5, retryDelay: 3000 });
+  return (
+    <QueryState q={q}>
+      {q.data && (q.data.events.length ? <>
+        <VirtualTable label="Forensic timeline" rows={q.data.events} columns={tlCols(q.data.focus_id)} rowKey={(e) => e.id} height={260} onRowClick={(e) => onPick(e.id)} />
+        <p className="muted note">{q.data.events.length} events{q.data.truncated ? " (first 400 shown)" : ""}: the focus process, its parent, its children and every alert on this machine within ±{q.data.window_s}s. Click a row for the source event.</p>
+      </> : <Empty>No events in this window.</Empty>)}
+    </QueryState>
+  );
+}
+
 export function GraphPanel({ alertId, onClose }: { alertId: number; onClose: () => void }) {
   const [window, setWindow] = useState(120);
   const [sel, setSel] = useState<Hit>(null);
   const [src, setSrc] = useState<number | null>(null);
-  const q = useQuery({ queryKey: ["graph", alertId, window], queryFn: () => api<Graph>(`/api/v2/investigation/graph?alert_id=${alertId}&window=${window}`), staleTime: 30_000 });
+  const q = useQuery({ queryKey: ["graph", alertId, window], queryFn: () => api<Graph>(`/api/v2/investigation/graph?alert_id=${alertId}&window=${window}`), staleTime: 30_000,
+    // a fresh alert can reach the evidence store a few seconds after the alert list: retry 404 briefly
+    retry: (n, err) => err instanceof ApiError && err.status === 404 && n < 5, retryDelay: 3000 });
   const g = q.data;
   const node: GNode | undefined = sel?.type === "node" ? g?.nodes.find((n) => n.id === sel.id) : undefined;
   const edge: GEdge | undefined = sel?.type === "edge" ? g?.edges.find((e) => e.id === sel.id) : undefined;
@@ -52,6 +75,8 @@ export function GraphPanel({ alertId, onClose }: { alertId: number; onClose: () 
           </div>
         )}
       </QueryState>
+      <h3>Forensic timeline</h3>
+      <TimelineView alertId={alertId} window={window} onPick={setSrc} />
     </Panel>
   );
 }

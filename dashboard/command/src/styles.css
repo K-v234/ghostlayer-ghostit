@@ -60,3 +60,9 @@ main { padding: 20px; overflow-y: auto; }
 .inspector h3 { margin: 0 0 4px; font-size: 14px; word-break: break-all; } .kv { display: grid; gap: 2px; margin: 6px 0 0; } .kv div { display: grid; grid-template-columns: 82px 1fr; gap: 8px; } .kv dt { color: var(--muted); } .kv dd { margin: 0; word-break: break-all; font-family: var(--mono); font-size: 12px; }
 canvas { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; } select { background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 2px 4px; }
 @media (max-width: 900px) { .graph-layout { grid-template-columns: 1fr; } .inspector { border-left: 0; padding-left: 0; } }
+
+.profile { margin: .5rem 0 1rem; padding: .75rem; border: 1px solid var(--line, #2a3340); border-radius: 8px }
+.profile h4 { margin: .9rem 0 .3rem }
+.profile .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem }
+.spark { width: 100%; max-width: 480px; height: 56px; display: block }
+.spark .bar { fill: var(--accent, #4aa3ff) }

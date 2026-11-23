@@ -1,0 +1,56 @@
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../../lib/api";
+import { ago } from "../../lib/format";
+import type { Breach, ComplianceOverview, Consent } from "../../lib/types";
+import { Empty, Panel, QueryState, Tag } from "../../components/ui";
+
+const consentTone = (s: Consent["state"]) => (s === "active" ? "ok" : "warn") as "ok" | "warn";
+const breachTone = (s: Breach["status"]) => (s === "notified" ? "ok" : s === "overdue" ? "bad" : s === "due_soon" ? "warn" : "neutral") as "ok" | "bad" | "warn" | "neutral";
+const left = (b: Breach) => {
+  if (b.status === "notified") return `notified ${ago(b.notified_at)}`;
+  const h = Math.abs(b.seconds_left) / 3600;
+  const t = h >= 48 ? `${Math.round(h / 24)} days` : h >= 1 ? `${Math.round(h)} hours` : `${Math.max(1, Math.round(h * 60))} minutes`;
+  return b.seconds_left < 0 ? `${t} overdue` : `${t} left`;
+};
+
+export function Trust() {
+  const q = useQuery({ queryKey: ["compliance"], queryFn: () => api<ComplianceOverview>("/api/v2/compliance/overview"), staleTime: 30_000, refetchInterval: 60_000 });
+  const d = q.data;
+  return (
+    <div className="grid">
+      <Panel title="Breach notifications" aside={<span className="muted">{d ? Object.entries(d.breach_counts).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(" · ") || "none" : ""}</span>}>
+        <QueryState q={q}>
+          {d?.breaches.length ? (
+            <ul className="list">{d.breaches.map((b) => (
+              <li key={b.breach_id}><Tag tone={breachTone(b.status)}>{b.status.replace("_", " ")}</Tag> <strong>{b.severity}</strong> · {b.summary}
+                <div className="muted">{b.customer_id} · incident {b.incident_id} · detected {ago(b.detected_at)} · {left(b)} · DPO {b.dpo_email}</div></li>
+            ))}</ul>
+          ) : <Empty>No breach records.</Empty>}
+        </QueryState>
+      </Panel>
+      <Panel title="Consent">
+        <QueryState q={q}>
+          {d?.consents.length ? (
+            <ul className="list">{d.consents.map((c) => (
+              <li key={`${c.customer_id}/${c.entity}/${c.purpose}`}><Tag tone={consentTone(c.state)}>{c.state}</Tag> <strong>{c.purpose}</strong> <span className="muted">· {c.entity} · {c.customer_id} · granted {ago(c.granted_at)}{c.revoked_at ? ` · revoked ${ago(c.revoked_at)}` : ""}{c.expires_at && c.state === "active" ? ` · expires ${new Date(c.expires_at).toLocaleDateString()}` : ""}</span></li>
+            ))}</ul>
+          ) : <Empty>No consent records.</Empty>}
+        </QueryState>
+      </Panel>
+      <Panel title="Erasure requests">
+        <QueryState q={q}>
+          {d?.erasures.length ? (
+            <ul className="list">{d.erasures.map((e) => (
+              <li key={e.erasure_id}><Tag tone={e.status === "complete" ? "ok" : e.status === "failed" ? "bad" : "warn"}>{e.status}</Tag> {e.customer_id} <span className="muted">· requested {ago(e.requested_at)} · {e.rows_deleted} rows removed</span></li>
+            ))}</ul>
+          ) : <Empty>No erasure requests.</Empty>}
+          {d?.known_gaps.map((g) => <p key={g} className="muted note" role="note">{g}</p>)}
+        </QueryState>
+      </Panel>
+      <Panel title="Certificates, keys and provenance">
+        <p>Not connected yet, so nothing is shown rather than invented data.</p>
+        <p className="muted">Needs the agent certificate and key-rotation inventory from the PKI, and signed-model lineage and software provenance records.</p>
+      </Panel>
+    </div>
+  );
+}

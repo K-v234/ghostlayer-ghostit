@@ -1,7 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { ago } from "../../lib/format";
-import type { HealingOverview, Recovery } from "../../lib/types";
+import type { HealingOverview, Me, Recovery } from "../../lib/types";
 import { Empty, Panel, QueryState, Tag } from "../../components/ui";
 
 const tone = (s: string) => (s === "committed" ? "ok" : ["rolled_back", "aborted", "interrupted", "escalated", "isolated"].includes(s) ? "bad" : "warn") as "ok" | "bad" | "warn";
@@ -11,7 +12,27 @@ function Stages({ r }: { r: Recovery }) {
   return <ol className="stages">{r.stages.map((s, i) => <li key={i}><Tag tone={s.ok === false ? "bad" : s.ok ? "ok" : "neutral"}>{s.name}</Tag></li>)}</ol>;
 }
 
+function Decide({ r }: { r: Recovery }) {
+  const qc = useQueryClient();
+  const [pending, setPending] = useState<"approve" | "reject" | null>(null);
+  const m = useMutation({
+    mutationFn: (decision: "approve" | "reject") => api(`/api/v2/healing/recoveries/${r.recovery_id}/decision`, { method: "POST", body: JSON.stringify({ decision }) }),
+    onSettled: () => { setPending(null); qc.invalidateQueries({ queryKey: ["healing"] }); },
+  });
+  if (pending) return (
+    <span className="actions">Confirm {pending} for <strong>{r.resource}</strong>?{" "}
+      <button onClick={() => m.mutate(pending)} disabled={m.isPending}>Yes, {pending}</button>{" "}<button className="link" onClick={() => setPending(null)}>Cancel</button></span>
+  );
+  return (
+    <span className="actions">
+      <button onClick={() => setPending("approve")}>Approve</button>{" "}<button className="link" onClick={() => setPending("reject")}>Reject</button>
+      {m.isError && <span role="alert" className="muted"> {(m.error as Error).message}</span>}
+    </span>
+  );
+}
+
 export function Defence() {
+  const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/v2/me"), staleTime: 5 * 60_000 });
   const q = useQuery({ queryKey: ["healing"], queryFn: () => api<HealingOverview>("/api/v2/healing/overview"), staleTime: 10_000, refetchInterval: 15_000 });
   const d = q.data;
   return (
@@ -19,9 +40,9 @@ export function Defence() {
       <Panel title="Awaiting approval" aside={<span className="muted">{d?.awaiting_approval.length ?? 0}</span>}>
         <QueryState q={q}>
           {d?.awaiting_approval.length ? (
-            <ul className="list">{d.awaiting_approval.map((r) => <li key={r.recovery_id}><strong>{r.resource}</strong> <Tag tone="warn">{r.capsule_id ?? "no capsule"}</Tag><div className="muted">{ago(r.started_at)} · {r.reason}</div></li>)}</ul>
+            <ul className="list">{d.awaiting_approval.map((r) => <li key={r.recovery_id}><strong>{r.resource}</strong> <Tag tone="warn">{r.capsule_id ?? "no capsule"}</Tag><div className="muted">{ago(r.started_at)} · {r.reason}</div>{me.data?.role === "operator" && <Decide r={r} />}</li>)}</ul>
           ) : <Empty>Nothing is waiting for a human decision.</Empty>}
-          <p className="muted note">Approving or rejecting a repair is not enabled in this version: decisions go through the signed command channel, which needs its own review.</p>
+          <p className="muted note">Approving only records your decision; the repair service then signs and sends the commands itself, with the same policy checks as any repair. Rejecting ends the repair. Operators only.</p>
         </QueryState>
       </Panel>
       <Panel title="Healing history">

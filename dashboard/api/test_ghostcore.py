@@ -68,6 +68,29 @@ class Api(unittest.TestCase):
         self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile").status_code, 422)
         self.assertEqual(self.c.get("/api/v2/endpoints/vm-a/profile").status_code, 401)
 
+    def test_compliance_overview_is_tenant_scoped_and_derives_status(self):
+        with ghostit_db.pool().connection() as c:
+            for t in ("consent_records", "breach_records", "erasure_records"): c.execute("DELETE FROM " + t)
+            ins = "INSERT INTO consent_records (consent_id, customer_id, entity, purpose, granted, granted_at, expires_at, revoked_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)"
+            c.execute(ins, ("c1", "acme", "app", "analytics", True, "2026-01-01", None, None))
+            c.execute(ins, ("c2", "acme", "app", "analytics", True, "2026-02-01", None, "2026-03-01"))       # newer record: revoked wins over the older grant
+            c.execute(ins, ("c3", "acme", "app", "marketing", True, "2026-01-01", "2026-02-01", None))        # expired
+            c.execute(ins, ("c4", "other", "app", "analytics", True, "2026-01-01", None, None))
+            b = "INSERT INTO breach_records (breach_id, incident_id, customer_id, dpo_email, detected_at, notification_due, severity, summary, notified) VALUES (%s,'i',%s,'d@x',now(),%s,'high','s',%s)"
+            c.execute(b, ("b1", "acme", "2020-01-01", False)); c.execute(b, ("b2", "acme", "2999-01-01", False))
+            c.execute(b, ("b3", "acme", "2020-01-01", True)); c.execute(b, ("b4", "other", "2020-01-01", False))
+            c.execute("INSERT INTO breach_records (breach_id, incident_id, customer_id, dpo_email, detected_at, notification_due, severity, summary) VALUES ('b5','i','acme','d@x',now(), now() + interval '2 hours','high','s')")
+            c.execute("INSERT INTO erasure_records (erasure_id, customer_id, requested_at, status) VALUES ('e1','acme','2026-01-01','complete'), ('e2','other','2026-01-01','complete')")
+        mine = self.get("/api/v2/compliance/overview", "ten").json()
+        self.assertEqual({x["customer_id"] for x in mine["consents"] + mine["breaches"] + mine["erasures"]}, {"acme"})
+        st = {(x["purpose"]): x["state"] for x in mine["consents"]}
+        self.assertEqual(st, {"analytics": "revoked", "marketing": "expired"})
+        self.assertEqual({x["breach_id"]: x["status"] for x in mine["breaches"]}, {"b1": "overdue", "b2": "pending", "b3": "notified", "b5": "due_soon"})
+        self.assertEqual(mine["breach_counts"], {"overdue": 1, "pending": 1, "notified": 1, "due_soon": 1})
+        self.assertTrue(mine["known_gaps"])
+        self.assertEqual({x["customer_id"] for x in self.get("/api/v2/compliance/overview").json()["breaches"]}, {"acme", "other"})
+        self.assertEqual(self.c.get("/api/v2/compliance/overview").status_code, 401)
+
     def test_repair_decisions(self):
         with ghostit_db.pool().connection() as c:
             c.execute("DELETE FROM gcrf_recoveries")
