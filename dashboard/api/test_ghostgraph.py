@@ -67,6 +67,55 @@ class Graph(unittest.TestCase):
         self.assertIsNone(G.build_timeline(self.c, a, tenant="other"))
         small = G.build_timeline(self.c, a, tenant="acme", limit=2)
         self.assertEqual(len(small["events"]), 2); self.assertTrue(small["truncated"])
+        self.assertIn(a, [e["id"] for e in small["events"]])                                          # a cut keeps what is nearest the alert
+
+    def test_alert_without_machine_tag_takes_the_machine_of_its_process(self):
+        c = self.c
+        c.add(1, 0, "systemd", mach="vm1"); c.add(200, 1, "bash", mach="vm1", t=995)
+        c.add(300, 200, "curl", mach="vm1", daddr="203.0.113.9", dport=443, t=1000)
+        c.add(300, 999, "curl", mach="vm2", daddr="198.51.100.7", dport=22, t=1000)                  # same pid, different parent, on another machine
+        a = c.add(300, 200, "detection", typ="detection", kind="alert", alert=True, score=90, reasons="beacon", mach="", t=1001)
+        g = G.build_graph(c, a, tenant="acme")
+        ids = {n["id"] for n in g["nodes"]}
+        self.assertIn("n:203.0.113.9:443", ids); self.assertNotIn("n:198.51.100.7:22", ids)
+        self.assertGreaterEqual(len([n for n in g["nodes"] if n["kind"] == "process"]), 3)
+        t = G.build_timeline(c, a, tenant="acme")
+        self.assertTrue(any(e["peer"] == "203.0.113.9:443" for e in t["events"]))
+        self.assertFalse(any(e["peer"] == "198.51.100.7:22" for e in t["events"]))
+        c.add(300, 200, "curl", mach="vm2", t=1000)                                                  # now vm2 matches pid and parent too: ambiguous
+        self.assertEqual(G._machine(c, G.get_event(c, a, "acme"), 120), "")
+
+    def test_busy_machine_does_not_hide_the_alert(self):
+        """Hundreds of thousands of unrelated events precede the alert in the window; a time-ordered row cap used to cut the lineage off."""
+        c = self.c
+        for i in range(60): c.add(5000 + i, 1, "noise", mach="vm1", t=900 + i // 10)                   # unrelated, earlier than the alert
+        c.add(1, 0, "systemd", mach="vm1", t=950); c.add(200, 1, "bash", mach="vm1", t=960)
+        c.add(300, 200, "curl", mach="vm1", daddr="203.0.113.9", dport=443, t=1000)
+        a = c.add(300, 200, "detection", typ="detection", kind="alert", alert=True, score=90, reasons="beacon", mach="", t=1001)
+        g = G.build_graph(c, a, tenant="acme", row_cap=5)
+        ids = {n["id"] for n in g["nodes"]}
+        self.assertTrue({"p:200", "p:300", "n:203.0.113.9:443"} <= ids)
+        self.assertFalse(any(i.startswith("p:50") for i in ids))                                      # unrelated processes stay out
+        self.assertIn(("p:200", "p:300"), {(e["source"], e["target"]) for e in g["edges"] if e["kind"] == "spawn"})
+
+    def test_endpoint_profile(self):
+        c = self.c
+        for i in range(10): c.add(10, 1, "nginx", mach="vm1", t=10000 + i * 100, daddr="10.0.0.5", dport=5432)
+        for i in range(4): c.add(11, 1, "cron", mach="vm1", t=9000 + i)
+        c.add(77, 1, "newtool", mach="vm1", t=10500)
+        c.add(10, 1, "nginx", mach="vm1", t=3000); c.add(10, 1, "cron", mach="vm1", t=3001)           # seen earlier: baseline for drift
+        c.add(10, 1, "nginx", mach="vm2", t=10000); c.add(5, 1, "det", typ="detection", kind="alert", alert=True, score=80, mach="vm1", t=10200)
+        c.add(5, 1, "det", typ="detection", kind="alert", alert=True, score=95, mach="", t=10300)
+        c.add(10, 1, "nginx", cust="other", mach="vm1", t=10000)
+        p = G.endpoint_profile(c, "acme", "vm1", span=3600, bucket=600, drift_span=20000)
+        self.assertTrue(p["has_telemetry"]); self.assertEqual(p["last_event_at"], 10900)
+        self.assertEqual(p["processes"][0]["comm"], "nginx"); self.assertEqual(p["processes"][0]["events"], 10)
+        self.assertEqual(p["peers"][0], {"addr": "10.0.0.5", "port": 5432, "events": 10})
+        self.assertEqual([x["comm"] for x in p["new_processes"]], ["newtool"])                       # nginx and cron were seen before the span
+        self.assertEqual(p["alerts"]["tagged"], 1); self.assertEqual(p["alerts"]["untagged"], 1); self.assertEqual(p["alerts"]["untagged_top_score"], 95)
+        self.assertEqual(sum(p["activity"]), 15); self.assertEqual(len(p["activity"]), 6)
+        self.assertEqual(G.endpoint_profile(c, "acme", "nope")["has_telemetry"], False)
+        self.assertEqual(G.endpoint_profile(c, "other", "vm2")["has_telemetry"], False)              # another tenant's machine id gives nothing
 
     def test_tenant_scoping_and_unknown_alert(self):
         a = self.scenario()

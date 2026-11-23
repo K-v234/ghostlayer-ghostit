@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 
 MAX_DEPTH_UP, MAX_DEPTH_DOWN = 8, 3
 PER_PROCESS_LEAVES = 6
+MAX_LINEAGE_PIDS = 300
 FILE_TYPES = {"open", "openat", "read", "write", "unlink", "rename", "chmod", "creat", "file_open", "file_read", "file_write", "file_create", "file_modify", "file_close_write"}
 SKIP_ADDR = {"", "0.0.0.0", "::"}
 
@@ -47,55 +48,80 @@ def _norm(e):
     return e
 
 
+def _machine(ch, focus, window):
+    """Alert rows are not always tagged with the machine that produced them (the alert writer leaves machine_id empty on this deployment),
+    while the raw telemetry is. An untagged alert takes the machine of the raw events with the same tenant and pid in the window;
+    if none is found it stays untagged and only untagged rows are read."""
+    if focus["machine_id"]:
+        return focus["machine_id"]
+    r = ch.rows("SELECT machine_id FROM ghost_events WHERE customer_id = {c:String} AND machine_id != '' AND pid = {p:UInt32} AND ppid = {pp:UInt32} "
+                "AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} GROUP BY machine_id LIMIT 2",
+                {"c": focus["customer_id"], "p": focus["pid"], "pp": focus["ppid"], "lo": max(0, focus["received_at"] - window), "hi": focus["received_at"] + window})
+    return r[0]["machine_id"] if len(r) == 1 else ""          # two machines with the same pid and parent: ambiguous, so do not guess
+
+
+def _same_machine(machine):
+    """SQL predicate: events of that machine, plus untagged alert rows of the tenant (which belong to no known machine)."""
+    return "(machine_id = {m:String} OR kind != 'raw')" if machine else "machine_id = {m:String}"
+
+
 def build_timeline(ch, alert_id, tenant=None, window=120, limit=400):
     """Ordered events around one alert on the same machine: the focus process, its parent, its children, and every alert.
     Raw telemetry from unrelated processes is left out on purpose (it is millions of rows); the graph covers it by structure."""
     focus = get_event(ch, alert_id, tenant)
     if focus is None:
         return None
+    m = _machine(ch, focus, window)
     rows = ch.rows(
-        "SELECT %s FROM ghost_events WHERE customer_id = {c:String} AND machine_id = {m:String} AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} "
-        "AND (pid = {p:UInt32} OR pid = {pp:UInt32} OR ppid = {p:UInt32} OR kind != 'raw') ORDER BY received_at, id LIMIT {n:UInt32}" % EVENT_COLS,
-        {"c": focus["customer_id"], "m": focus["machine_id"], "lo": max(0, focus["received_at"] - window), "hi": focus["received_at"] + window,
-         "p": focus["pid"], "pp": focus["ppid"], "n": int(limit) + 1})
-    ev = [_norm(x) for x in rows]
+        ("SELECT %s FROM ghost_events WHERE customer_id = {c:String} AND " % EVENT_COLS) + _same_machine(m) + " AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} "
+        "AND (pid = {p:UInt32} OR pid = {pp:UInt32} OR ppid = {p:UInt32} OR kind != 'raw') "
+        "ORDER BY abs(toInt64(received_at) - toInt64({t:UInt64})), id LIMIT {n:UInt32}",
+        {"c": focus["customer_id"], "m": m, "lo": max(0, focus["received_at"] - window), "hi": focus["received_at"] + window,
+         "p": focus["pid"], "pp": focus["ppid"], "t": focus["received_at"], "n": int(limit) + 1})
+    ev = sorted((_norm(x) for x in rows), key=lambda e: (e["received_at"], e["id"]))
     cut = len(ev) > limit
-    ev = ev[:limit]
+    if cut:                                                       # keep the events closest to the alert, then show them in time order
+        ev = sorted(sorted(ev, key=lambda e: abs(e["received_at"] - focus["received_at"]))[:limit], key=lambda e: (e["received_at"], e["id"]))
     return {"focus_id": focus["id"], "window_s": window, "truncated": cut,
             "events": [{"id": e["id"], "received_at": e["received_at"], "pid": e["pid"], "ppid": e["ppid"], "comm": e["comm"], "type": e["type"], "kind": e["kind"],
                         "score": e["score"], "alert": e["alert"], "reason": e["reasons"], "file": e["file"],
                         "peer": ("%s:%s" % (e["daddr"], e["dport"])) if e["daddr"] not in SKIP_ADDR else ""} for e in ev]}
 
 
-def build_graph(ch, alert_id, tenant=None, window=120, max_nodes=150):
+def build_graph(ch, alert_id, tenant=None, window=120, max_nodes=150, row_cap=30000):
     focus = get_event(ch, alert_id, tenant)
     if focus is None:
         return None
-    rows = ch.rows(
-        "SELECT %s FROM ghost_events WHERE customer_id = {c:String} AND machine_id = {m:String} AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} "
-        "ORDER BY received_at, id LIMIT 60000" % EVENT_COLS,
-        {"c": focus["customer_id"], "m": focus["machine_id"], "lo": max(0, focus["received_at"] - window), "hi": focus["received_at"] + window})
-    ev = [_norm(r) for r in rows]
-    by_pid = defaultdict(list)
-    for e in ev:
-        by_pid[e["pid"]].append(e)
+    m = _machine(ch, focus, window)
+    base = {"c": focus["customer_id"], "m": m, "lo": max(0, focus["received_at"] - window), "hi": focus["received_at"] + window}
+    where = "customer_id = {c:String} AND " + _same_machine(m) + " AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64}"
+    # 1. Who spawned whom: one row per pid, however many events it produced (a busy machine writes hundreds of thousands of events a minute,
+    #    so reading raw rows in time order would never reach the alert). The newest parent seen in the window wins.
     ppid_of = {}
-    for e in ev:
-        if e["ppid"]:
-            ppid_of[e["pid"]] = e["ppid"]                       # latest seen parent of each pid
+    for r in ch.rows("SELECT pid, argMax(ppid, received_at) AS parent FROM ghost_events WHERE " + where + " AND ppid != 0 GROUP BY pid LIMIT 500000", base):
+        ppid_of[_I(r["pid"])] = _I(r["parent"])
     children = defaultdict(set)
     for p, pp in ppid_of.items():
         children[pp].add(p)
-
     fp = focus["pid"]
     up, cur = [fp], fp
+    if not ppid_of.get(fp) and focus["ppid"]:
+        ppid_of[fp] = focus["ppid"]                              # the alert itself names its parent
     while len(up) <= MAX_DEPTH_UP and ppid_of.get(cur) and ppid_of[cur] not in up:
         cur = ppid_of[cur]; up.append(cur)
     down, frontier = set(), {fp}
     for _ in range(MAX_DEPTH_DOWN):
         frontier = {c for p in frontier for c in children.get(p, ())} - down - set(up)
         down |= frontier
-    lineage = list(dict.fromkeys(up + sorted(down)))
+    lineage = list(dict.fromkeys(up + sorted(down)))[:MAX_LINEAGE_PIDS]
+    # 2. Events of the lineage only, nearest to the alert first, capped.
+    in_list = ",".join(str(int(x)) for x in lineage)           # integers only, never free text
+    rows = ch.rows(("SELECT %s FROM ghost_events WHERE " % EVENT_COLS) + where + " AND pid IN (" + in_list + ") "
+                   "ORDER BY abs(toInt64(received_at) - toInt64({t:UInt64})), id LIMIT {n:UInt32}", dict(base, t=focus["received_at"], n=row_cap))
+    ev = sorted((_norm(r) for r in rows), key=lambda e: (e["received_at"], e["id"]))
+    by_pid = defaultdict(list)
+    for e in ev:
+        by_pid[e["pid"]].append(e)
 
     nodes, edges = {}, {}
     def proc_node(pid):
@@ -142,3 +168,42 @@ def build_graph(ch, alert_id, tenant=None, window=120, max_nodes=150):
                       "reason": (focus["reasons"] or "")[:200]},
             "window_s": window, "nodes": list(nodes.values()), "edges": list(edges.values()), "truncated_nodes": truncated,
             "note": "Built from telemetry inside the window only; a process whose events fall outside it appears without detail. All links are observed, none inferred."}
+
+
+def endpoint_profile(ch, tenant_id, endpoint_id, span=3600, bucket=300, drift_span=6 * 3600):
+    """What one enrolled machine has been doing, from its own telemetry: activity over time, busiest processes, network peers, alerts, and
+    processes that are new compared with the preceding hours. Every figure is a count of stored events; nothing is modelled here."""
+    base = {"c": tenant_id, "m": endpoint_id}
+    last = ch.rows("SELECT max(received_at) AS t, count() AS n FROM ghost_events WHERE customer_id = {c:String} AND machine_id = {m:String} "
+                   "AND kind = 'raw' AND received_at > {floor:UInt64}", dict(base, floor=0))
+    hi = _I(last[0]["t"]) if last else 0
+    if not hi:
+        return {"has_telemetry": False, "span_s": span}
+    lo = max(0, hi - span + 1)                                 # inclusive window: the newest event always lands in the last bucket
+    w = dict(base, lo=lo, hi=hi, b=bucket)
+    raw = "customer_id = {c:String} AND machine_id = {m:String} AND kind = 'raw' AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64}"
+    series = ch.rows("SELECT intDiv(received_at - {lo:UInt64}, {b:UInt64}) AS i, count() AS n FROM ghost_events WHERE " + raw + " GROUP BY i ORDER BY i", w)
+    procs = ch.rows("SELECT comm, count() AS events, uniqExact(pid) AS pids FROM ghost_events WHERE " + raw + " GROUP BY comm ORDER BY events DESC LIMIT 10", w)
+    peers = ch.rows("SELECT daddr, dport, count() AS events FROM ghost_events WHERE " + raw + " AND daddr NOT IN ('', '0.0.0.0', '::') "
+                    "GROUP BY daddr, dport ORDER BY events DESC LIMIT 10", w)
+    types = ch.rows("SELECT type, count() AS events FROM ghost_events WHERE " + raw + " GROUP BY type ORDER BY events DESC LIMIT 8", w)
+    al = "customer_id = {c:String} AND kind != 'raw' AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64}"
+    tagged = ch.rows("SELECT count() AS n, max(score) AS top FROM ghost_events WHERE " + al + " AND machine_id = {m:String}", w)
+    untagged = ch.rows("SELECT count() AS n, max(score) AS top FROM ghost_events WHERE " + al + " AND machine_id = ''", w)
+    seen_before = ch.rows("SELECT comm FROM ghost_events WHERE customer_id = {c:String} AND machine_id = {m:String} AND kind = 'raw' "
+                          "AND received_at BETWEEN {dlo:UInt64} AND {lo:UInt64} GROUP BY comm", dict(w, dlo=max(0, lo - drift_span)))
+    known = {x["comm"] for x in seen_before}
+    new = [] if not known else [{"comm": x["comm"], "events": _I(x["events"])} for x in procs if x["comm"] not in known]
+    n = max(1, span // bucket)
+    counts = [0] * n
+    for x in series:
+        i = _I(x["i"])
+        if 0 <= i < n:
+            counts[i] = _I(x["n"])
+    return {"has_telemetry": True, "span_s": span, "bucket_s": bucket, "last_event_at": hi, "activity": counts,
+            "processes": [{"comm": x["comm"], "events": _I(x["events"]), "pids": _I(x["pids"])} for x in procs],
+            "peers": [{"addr": x["daddr"], "port": _I(x["dport"]), "events": _I(x["events"])} for x in peers],
+            "types": [{"type": x["type"], "events": _I(x["events"])} for x in types],
+            "alerts": {"tagged": _I(tagged[0]["n"]) if tagged else 0, "tagged_top_score": _I(tagged[0]["top"]) if tagged else 0,
+                       "untagged": _I(untagged[0]["n"]) if untagged else 0, "untagged_top_score": _I(untagged[0]["top"]) if untagged else 0},
+            "new_processes": new, "drift_compared_s": drift_span, "drift_known": bool(known)}

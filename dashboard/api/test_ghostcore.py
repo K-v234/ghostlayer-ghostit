@@ -54,6 +54,20 @@ class Api(unittest.TestCase):
     def get(self, path, who="op", **kw):
         return self.c.get(path, headers={"Authorization": "Bearer " + who}, **kw)
 
+    def test_endpoint_profile_route_is_tenant_scoped(self):
+        self.ch.add(9, 1, "app", cust="acme", mach="vm-a", t=1000)
+        with ghostit_db.pool().connection() as c:
+            c.execute("DELETE FROM endpoints")
+            c.execute("INSERT INTO endpoints (tenant_id, endpoint_id, hostname, platform, agent_version, cert_fingerprint) VALUES ('acme', 'vm-a', 'h', 'linux', '1', 'f1')")
+            c.execute("INSERT INTO endpoints (tenant_id, endpoint_id, hostname, platform, agent_version, cert_fingerprint) VALUES ('other', 'vm-b', 'h2', 'linux', '1', 'f2')")
+        ok = self.get("/api/v2/endpoints/vm-a/profile", "ten").json()
+        self.assertEqual(ok["endpoint"]["endpoint_id"], "vm-a"); self.assertTrue(ok["profile"]["has_telemetry"])
+        self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile", "ten").status_code, 404)           # another tenant's endpoint
+        self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile?tenant=acme", "ten").status_code, 404)  # a tenant cannot name another tenant
+        self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile?tenant=other").status_code, 200)
+        self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile").status_code, 422)
+        self.assertEqual(self.c.get("/api/v2/endpoints/vm-a/profile").status_code, 401)
+
     def test_repair_decisions(self):
         with ghostit_db.pool().connection() as c:
             c.execute("DELETE FROM gcrf_recoveries")

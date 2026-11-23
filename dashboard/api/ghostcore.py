@@ -112,6 +112,21 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
                              " ORDER BY last_seen DESC LIMIT 500", args).fetchall()
         return {"total": len(rows), "endpoints": rows}
 
+    @r.get("/endpoints/{endpoint_id}/profile")
+    def endpoint_profile(endpoint_id: str, tenant: str = Query(""), s=Depends(verify_session)):
+        """Immune profile of one enrolled endpoint: its own recent activity, busiest processes, peers, alerts and new processes."""
+        need_ch()
+        t = tenant_of(s)
+        tid = tenant if t == SUPER else t                 # a tenant session can only ever ask about its own endpoints
+        if not tid:
+            raise HTTPException(422, "tenant is required")
+        with pg() as c:
+            ep = c.execute("SELECT tenant_id, endpoint_id, hostname, platform, agent_version, status, first_seen, last_seen FROM endpoints "
+                           "WHERE tenant_id = %s AND endpoint_id = %s", (tid, endpoint_id)).fetchone()
+        if ep is None:
+            raise HTTPException(404, "no such endpoint for your tenant")
+        return {"endpoint": ep, "profile": ghostgraph.endpoint_profile(ch, tid, endpoint_id)}
+
     def scope(s):
         t = tenant_of(s)
         return None if t == SUPER else t
