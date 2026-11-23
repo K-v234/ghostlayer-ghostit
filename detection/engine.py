@@ -350,6 +350,10 @@ def lolbin_confidence(severity: str) -> int:
 
 
 
+from alert_identity import IdentityIndex as _IdentityIndex
+_IDENTITY = _IdentityIndex()      # machine/tenant of recent processes, learned from full events
+
+
 def send_to_pipeline(detections: list, host: str, port: int):
     if not detections:
         return
@@ -428,10 +432,14 @@ def send_to_pipeline(detections: list, host: str, port: int):
                 f"kill_chain:{tag.kill_chain.label()}",
             ]
         event = (d.evidence[0] if hasattr(d, "evidence") and d.evidence else {})
+        event = dict(event)
+        _IDENTITY.stamp([event], time.time())      # evidence read outside the gateway carries no machine: take it from the same process
         events.append({
             "ts":      int(time.time_ns()),
             "pid": event.get("pid", -1), "ppid": event.get("ppid", -1), "uid": event.get("uid", -1), "gid": event.get("gid", -1),
             "source_ts": event.get("ts"),  # real MTTD: original event timestamp (ns), preserved through the alert
+            # identity of the machine and tenant the evidence came from, so a stored alert can be tied to its endpoint
+            "machine_id": event.get("machine_id") or "", "customer_id": event.get("customer_id") or "",
             "comm":    f"detection:{d.rule_id}",
             "type":    "detection",
             "score":   100,
@@ -679,6 +687,7 @@ class DetectionEngine:
         new_events = self._fetch_new()
         if new_events:
             log.debug(f"Analyzing {len(new_events)} new events")
+            _IDENTITY.observe(new_events, time.time())
             for e in new_events:
                 # Update PID->comm cache for process-chain resolution.
                 # Every event teaches the cache its own PID's current name,

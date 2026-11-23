@@ -8,4 +8,7 @@ services:
   detection:
     volumes:
       - ./alert-engine/incidents.py:/app/alert-engine/incidents.py:ro
+      - ./detection/engine.py:/app/detection/engine.py:ro
+      - ./detection/alert_identity.py:/app/detection/alert_identity.py:ro
+      - ./lanes/ghost_events.py:/app/lanes/ghost_events.py:ro
       - ./db:/app/db:ro
