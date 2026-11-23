@@ -923,7 +923,7 @@ class DetectionEngine:
 
                         title       = f"Suspicious executable-memory activity: {mx.comm}",
 
-                        description = f"pid {mx.pid} ({mx.comm}) triggered {mx.count} exec-memory events in window -- {'JIT process, elevated threshold' if mx.is_jit else 'non-JIT process, real concern'}",
+                        description = f"pid {mx.pid} ({mx.comm}) triggered {mx.count} exec-memory events in window -- {mx.reason}",
 
                         confidence  = _mx_confidence,
 

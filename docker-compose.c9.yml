@@ -1,0 +1,4 @@
+services:
+  detection:
+    volumes:
+      - ./detectors/memory_exploit_detector.py:/app/detectors/memory_exploit_detector.py:ro
