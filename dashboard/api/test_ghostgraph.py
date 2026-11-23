@@ -57,6 +57,17 @@ class Graph(unittest.TestCase):
         focus = next(n for n in g["nodes"] if n["focus"])
         self.assertEqual(focus["pid"], 300); self.assertEqual(focus["evidence"][0]["reason"], "C2 beacon pattern"); self.assertEqual(focus["max_score"], 90)
 
+    def test_timeline_scope_order_and_cap(self):
+        a = self.scenario(); t = G.build_timeline(self.c, a, tenant="acme")
+        pids = {e["pid"] for e in t["events"]}
+        self.assertNotIn(999, pids); self.assertTrue({200, 300, 400} <= pids)       # unrelated process left out; lineage kept
+        self.assertEqual([e["received_at"] for e in t["events"]], sorted(e["received_at"] for e in t["events"]))
+        self.assertTrue(any(e["alert"] and e["reason"] == "C2 beacon pattern" for e in t["events"]))
+        self.assertTrue(all(e["peer"] != "198.51.100.1:80" for e in t["events"]))   # other tenant never appears
+        self.assertIsNone(G.build_timeline(self.c, a, tenant="other"))
+        small = G.build_timeline(self.c, a, tenant="acme", limit=2)
+        self.assertEqual(len(small["events"]), 2); self.assertTrue(small["truncated"])
+
     def test_tenant_scoping_and_unknown_alert(self):
         a = self.scenario()
         self.assertIsNone(G.build_graph(self.c, a, tenant="other"))     # the alert belongs to acme

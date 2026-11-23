@@ -47,6 +47,26 @@ def _norm(e):
     return e
 
 
+def build_timeline(ch, alert_id, tenant=None, window=120, limit=400):
+    """Ordered events around one alert on the same machine: the focus process, its parent, its children, and every alert.
+    Raw telemetry from unrelated processes is left out on purpose (it is millions of rows); the graph covers it by structure."""
+    focus = get_event(ch, alert_id, tenant)
+    if focus is None:
+        return None
+    rows = ch.rows(
+        "SELECT %s FROM ghost_events WHERE customer_id = {c:String} AND machine_id = {m:String} AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} "
+        "AND (pid = {p:UInt32} OR pid = {pp:UInt32} OR ppid = {p:UInt32} OR kind != 'raw') ORDER BY received_at, id LIMIT {n:UInt32}" % EVENT_COLS,
+        {"c": focus["customer_id"], "m": focus["machine_id"], "lo": max(0, focus["received_at"] - window), "hi": focus["received_at"] + window,
+         "p": focus["pid"], "pp": focus["ppid"], "n": int(limit) + 1})
+    ev = [_norm(x) for x in rows]
+    cut = len(ev) > limit
+    ev = ev[:limit]
+    return {"focus_id": focus["id"], "window_s": window, "truncated": cut,
+            "events": [{"id": e["id"], "received_at": e["received_at"], "pid": e["pid"], "ppid": e["ppid"], "comm": e["comm"], "type": e["type"], "kind": e["kind"],
+                        "score": e["score"], "alert": e["alert"], "reason": e["reasons"], "file": e["file"],
+                        "peer": ("%s:%s" % (e["daddr"], e["dport"])) if e["daddr"] not in SKIP_ADDR else ""} for e in ev]}
+
+
 def build_graph(ch, alert_id, tenant=None, window=120, max_nodes=150):
     focus = get_event(ch, alert_id, tenant)
     if focus is None:

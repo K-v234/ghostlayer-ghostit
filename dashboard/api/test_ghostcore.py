@@ -47,11 +47,19 @@ class Api(unittest.TestCase):
         cls.ch = Local()
         cls.focus = cls.ch.add(300, 200, "curl", typ="detection", kind="alert", alert=True, score=90, reasons="C2 beacon", cust="acme", t=1000)
         cls.ch.add(200, 100, "bash", cust="acme", t=999)
+        cls.foreign = cls.ch.add(500, 1, "x", typ="detection", kind="alert", alert=True, score=80, reasons="other tenant", cust="other", mach="m9", t=1000)
         app.include_router(ghostcore.build_router(verify, ghostit_db.pool().connection, lambda n: list(ALERTS)[-n:], scope, poll=0.01, ch=cls.ch))
         cls.c = TestClient(app)
 
     def get(self, path, who="op", **kw):
         return self.c.get(path, headers={"Authorization": "Bearer " + who}, **kw)
+
+    def test_timeline_route_scoped(self):
+        r = self.get("/api/v2/investigation/timeline?alert_id=%d" % self.focus)
+        self.assertEqual(r.status_code, 200); self.assertTrue(any(e["id"] == self.focus for e in r.json()["events"]))
+        self.assertEqual(self.get("/api/v2/investigation/timeline?alert_id=%d" % self.foreign, who="ten").status_code, 404)
+        self.assertEqual(self.get("/api/v2/investigation/timeline?alert_id=%d" % self.foreign).status_code, 200)
+        self.assertEqual(self.c.get("/api/v2/investigation/timeline?alert_id=1").status_code, 401)
 
     def test_unauthenticated_is_refused_on_every_route(self):
         for p in ("/api/v2/me", "/api/v2/alerts", "/api/v2/stream", "/api/v2/fl/overview", "/api/v2/healing/overview"):

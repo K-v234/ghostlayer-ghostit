@@ -122,6 +122,14 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
             raise HTTPException(404, "no such event for your tenant")
         return g
 
+    @r.get("/investigation/timeline")
+    def timeline(alert_id: int = Query(..., ge=0), window: int = Query(120, ge=10, le=900), s=Depends(verify_session)):
+        need_ch()
+        t = ghostgraph.build_timeline(ch, alert_id, tenant=scope(s), window=window)
+        if t is None:
+            raise HTTPException(404, "no such event for your tenant")
+        return t
+
     @r.get("/events/{event_id}")
     def event(event_id: int, s=Depends(verify_session)):
         need_ch()
