@@ -43,5 +43,30 @@ class Real(unittest.TestCase):
         self.assertEqual(len(out["curve"]), 6)
         self.assertIsNone(out["central_dp_needs"])            # 4 clients is far too few for central DP
 
+    def test_labels_cover_overlapping_windows_with_margin(self):
+        ids = np.arange(100, 110)                                # windows of 2 s: [200,202) ... [218,220)
+        fl, ph = realdata.label_windows(ids, [("scan", 206, 210)], 2, (1, 3))
+        self.assertEqual([i for i, f in zip(ids, fl) if f], [102, 103, 104, 105, 106])
+        self.assertEqual(set(ph[fl]), {"scan"})
+        self.assertFalse(fl[0] or fl[-1])
+
+    def test_labelled_split_keeps_every_attack_window_out_of_training(self):
+        ids, X, fl = fake()
+        ph = np.array([""] * len(ids), dtype=object); ph[fl] = "scan"
+        ref, blocks, Xt, ft, pt = realdata.split_labelled(ids, X, fl, ph, clients=4)
+        self.assertEqual(int(ft.sum()), int(fl.sum()))
+        self.assertEqual(set(pt[ft]), {"scan"})
+        trained = {tuple(r) for r in np.vstack([ref] + blocks)}
+        self.assertFalse(any(tuple(r) in trained for r in X[fl]))
+        self.assertGreater((~ft).sum(), 0)
+
+    def test_labelled_run_reports_per_phase_auroc(self):
+        ids, X, fl = fake()
+        ph = np.array([""] * len(ids), dtype=object); ph[fl] = "scan"
+        out = realdata.run(lambda: (ids, X, fl, ph), clients=4, rounds=3, log=lambda *a: None)
+        self.assertEqual(set(out["phases_federated"]), {"scan"})
+        self.assertTrue(0.0 <= out["phases_federated"]["scan"] <= 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -64,6 +64,22 @@ class Features(unittest.TestCase):
         qs = Fake.seen[0][1]
         self.assertIn("param_w=2", qs); self.assertIn("param_m=50", qs); self.assertIn("param_t=", qs)
 
+    def test_event_time_mode_uses_ts_and_boot_epoch_and_current_boot_only(self):
+        F.windows(self.ch, "t1", boot_epoch=1795403460)
+        for sql, qs in Fake.seen:
+            self.assertIn("ts / 1000000000", sql)
+            self.assertIn("received_at >= {s:UInt64}", sql)
+            self.assertIn("param_b=1795403460", qs); self.assertIn("param_s=1795403460", qs)
+        Fake.seen = []
+        F.windows(self.ch, "t1", boot_epoch=1795403460, since=1795406000)
+        for sql, qs in Fake.seen:
+            self.assertIn("param_b=1795403460", qs); self.assertIn("param_s=1795406000", qs)   # boot converts ts; since limits the rows
+        Fake.seen = []
+        F.windows(self.ch, "t1")
+        for sql, qs in Fake.seen:
+            self.assertNotIn("ts / 1000000000", sql)
+            self.assertNotIn("param_b", qs)
+
     def test_source_errors_are_reported_not_swallowed(self):
         with self.assertRaises(F.SourceError):
             F.windows(F.ClickHouse("http://127.0.0.1:1/", "u", "p", "d", timeout=1), "t")

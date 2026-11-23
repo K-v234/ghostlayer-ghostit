@@ -39,17 +39,26 @@ class ClickHouse:
         return [line.split("\t") for line in body.splitlines() if line]
 
 
-def _counts_sql():
+RECV = "intDiv(received_at, {w:UInt32})"                              # ingest time: lags the event by the pipeline backlog
+EVENT = "intDiv(toUInt64(ts / 1000000000) + {b:UInt64}, {w:UInt32})"  # event time: ts is monotonic ns since boot, + boot epoch
+
+
+def _counts_sql(win=RECV, boot=False):
     quoted = ",".join("'%s'" % t for t in TYPES)                  # TYPES is a constant tuple of identifiers, not user input
     per_type = ", ".join("countIf(type = '%s')" % t for t in TYPES)
-    return ("SELECT intDiv(received_at, {w:UInt32}) AS win, count() AS n, %s, countIf(type NOT IN (%s)) AS other, "
+    return ("SELECT %s AS win, count() AS n, %s, countIf(type NOT IN (%s)) AS other, "
             "uniqExact(comm), uniqExact(pid), uniqExact(dport), uniqExact(daddr), avg(uid = 0), avg(score) "
-            "FROM ghost_events WHERE kind = 'raw' AND customer_id = {t:String} "
-            "GROUP BY win HAVING n >= {m:UInt32} ORDER BY win FORMAT TabSeparated" % (per_type, quoted))
+            "FROM ghost_events WHERE kind = 'raw' AND customer_id = {t:String} %s"
+            "GROUP BY win HAVING n >= {m:UInt32} ORDER BY win FORMAT TabSeparated"
+            % (win, per_type, quoted, "AND received_at >= {s:UInt64} " if boot else ""))
 
 
-FLAGGED_SQL = ("SELECT DISTINCT intDiv(received_at, {w:UInt32}) FROM ghost_events "
-               "WHERE customer_id = {t:String} AND (alert OR kind != 'raw') FORMAT TabSeparated")
+def _flagged_sql(win=RECV, boot=False):
+    return ("SELECT DISTINCT %s FROM ghost_events WHERE customer_id = {t:String} AND (alert OR kind != 'raw') %sFORMAT TabSeparated"
+            % (win, "AND received_at >= {s:UInt64} " if boot else ""))
+
+
+FLAGGED_SQL = _flagged_sql()
 
 
 def transform(row):
@@ -62,10 +71,16 @@ def transform(row):
     return win, np.asarray(v, dtype=np.float64)
 
 
-def windows(ch, tenant, window_s=2, min_events=50):
-    """(window ids, X (n, DIM), flagged bool array) for a tenant. flagged = the window contains a detection or alert."""
-    rows = ch.tsv(_counts_sql(), w=window_s, t=tenant, m=min_events)
-    flagged = {int(r[0]) for r in ch.tsv(FLAGGED_SQL, w=window_s, t=tenant)}
+def windows(ch, tenant, window_s=2, min_events=50, boot_epoch=None, since=None):
+    """(window ids, X (n, DIM), flagged bool array) for a tenant. flagged = the window contains a detection or alert.
+    boot_epoch=None windows by ingest time. With boot_epoch (unix time of the machine's boot) windows are by EVENT time and only
+    rows ingested since `since` (default: that boot) are used: the agent's ts clock is boot-relative, and ingest lags events by minutes under load."""
+    if boot_epoch is None:
+        rows = ch.tsv(_counts_sql(), w=window_s, t=tenant, m=min_events)
+        flagged = {int(r[0]) for r in ch.tsv(FLAGGED_SQL, w=window_s, t=tenant)}
+    else:
+        rows = ch.tsv(_counts_sql(EVENT, True), w=window_s, t=tenant, m=min_events, b=int(boot_epoch), s=int(since if since is not None else boot_epoch))
+        flagged = {int(r[0]) for r in ch.tsv(_flagged_sql(EVENT, True), w=window_s, t=tenant, b=int(boot_epoch), s=int(since if since is not None else boot_epoch))}
     ids, vecs = [], []
     for r in rows:
         w, v = transform(r)
