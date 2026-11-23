@@ -6,10 +6,17 @@ Tenant rule: a session sees its own customer's data; the super-admin customer '_
 import asyncio
 import json
 import time
+import uuid
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+class Decision(BaseModel):
+    decision: str = Field(pattern="^(approve|reject)$")
+    note: str = Field("", max_length=300)
+
 
 SUPER = "_all_"
 SCHEMA = 1
@@ -178,5 +185,27 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
             capsules = c.execute("SELECT capsule_id, version, signer, published_at, revoked FROM gcrf_capsules ORDER BY capsule_id, published_at DESC").fetchall()
         return {"recoveries": rec, "breakers": breakers, "capsules": capsules,
                 "awaiting_approval": [x for x in rec if x["state"] == "awaiting_approval"]}
+
+    @r.post("/healing/recoveries/{recovery_id}/decision")
+    def decide(recovery_id: str, body: Decision, s=Depends(verify_session)):
+        """A human decision on a repair that stopped at awaiting_approval. The dashboard only records the decision; the GCRF service
+        resumes approved repairs and signs and sends the commands itself (policy, audit and revocation checks apply as for any repair).
+        Operator-only for now: repairs run with Ghost Layer's command key."""
+        require_super(s)
+        try:
+            rid = str(uuid.UUID(recovery_id))
+        except ValueError:
+            raise HTTPException(422, "invalid recovery id")
+        who = s.get("username") or "operator"
+        with pg() as c:
+            if body.decision == "approve":
+                n = c.execute("UPDATE gcrf_recoveries SET state = 'approved', approved_by = %s WHERE recovery_id = %s AND state = 'awaiting_approval'", (who, rid)).rowcount
+            else:
+                why = ("rejected by %s" % who) + (": " + body.note.strip() if body.note.strip() else "")
+                n = c.execute("UPDATE gcrf_recoveries SET state = 'aborted', approved_by = %s, reason = %s, finished_at = now() "
+                              "WHERE recovery_id = %s AND state = 'awaiting_approval'", (who, why, rid)).rowcount
+        if n != 1:
+            raise HTTPException(409, "this repair is no longer awaiting approval")
+        return {"recovery_id": rid, "state": "approved" if body.decision == "approve" else "aborted", "decided_by": who}
 
     return r

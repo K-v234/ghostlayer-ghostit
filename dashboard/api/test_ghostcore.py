@@ -54,6 +54,27 @@ class Api(unittest.TestCase):
     def get(self, path, who="op", **kw):
         return self.c.get(path, headers={"Authorization": "Bearer " + who}, **kw)
 
+    def test_repair_decisions(self):
+        with ghostit_db.pool().connection() as c:
+            c.execute("DELETE FROM gcrf_recoveries")
+            ids = [c.execute("INSERT INTO gcrf_recoveries (tenant_id, resource, state) VALUES ('acme', 'svc', 'awaiting_approval') RETURNING recovery_id::text AS i").fetchone()["i"] for _ in range(3)]
+            done = c.execute("INSERT INTO gcrf_recoveries (tenant_id, resource, state) VALUES ('acme', 'svc', 'committed') RETURNING recovery_id::text AS i").fetchone()["i"]
+        url = lambda i: "/api/v2/healing/recoveries/%s/decision" % i
+        post = lambda i, body, who="op": self.c.post(url(i), json=body, headers={"Authorization": "Bearer " + who})
+        self.assertEqual(post(ids[0], {"decision": "approve"}, "ten").status_code, 403)          # a tenant cannot approve repairs
+        self.assertEqual(self.c.post(url(ids[0]), json={"decision": "approve"}).status_code, 401)
+        self.assertEqual(post("not-a-uuid", {"decision": "approve"}).status_code, 422)
+        self.assertEqual(post(ids[0], {"decision": "destroy"}).status_code, 422)
+        self.assertEqual(post(ids[0], {"decision": "approve"}).json()["state"], "approved")
+        self.assertEqual(post(ids[0], {"decision": "approve"}).status_code, 409)                  # a decision cannot be repeated
+        self.assertEqual(post(done, {"decision": "approve"}).status_code, 409)                    # only awaiting repairs can be decided
+        self.assertEqual(post(ids[1], {"decision": "reject", "note": "wrong host"}).json()["state"], "aborted")
+        with ghostit_db.pool().connection() as c:
+            a = c.execute("SELECT state, approved_by FROM gcrf_recoveries WHERE recovery_id = %s", (ids[0],)).fetchone()
+            b = c.execute("SELECT state, reason, finished_at FROM gcrf_recoveries WHERE recovery_id = %s", (ids[1],)).fetchone()
+        self.assertEqual((a["state"], a["approved_by"]), ("approved", "admin"))
+        self.assertEqual(b["state"], "aborted"); self.assertIn("wrong host", b["reason"]); self.assertIsNotNone(b["finished_at"])
+
     def test_timeline_route_scoped(self):
         r = self.get("/api/v2/investigation/timeline?alert_id=%d" % self.focus)
         self.assertEqual(r.status_code, 200); self.assertTrue(any(e["id"] == self.focus for e in r.json()["events"]))
