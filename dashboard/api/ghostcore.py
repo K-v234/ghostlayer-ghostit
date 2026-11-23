@@ -61,7 +61,8 @@ async def stream_events(fetch, last_id, tenant, poll=2.0, heartbeat=15.0, max_lo
         await asyncio.sleep(poll)
 
 
-def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0):
+def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=None):
+    import ghostgraph
     r = APIRouter(prefix="/api/v2")
 
     def tenant_of(s):
@@ -103,6 +104,40 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0):
             rows = c.execute("SELECT tenant_id, endpoint_id, hostname, platform, agent_version, status, first_seen, last_seen FROM endpoints" + scope +
                              " ORDER BY last_seen DESC LIMIT 500", args).fetchall()
         return {"total": len(rows), "endpoints": rows}
+
+    def scope(s):
+        t = tenant_of(s)
+        return None if t == SUPER else t
+
+    def need_ch():
+        if ch is None:
+            raise HTTPException(503, "event store is not configured for this API")
+
+    @r.get("/investigation/graph")
+    def graph(alert_id: int = Query(..., ge=0), window: int = Query(120, ge=10, le=900), s=Depends(verify_session)):
+        """Evidence graph around one alert: lineage, children, network peers and files. Every edge names its source event."""
+        need_ch()
+        g = ghostgraph.build_graph(ch, alert_id, tenant=scope(s), window=window)
+        if g is None:
+            raise HTTPException(404, "no such event for your tenant")
+        return g
+
+    @r.get("/events/{event_id}")
+    def event(event_id: int, s=Depends(verify_session)):
+        need_ch()
+        e = ghostgraph.get_event(ch, event_id, scope(s))
+        if e is None:
+            raise HTTPException(404, "no such event for your tenant")
+        return e
+
+    @r.get("/incidents/{incident_id}/alerts")
+    def incident_alerts(incident_id: str, s=Depends(verify_session)):
+        """The alerts that make up an incident, strongest evidence first (PostgreSQL, tenant scoped)."""
+        t = scope(s)
+        with pg() as c:
+            rows = c.execute("SELECT alert_id, source, severity, ts, pid, host, comm, reason, event_type FROM alerts WHERE incident_id = %s "
+                             "AND (%s::text IS NULL OR tenant_id = %s) ORDER BY ts DESC LIMIT 200", (incident_id, t, t)).fetchall()
+        return {"total": len(rows), "alerts": rows}
 
     @r.get("/fl/overview")
     def fl_overview(s=Depends(verify_session)):

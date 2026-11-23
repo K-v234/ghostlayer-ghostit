@@ -43,3 +43,11 @@ export interface HealingOverview {
   capsules: { capsule_id: string; version: string; signer: string; published_at: string; revoked: boolean }[];
 }
 export interface Inventory { total: number; endpoints: { tenant_id: string; endpoint_id: string; hostname: string; platform: string; agent_version: string; status: string; first_seen: string; last_seen: string }[] }
+export interface GNode { id: string; kind: "process" | "network" | "file"; label: string; pid?: number; events: number; observed_events?: boolean; max_score?: number; focus?: boolean;
+  first?: number | null; last?: number | null; more?: number; evidence?: { id: number; type: string; score: number; reason: string }[] }
+export interface GEdge { id: string; source: string; target: string; kind: "spawn" | "connect" | "file"; observed: boolean; count: number; evidence_event_id: number }
+export interface Graph { focus: { event_id: number; pid: number; comm: string; type: string; score: number; received_at: number; reason: string }; window_s: number;
+  nodes: GNode[]; edges: GEdge[]; truncated_nodes: number; note: string }
+export interface SourceEvent { id: number; received_at: number; pid: number; ppid: number; comm: string; type: string; kind: string; score: number; alert: boolean; reasons: string;
+  file: string; daddr: string; dport: number; host: string; machine_id: string; customer_id: string; args: string }
+export interface IncidentAlerts { total: number; alerts: { alert_id: string; source: string; severity: string; ts: string; pid: number; host: string; comm: string; reason: string; event_type: string }[] }

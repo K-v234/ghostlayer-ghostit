@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 import ghostcore
 import ghostit_db
+from test_ghostgraph import Local
 
 SESS = {"op": {"username": "admin", "customer_id": "_all_"}, "ten": {"username": "bob", "customer_id": "acme"}}
 bearer = HTTPBearer(auto_error=False)
@@ -43,7 +44,10 @@ class Api(unittest.TestCase):
     def setUpClass(cls):
         ghostit_db.migrate()
         app = FastAPI()
-        app.include_router(ghostcore.build_router(verify, ghostit_db.pool().connection, lambda n: list(ALERTS)[-n:], scope, poll=0.01))
+        cls.ch = Local()
+        cls.focus = cls.ch.add(300, 200, "curl", typ="detection", kind="alert", alert=True, score=90, reasons="C2 beacon", cust="acme", t=1000)
+        cls.ch.add(200, 100, "bash", cust="acme", t=999)
+        app.include_router(ghostcore.build_router(verify, ghostit_db.pool().connection, lambda n: list(ALERTS)[-n:], scope, poll=0.01, ch=cls.ch))
         cls.c = TestClient(app)
 
     def get(self, path, who="op", **kw):
@@ -98,6 +102,26 @@ class Api(unittest.TestCase):
         self.assertEqual(j["refusals"][0]["why"], "bad signature")
         self.assertNotIn("deadbeef", json.dumps(j))
         self.assertNotIn("public_key", json.dumps(j))
+
+    def test_graph_and_event_routes_are_tenant_scoped(self):
+        g = self.get("/api/v2/investigation/graph?alert_id=%d" % self.focus, "ten")
+        self.assertEqual(g.status_code, 200); self.assertEqual(g.json()["focus"]["pid"], 300)
+        self.assertEqual(self.get("/api/v2/events/%d" % self.focus, "ten").json()["comm"], "curl")
+        for who, code in (("op", 200),):
+            self.assertEqual(self.get("/api/v2/events/%d" % self.focus, who).status_code, code)
+        SESS["ten2"] = {"username": "eve", "customer_id": "other"}
+        self.assertEqual(self.get("/api/v2/investigation/graph?alert_id=%d" % self.focus, "ten2").status_code, 404)
+        self.assertEqual(self.get("/api/v2/events/%d" % self.focus, "ten2").status_code, 404)
+        self.assertEqual(self.get("/api/v2/investigation/graph?alert_id=1&window=5").status_code, 422)
+        self.assertEqual(self.c.get("/api/v2/investigation/graph?alert_id=1").status_code, 401)
+
+    def test_incident_alerts_are_tenant_scoped(self):
+        with ghostit_db.pool().connection() as c:
+            c.execute("DELETE FROM alerts")
+            for aid, t in (("a1", "acme"), ("a2", "other")):
+                c.execute("INSERT INTO alerts (alert_id, incident_id, tenant_id, source, severity, ts) VALUES (%s, 'inc1', %s, 's', 'high', now())", (aid, t))
+        self.assertEqual([a["alert_id"] for a in self.get("/api/v2/incidents/inc1/alerts", "ten").json()["alerts"]], ["a1"])
+        self.assertEqual(self.get("/api/v2/incidents/inc1/alerts").json()["total"], 2)
 
     def test_endpoint_inventory_is_tenant_scoped(self):
         with ghostit_db.pool().connection() as c:

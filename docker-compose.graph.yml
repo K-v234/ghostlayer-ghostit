@@ -1,0 +1,8 @@
+# Evidence graph: Ghost Core reads telemetry from ClickHouse (read path only; the frontend never talks to it).
+services:
+  dashboard-api:
+    environment:
+      GHOST_CH_HOST: clickhouse
+      GHOST_CH_USER: ghostit
+      GHOST_CH_PASSWORD: ${GHOST_CH_PASSWORD:?set GHOST_CH_PASSWORD in .env}
+      GHOST_CH_DATABASE: ghostit

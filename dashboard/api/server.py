@@ -512,7 +512,10 @@ def pipeline_proxy(path: str, request: Request, session=Depends(_verify_session)
 
 # Ghost Command (blueprint 04): versioned Ghost Core routes and the React workspace, served from the same origin.
 from ghostcore import build_router
-app.include_router(build_router(_verify_session, _pg, _fetch_alerts, filter_events_by_customer))
+from ghostgraph import HttpClickHouse
+_ch = (HttpClickHouse("http://%s:8123/" % os.environ.get("GHOST_CH_HOST", "clickhouse"), os.environ.get("GHOST_CH_USER", "ghostit"),
+                      os.environ["GHOST_CH_PASSWORD"], os.environ.get("GHOST_CH_DATABASE", "ghostit")) if os.environ.get("GHOST_CH_PASSWORD") else None)
+app.include_router(build_router(_verify_session, _pg, _fetch_alerts, filter_events_by_customer, ch=_ch))
 _cmd = os.environ.get("COMMAND_DIST", "/app/command")
 if os.path.isdir(_cmd):
     app.mount("/command", StaticFiles(directory=_cmd, html=True), name="command")
