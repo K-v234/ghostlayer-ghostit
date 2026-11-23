@@ -1,0 +1,46 @@
+# Federation service (blueprint C10): its own container, port and authentication (mTLS, tenant from the certificate).
+# Add to the compose file list:  ... -f docker-compose.control.yml -f docker-compose.fl.yml
+# Secrets (never in the image, never in git), owned by CONTROL_USER:
+#   /etc/ghostit/secrets/fl/model.key          hex Ed25519 private key that signs model versions
+#   /etc/ghostit/secrets/fl/reference.npz(+.sig.json) and reference.pub    signed reference dataset and the key that must have signed it
+# The service refuses to start if the reference does not match its signature.
+# FL_IMAGE lets a host without PyPI access use a locally assembled image (docker/Dockerfile.fl.local).
+services:
+  fl:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.fl
+    image: ${FL_IMAGE:-ghostlayer-ghostit-fl}
+    container_name: ghostit-fl
+    restart: unless-stopped
+    user: "${CONTROL_USER:?set CONTROL_USER in .env (uid:gid that owns /etc/ghostit/secrets)}"
+    mem_limit: 512m
+    ports:
+      - "9445:9445"
+    environment:
+      GHOST_PG_HOST: postgres
+      GHOST_PG_PASSWORD: ${GHOST_PG_PASSWORD:?set GHOST_PG_PASSWORD in .env}
+      FL_LISTEN: 0.0.0.0:9445
+      FL_PKI_DIR: /etc/ghostit/secrets/pki
+      FL_TLS_KEY_FILE: /etc/ghostit/secrets/fl/server.key      # the service's own server certificate (issued by the PKI CA)
+      FL_TLS_CERT_FILE: /etc/ghostit/secrets/fl/server.crt
+      FL_MODEL_KEY_FILE: /etc/ghostit/secrets/fl/model.key
+      FL_REFERENCE_FILE: /etc/ghostit/secrets/fl/reference.npz
+      FL_REFERENCE_PUB_FILE: /etc/ghostit/secrets/fl/reference.pub
+      FL_INTERVAL_S: ${FL_INTERVAL_S:-3600}
+      FL_WINDOW_S: ${FL_WINDOW_S:-600}
+      FL_MIN_CLIENTS: ${FL_MIN_CLIENTS:-3}
+      FL_PRIVACY: ${FL_PRIVACY:-central}
+      FL_TICK_S: "5"
+    volumes:
+      - /etc/ghostit/secrets/pki:/etc/ghostit/secrets/pki:ro
+      - /etc/ghostit/secrets/fl:/etc/ghostit/secrets/fl:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/fl-alive') < 60 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

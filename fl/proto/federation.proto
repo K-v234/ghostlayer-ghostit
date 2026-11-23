@@ -1,0 +1,34 @@
+syntax = "proto3";
+package ghostit.fl.v1;
+
+// Federated learning transport (blueprint C10). Same trust model as the command channel: mTLS, and the participant's tenant comes
+// ONLY from its client certificate (SPIFFE URI SAN); no message field can name another tenant. The model package and the client
+// update are carried as the exact signed text: the sidecar verifies the model signature before it trains, the server verifies the
+// update signature before it counts it. A transport that is compromised can drop messages but cannot forge either.
+
+service Federation {
+  // The open round, if any, with the signed model it starts from.
+  rpc GetRound(RoundRequest) returns (RoundReply);
+  // One signed update for the open round. Every refusal carries the reason.
+  rpc Submit(SubmitRequest) returns (SubmitReply);
+}
+
+message RoundRequest {}
+
+message RoundReply {
+  bool open = 1;                   // false: nothing to do right now
+  int64 round_id = 2;
+  string spec_json = 3;            // epochs, lr, batch, clip_norm, epsilon, delta, min_clients, privacy, base_sha256
+  string package_json = 4;         // signed model: statement, signature, params, norm_mean, norm_std
+  uint32 model_version = 5;
+  bool submitted = 6;              // this tenant already has an accepted update in this round
+}
+
+message SubmitRequest {
+  bytes envelope = 1;              // UTF-8 JSON, exactly the signed bytes
+  string signature_hex = 2;        // Ed25519 over envelope by the participant key registered for this tenant
+}
+
+message SubmitReply {
+  string status = 1;               // "accepted"
+}

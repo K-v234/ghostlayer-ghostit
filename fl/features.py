@@ -90,3 +90,23 @@ def windows(ch, tenant, window_s=2, min_events=50, boot_epoch=None, since=None):
         vecs.append(v)
     X = np.vstack(vecs) if vecs else np.zeros((0, DIM))
     return np.asarray(ids), X, np.asarray([i in flagged for i in ids], dtype=bool)
+
+
+def load_labels(path):
+    """JSON written by redteam.sh: [{"name":..., "start":epoch_s, "end":epoch_s}, ...]"""
+    import json
+    with open(path) as f:
+        rows = json.load(f)
+    return [(str(r["name"]), int(r["start"]), int(r["end"])) for r in rows]
+
+
+def label_windows(ids, ranges, window_s=2, margin=(1, 3)):
+    """Window w covers [w*window_s, (w+1)*window_s). It belongs to an attack phase if it overlaps [start-m0, end+m1] (the
+    margin absorbs agent -> pipeline delay). Returns (flagged bool array, phase name array, '' for benign)."""
+    ph = np.array([""] * len(ids), dtype=object)
+    for name, a, b in ranges:
+        lo, hi = a - margin[0], b + margin[1]
+        for i, w in enumerate(ids):
+            if w * window_s < hi and (w + 1) * window_s > lo:
+                ph[i] = name
+    return ph != "", ph

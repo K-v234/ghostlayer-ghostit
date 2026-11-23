@@ -43,3 +43,4 @@ agent/sender/target/
 agent/ebpf/vmlinux.h
 agent/ebpf/*.bpf.o
 agent/ebpf/ghost_agent
+agent/control/target/

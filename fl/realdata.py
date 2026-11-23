@@ -15,6 +15,7 @@ for p in (ROOT, os.path.join(ROOT, "db")):
         sys.path.insert(0, p)
 
 from fl import dp, features, merkle, model            # noqa: E402
+from fl.features import label_windows, load_labels    # noqa: E402,F401  (re-exported)
 from fl.client import Client                          # noqa: E402
 from fl.server import Server                          # noqa: E402
 
@@ -48,31 +49,6 @@ def split_labelled(ids, X, flagged, phases, clients=5, ref_frac=0.1, test_frac=0
     ft = np.concatenate([np.zeros(len(Bt), bool), np.ones(int(flagged.sum()), bool)])
     pt = np.concatenate([np.array([""] * len(Bt), dtype=object), phases[flagged]])
     return train[:nref], np.array_split(train[nref:], clients), Xt, ft, pt
-
-
-def load_labels(path):
-    """JSON written by redteam.sh: [{"name":..., "start":epoch_s, "end":epoch_s}, ...]"""
-    import json
-    with open(path) as f:
-        rows = json.load(f)
-    return [(str(r["name"]), int(r["start"]), int(r["end"])) for r in rows]
-
-
-def label_windows(ids, ranges, window_s=2, margin=(1, 3)):
-    """Window w covers [w*window_s, (w+1)*window_s). It belongs to an attack phase if it overlaps [start-m0, end+m1] (the
-    margin absorbs agent -> pipeline delay). Returns (flagged bool array, phase name array, '' for benign)."""
-    ph = np.array([""] * len(ids), dtype=object)
-    for name, a, b in ranges:
-        lo, hi = a - margin[0], b + margin[1]
-        for i, w in enumerate(ids):
-            if w * window_s < hi and (w + 1) * window_s > lo:
-                ph[i] = name
-    return ph != "", ph
-
-
-def _test_phases(ids, phases, test_frac=0.25):
-    order = np.argsort(ids)
-    return np.asarray(phases)[order][int(len(ids) * (1 - test_frac)):]
 
 
 def _auroc(spec, p, mean, std, Xt, ft):
