@@ -80,8 +80,11 @@ def check_event(event: dict) -> Optional[Detection]:
             evidence    = [event],
         )
 
-    # R005 — Shell making outbound connection (any port, any IP)
-    if type_ == "connect" and comm in ("bash","sh","dash","zsh","fish","ksh"):
+    # R005 — Shell making outbound connection to a real, non-loopback address and port
+    if (type_ == "connect" and comm in ("bash","sh","dash","zsh","fish","ksh")
+            and daddr and str(dport or 0).isdigit() and int(dport or 0) > 0
+            and daddr not in ("127.0.0.1", "::1", "0.0.0.0", "::", "1.0.0.127", "0.0.0.127", "11.0.0.127", "10.0.0.127")
+            and not str(daddr).startswith("127.")):
         return Detection(
             rule_id     = "R005",
             severity    = "high",

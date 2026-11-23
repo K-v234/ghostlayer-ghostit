@@ -1,0 +1,4 @@
+services:
+  detection:
+    volumes:
+      - ./detection/rules.py:/app/detection/rules.py:ro
