@@ -72,7 +72,9 @@ def check_event(event: dict) -> Optional[Detection]:
         )
 
     # R004 — Script interpreter making outbound connection
-    if type_ == "connect" and comm in ("perl","ruby","php","python3","python","lua","node") and not str(daddr).startswith("127.") and daddr not in ("127.0.0.1", "::1", "", "1.0.0.127", "0.0.0.127", "11.0.0.127", "10.0.0.127"):
+    # STACK-PORTS: an interpreter talking to Ghost IT's own services on the docker bridge (pipeline 8000/9000,
+    # clickhouse 8123, postgres 5432, redpanda 9092, redis 6379) is normal; any other destination still alerts.
+    if type_ == "connect" and comm in ("perl","ruby","php","python3","python","lua","node") and not str(daddr).startswith("127.") and not (str(daddr).startswith(tuple(f"172.{i}." for i in range(16, 32))) and dport in (8000, 9000, 8123, 5432, 9092, 6379)) and daddr not in ("127.0.0.1", "::1", "", "1.0.0.127", "0.0.0.127", "11.0.0.127", "10.0.0.127"):
         return Detection(
             rule_id     = "R004",
             severity    = "high",
