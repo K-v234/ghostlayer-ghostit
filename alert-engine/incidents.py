@@ -127,8 +127,10 @@ class IncidentStore:
         with conn.transaction():
             if op == "incident":
                 stores.upsert_incident(conn, row)
+                stores.settle_incident_tenant(conn, row.get("incident_id"))
             else:
                 stores.upsert_alert(conn, row)
+                stores.settle_incident_tenant(conn, row.get("incident_id"))
 
     def _spill_add(self, op, row):
         if len(self._spill) >= self.SPILL_MAX:
@@ -198,7 +200,7 @@ class IncidentStore:
 
     def save_alert(self, a, incident_id):
         self._write("alert", {
-            "alert_id": a.alert_id, "incident_id": incident_id, "tenant_id": self._tenant,
+            "alert_id": a.alert_id, "incident_id": incident_id, "tenant_id": stores.tenant_of_alert(a.raw_json, self._tenant),
             "source": a.source.value, "severity": a.severity.value, "ts": a.ts, "pid": a.pid,
             "host": a.host, "comm": a.comm, "reason": a.reason, "event_type": a.event_type,
             "raw_json": a.raw_json})

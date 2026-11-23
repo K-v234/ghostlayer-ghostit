@@ -233,3 +233,28 @@ def cancel_command(conn, command_id) -> bool:
 def expire_commands(conn) -> int:
     return conn.execute("UPDATE commands SET status = 'expired', completed_at = now() "
                         "WHERE status IN ('queued', 'sent') AND expires_at < now()").rowcount
+
+
+def tenant_of_alert(raw_json, fallback="default"):
+    """The customer an alert belongs to, taken from the alert itself (raw_json carries customer_id); the process-wide
+    tenant is only a fallback for alerts that carry none."""
+    import json as _j
+    d = raw_json
+    if isinstance(d, (str, bytes)):
+        try:
+            d = _j.loads(d)
+        except ValueError:
+            d = {}
+    v = d.get("customer_id") if isinstance(d, dict) else None
+    return v if isinstance(v, str) and v else fallback
+
+
+def settle_incident_tenant(conn, incident_id) -> bool:
+    """An incident still on the placeholder tenant takes the tenant of its first tenant-tagged alert. Works in either
+    write order (incident first or alert first) and never moves an incident that already has a real tenant."""
+    if not incident_id:
+        return False
+    return conn.execute(
+        """UPDATE incidents SET tenant_id = a.tenant_id
+             FROM (SELECT tenant_id FROM alerts WHERE incident_id = %s AND tenant_id <> 'default' ORDER BY ts LIMIT 1) a
+            WHERE incidents.incident_id = %s AND incidents.tenant_id = 'default'""", (incident_id, incident_id)).rowcount > 0

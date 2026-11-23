@@ -42,3 +42,4 @@ export interface HealingOverview {
   breakers: { capsule_id: string; state: string; failures: number; opened_at: string | null }[];
   capsules: { capsule_id: string; version: string; signer: string; published_at: string; revoked: boolean }[];
 }
+export interface Inventory { total: number; endpoints: { tenant_id: string; endpoint_id: string; hostname: string; platform: string; agent_version: string; status: string; first_seen: string; last_seen: string }[] }

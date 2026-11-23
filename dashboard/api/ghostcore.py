@@ -94,6 +94,16 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0):
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
 
+    @r.get("/endpoints")
+    def endpoints(s=Depends(verify_session)):
+        """Enrolled agents (the PostgreSQL inventory), scoped to the session's tenant."""
+        t = tenant_of(s)
+        scope, args = ("", ()) if t == SUPER else (" WHERE tenant_id = %s", (t,))
+        with pg() as c:
+            rows = c.execute("SELECT tenant_id, endpoint_id, hostname, platform, agent_version, status, first_seen, last_seen FROM endpoints" + scope +
+                             " ORDER BY last_seen DESC LIMIT 500", args).fetchall()
+        return {"total": len(rows), "endpoints": rows}
+
     @r.get("/fl/overview")
     def fl_overview(s=Depends(verify_session)):
         """Collective Intelligence: participants, model versions, rounds, privacy ledger, refusals. No keys, no parameters, no telemetry."""

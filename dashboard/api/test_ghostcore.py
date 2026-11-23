@@ -99,6 +99,15 @@ class Api(unittest.TestCase):
         self.assertNotIn("deadbeef", json.dumps(j))
         self.assertNotIn("public_key", json.dumps(j))
 
+    def test_endpoint_inventory_is_tenant_scoped(self):
+        with ghostit_db.pool().connection() as c:
+            c.execute("DELETE FROM commands"); c.execute("DELETE FROM endpoints")
+            for t, e in (("acme", "pc-1"), ("other", "pc-2")):
+                c.execute("INSERT INTO endpoints (tenant_id, endpoint_id, hostname, platform) VALUES (%s, %s, 'h', 'linux')", (t, e))
+        self.assertEqual([e["endpoint_id"] for e in self.get("/api/v2/endpoints", "ten").json()["endpoints"]], ["pc-1"])
+        self.assertEqual(self.get("/api/v2/endpoints").json()["total"], 2)
+        self.assertEqual(self.c.get("/api/v2/endpoints").status_code, 401)
+
     def test_healing_is_tenant_scoped(self):
         with ghostit_db.pool().connection() as c:
             c.execute("DELETE FROM gcrf_recoveries")

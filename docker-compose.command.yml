@@ -1,8 +1,11 @@
-# Ghost Command (blueprint 04): the new React/TypeScript workspace, served by Ghost Core (the dashboard API) at /command/.
-# No image rebuild: the API code and the built bundle are mounted read-only into the running dashboard-api service.
-# Add to the compose file list:  ... -f docker-compose.command.yml
+# Ghost Command + tenant truth: mounted read-only into running services, no image rebuild.
 services:
   dashboard-api:
     volumes:
       - ./dashboard/api:/app/dashboard/api:ro
       - ./dashboard/command/dist:/app/command:ro
+      - ./db:/app/db:ro
+  detection:
+    volumes:
+      - ./alert-engine/incidents.py:/app/alert-engine/incidents.py:ro
+      - ./db:/app/db:ro

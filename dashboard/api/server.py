@@ -293,18 +293,26 @@ def get_playbook_endpoint(rule_id: str, session=Depends(_verify_session)):
     # V1.5: structured incident response playbook for this rule_id --
     # what happened, why it matters, and concrete steps to take.
     return get_playbook_summary(rule_id)
+def _scope(session):
+    """None for the operator (customer '_all_'), otherwise the customer the session is limited to."""
+    c = session.get("customer_id", "_all_")
+    return None if c == "_all_" else c
+
+
 @app.get("/api/incidents")
 def get_incidents(limit: int = 50, session=Depends(_verify_session)):
     try:
         import dashboard_queries
         with _pg() as conn:
-            return dashboard_queries.incidents_payload(conn, limit)
+            return dashboard_queries.incidents_payload(conn, limit, tenant=_scope(session))
     except Exception as ex:
         log.error(f"incidents error: {ex}")
         return {"total": 0, "incidents": [], "error": str(ex)}
 
 @app.get("/api/endpoints")
 def get_endpoints(session=Depends(_verify_session)):
+    if _scope(session) is not None:       # the process list is host-wide and carries no tenant: operators only
+        return {"total": 0, "endpoints": [], "note": "process list is operator-only; see /api/v2/endpoints"}
     try:
         with _pipeline_urlopen(f"{PIPELINE_API}/top/detailed?limit=50", timeout=5) as r:
             data = json.loads(r.read())
@@ -322,6 +330,8 @@ def get_endpoints(session=Depends(_verify_session)):
 @app.get("/api/stats")
 def get_stats(session=Depends(_verify_session)):
     try:
+        if _scope(session) is not None:    # pipeline totals are fleet-wide: operators only
+            raise RuntimeError("tenant session")
         with _pipeline_urlopen(f"{PIPELINE_API}/stats", timeout=5) as r:
             pipeline_stats = json.loads(r.read())
     except Exception:
@@ -329,7 +339,7 @@ def get_stats(session=Depends(_verify_session)):
     try:
         import dashboard_queries
         with _pg() as conn:
-            open_inc, critical = dashboard_queries.open_counts(conn)
+            open_inc, critical = dashboard_queries.open_counts(conn, tenant=_scope(session))
     except Exception:
         open_inc = critical = 0
     return {"pipeline": pipeline_stats, "open_incidents": open_inc,
