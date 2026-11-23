@@ -1,0 +1,5 @@
+services:
+  storage-lane:
+    volumes:
+      - ./lanes/alert_forwarder.py:/app/lanes/alert_forwarder.py:ro
+      - ./lanes/storage_lane.py:/app/lanes/storage_lane.py:ro

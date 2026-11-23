@@ -354,61 +354,25 @@ from alert_identity import IdentityIndex as _IdentityIndex
 _IDENTITY = _IdentityIndex()      # machine/tenant of recent processes, learned from full events
 
 
+_ALERT_PUB = None
+
+
+def _alert_publisher():
+    global _ALERT_PUB
+    if _ALERT_PUB is None:
+        from alert_publisher import AlertPublisher
+        _ALERT_PUB = AlertPublisher.from_env()
+    return _ALERT_PUB
+
+
 def send_to_pipeline(detections: list, host: str, port: int):
     if not detections:
         return
     events = []
     for d in detections:
         tag = get_mitre_tag(d.rule_id)
-        # Predictive Next-Step Inference: given this detection's
-        # confirmed tactic, query what's statistically likely to
-        # happen next per real MITRE ATT&CK kill-chain progression,
-        # and log it as an actionable anticipatory signal -- turns
-        # this from purely reactive detection into genuine prediction.
-        if tag:
-            try:
-                import urllib.parse as _urlp
-                _url = f"http://ghostit-pipeline:8000/predict/{_urlp.quote(tag.tactic)}"
-                with urllib.request.urlopen(_url, timeout=3) as _r:
-                    _pred = json.loads(_r.read())
-                if _pred.get("predicted_next"):
-                    next_tactics = [p["tactic"] for p in _pred["predicted_next"]]
-                    log.warning(
-                        f"[PREDICT] {d.rule_id} confirmed at tactic={tag.tactic} "
-                        f"-- likely next: {next_tactics} "
-                        f"(kill chain position {_pred.get('kill_chain_position')}/"
-                        f"{_pred.get('kill_chain_total_stages')})"
-                    )
-                    _entity = d.evidence[0].get("pid") if hasattr(d, "evidence") and d.evidence else None
-                    if _entity:
-                        _prior = _PREDICTION_CACHE.get(f"{_entity}_prior")
-                        if _prior:
-                            try:
-                                _sim_params = urllib.parse.urlencode({"predicted": ",".join(_prior), "observed": tag.tactic})
-                                _sim_url = f"http://ghostit-pipeline:8000/simulation/check-trajectory?{_sim_params}"
-                                _sim_req = urllib.request.Request(_sim_url, method="POST")
-                                with urllib.request.urlopen(_sim_req, timeout=3) as _sr:
-                                    _sim_result = json.loads(_sr.read())
-                                if _sim_result.get("trajectory_match"):
-                                    log.warning(f"[Simulation] TRAJECTORY MATCH for pid {_entity}: {_sim_result['conclusion']}")
-                            except Exception as _ex_sim:
-                                log.debug(f"Simulation engine error: {_ex_sim}")
-                        _PREDICTION_CACHE[f"{_entity}_prior"] = next_tactics
-            except Exception as _ex:
-                log.debug(f"Predictive inference error: {_ex}")
-            try:
-                _entity_id = d.evidence[0].get("pid") if hasattr(d, "evidence") and d.evidence else 0
-                _incident_id = f"incident-pid-{_entity_id}"
-                _replay_params = urllib.parse.urlencode({
-                    "incident_id": _incident_id, "entity_id": f"pid:{_entity_id}",
-                    "event_type": tag.tactic.lower().replace(" ", "_") if tag else d.rule_id.lower(),
-                    "description": d.title, "pillar": d.rule_id,
-                })
-                _replay_url = f"http://ghostit-pipeline:8000/replay/record?{_replay_params}"
-                _replay_req = urllib.request.Request(_replay_url, method="POST")
-                urllib.request.urlopen(_replay_req, timeout=3)
-            except Exception as _ex_replay:
-                log.debug(f"Attack replay recording error: {_ex_replay}")
+        # Prediction and replay enrichment were blocking HTTP calls here (3 s timeouts each); they now belong to an
+        # asynchronous consumer of the alerts topic, so a slow pipeline can never stall detection.
         # V1.5: tag whether this rule has a real incident response
         # playbook available -- dashboard uses this to show/hide the
         # "View Playbook" action, fetching the actual content from
@@ -449,18 +413,11 @@ def send_to_pipeline(detections: list, host: str, port: int):
             "daddr":   None, "dport": None,
         })
 
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.settimeout(2)
-        s.connect((host, port))
-        s.sendall((_GHOST_TCP_API_KEY + "\n").encode())
-        s.sendall((json.dumps(events) + "\n").encode())
-        s.close()
-        log.info(f"Forwarded {len(detections)} detections")
-    except OSError as ex:
-        log.error(f"Pipeline unavailable: {ex}")
-        for d in detections:
-            log.warning(f"[{d.severity.upper()}] {d.rule_id} — {d.title}")
+    pub = _alert_publisher()
+    for alert in events:
+        pub.publish(alert)
+    pub.service()
+    log.info(f"Published {len(events)} alerts ({pub.stats_line()})")
 
 
 class DetectionEngine:
@@ -583,6 +540,10 @@ class DetectionEngine:
         return events + self._fetch_supplemental()
 
     def _fetch_supplemental(self) -> list:
+        try:
+            _alert_publisher().service()
+        except Exception:
+            pass
         """Events that never pass through the gateway (auth log tailer, /tmp and /dev/shm opens).
         A background poller (supplemental.py) reads them from the pipeline store, so a slow
         pipeline can never stall this loop; each event id is delivered exactly once.

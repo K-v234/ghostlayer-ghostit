@@ -1,0 +1,5 @@
+services:
+  detection:
+    volumes:
+      - ./detection/alert_publisher.py:/app/detection/alert_publisher.py:ro
+      - ./detection/engine.py:/app/detection/engine.py:ro

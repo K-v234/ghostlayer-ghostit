@@ -16,6 +16,7 @@ import sys
 import time
 from collections import defaultdict
 
+from alert_forwarder import AlertForwarder
 from ghost_events import to_pipeline_event
 from topic_source import TopicSource
 
@@ -67,6 +68,12 @@ def main():
     fwd = Forwarder(os.environ.get("GHOST_BR_PIPELINE_HOST", "pipeline"),
                     int(os.environ.get("GHOST_BR_PIPELINE_PORT", "9000")),
                     os.environ.get("GHOST_API_KEYS_PATH", "/etc/ghostit/secrets/api_keys.json"))
+    from confluent_kafka import Consumer
+    ac = Consumer({"bootstrap.servers": os.environ.get("GHOST_BROKERS", "redpanda:9092"),
+                   "group.id": "ghost-alerts-store-v1", "enable.auto.commit": False,
+                   "auto.offset.reset": "earliest", "max.poll.interval.ms": 900000})
+    ac.subscribe([os.environ.get("GHOST_TOPIC_ALERTS", "ghost.alerts.v1")])
+    alerts = AlertForwarder(ac, fwd, os.environ.get("GHOST_ALERT_FALLBACK_TENANT", "customer-test-001"))
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
@@ -76,6 +83,7 @@ def main():
     try:
         while not stop["flag"]:
             try:
+                alerts.step()          # alerts first: they are few and must never wait behind telemetry
                 process_once(src, fwd, stats)
             except (OSError, ValueError) as e:
                 log.error("forward failed (%s); exiting so the batch is read again", e)
@@ -89,6 +97,7 @@ def main():
                          stats["forwarded"], stats["no_key"], src.stats["duplicates"], src.stats["malformed"])
     finally:
         src.close()
+        ac.close()
 
 
 if __name__ == "__main__":
