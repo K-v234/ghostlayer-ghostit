@@ -66,9 +66,10 @@ def start_erasure(conn, r: dict):
                  "%(rows_deleted)s, %(status)s)", r)
 
 
-def finish_erasure(conn, erasure_id, rows, when, status="complete"):
-    conn.execute("UPDATE erasure_records SET status = %s, completed_at = %s, rows_deleted = %s "
-                 "WHERE erasure_id = %s", (status, when, rows, erasure_id))
+def finish_erasure(conn, erasure_id, rows, when, status="complete", detail=None):
+    from psycopg.types.json import Jsonb
+    conn.execute("UPDATE erasure_records SET status = %s, completed_at = %s, rows_deleted = %s, detail = %s "
+                 "WHERE erasure_id = %s", (status, when, rows, Jsonb(detail or {}), erasure_id))
     return erasure_row(conn, erasure_id)
 
 
@@ -84,9 +85,10 @@ def erasures_for(conn, customer_id):
 
 def erase_customer(conn, customer_id) -> dict:
     """Delete a customer's alerts, incidents and consent records in ONE transaction (all or nothing).
+    Alerts and incidents belong to a customer through tenant_id; the host column is a machine name and says nothing about ownership.
     Breach records and the erasure audit trail are deliberately kept: they are legal records."""
     with conn.transaction():
-        a = conn.execute("DELETE FROM alerts WHERE host = %s", (customer_id,)).rowcount
-        i = conn.execute("DELETE FROM incidents WHERE host = %s", (customer_id,)).rowcount
+        a = conn.execute("DELETE FROM alerts WHERE tenant_id = %s", (customer_id,)).rowcount
+        i = conn.execute("DELETE FROM incidents WHERE tenant_id = %s", (customer_id,)).rowcount
         c = conn.execute("DELETE FROM consent_records WHERE customer_id = %s", (customer_id,)).rowcount
     return {"alerts": a, "incidents": i, "consents": c}

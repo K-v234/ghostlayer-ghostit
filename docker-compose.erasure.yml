@@ -1,0 +1,4 @@
+services:
+  dashboard-api:
+    volumes:
+      - ./compliance/erasure_api.py:/app/compliance/erasure_api.py:ro

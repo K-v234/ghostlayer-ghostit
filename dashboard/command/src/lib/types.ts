@@ -66,5 +66,7 @@ export interface EndpointProfile { endpoint: InventoryEndpoint; profile: Profile
 
 export interface Consent { customer_id: string; entity: string; purpose: string; granted_at: string; expires_at: string | null; revoked_at: string | null; state: "active" | "revoked" | "expired" | "denied" }
 export interface Breach { breach_id: string; incident_id: string; customer_id: string; dpo_email: string; severity: string; summary: string; detected_at: string; notification_due: string; notified_at: string | null; status: "notified" | "overdue" | "due_soon" | "pending"; seconds_left: number }
-export interface ErasureRec { erasure_id: string; customer_id: string; requested_at: string; completed_at: string | null; rows_deleted: number; status: string }
+export interface StoreResult { status: string; rows?: number; alerts?: number; incidents?: number; consents?: number; reason?: string }
+export interface ErasureDetail { postgres?: StoreResult; clickhouse?: StoreResult; legacy_events?: StoreResult; not_covered?: string[] }
+export interface ErasureRec { erasure_id: string; customer_id: string; requested_at: string; completed_at: string | null; rows_deleted: number; status: string; detail?: ErasureDetail }
 export interface ComplianceOverview { consents: Consent[]; breaches: Breach[]; breach_counts: Record<string, number>; erasures: ErasureRec[]; known_gaps: string[] }

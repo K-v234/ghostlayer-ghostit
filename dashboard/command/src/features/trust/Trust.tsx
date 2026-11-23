@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { ago } from "../../lib/format";
-import type { Breach, ComplianceOverview, Consent } from "../../lib/types";
+import type { Breach, ComplianceOverview, Consent, ErasureRec } from "../../lib/types";
 import { Empty, Panel, QueryState, Tag } from "../../components/ui";
 
 const consentTone = (s: Consent["state"]) => (s === "active" ? "ok" : "warn") as "ok" | "warn";
@@ -12,6 +12,19 @@ const left = (b: Breach) => {
   const t = h >= 48 ? `${Math.round(h / 24)} days` : h >= 1 ? `${Math.round(h)} hours` : `${Math.max(1, Math.round(h * 60))} minutes`;
   return b.seconds_left < 0 ? `${t} overdue` : `${t} left`;
 };
+
+const STORES: [keyof NonNullable<ErasureRec["detail"]>, string][] = [["postgres", "PostgreSQL"], ["clickhouse", "ClickHouse"], ["legacy_events", "old events store"]];
+
+function Stores({ e }: { e: ErasureRec }) {
+  const d = e.detail;
+  if (!d || !Object.keys(d).length) return null;
+  return (
+    <div className="muted">
+      {STORES.map(([k, label]) => { const r = d[k] as { status: string; reason?: string } | undefined; return r ? <span key={k}><Tag tone={r.status === "done" ? "ok" : r.status === "failed" ? "bad" : "neutral"}>{label}: {r.status.replace("_", " ")}</Tag>{r.reason ? ` ${r.reason}` : ""} </span> : null; })}
+      {d.not_covered?.length ? <details><summary>Not covered by this erasure</summary><ul>{d.not_covered.map((x) => <li key={x}>{x}</li>)}</ul></details> : null}
+    </div>
+  );
+}
 
 export function Trust() {
   const q = useQuery({ queryKey: ["compliance"], queryFn: () => api<ComplianceOverview>("/api/v2/compliance/overview"), staleTime: 30_000, refetchInterval: 60_000 });
@@ -41,7 +54,7 @@ export function Trust() {
         <QueryState q={q}>
           {d?.erasures.length ? (
             <ul className="list">{d.erasures.map((e) => (
-              <li key={e.erasure_id}><Tag tone={e.status === "complete" ? "ok" : e.status === "failed" ? "bad" : "warn"}>{e.status}</Tag> {e.customer_id} <span className="muted">· requested {ago(e.requested_at)} · {e.rows_deleted} rows removed</span></li>
+              <li key={e.erasure_id}><Tag tone={e.status === "complete" ? "ok" : e.status === "failed" ? "bad" : "warn"}>{e.status}</Tag> {e.customer_id} <span className="muted">· requested {ago(e.requested_at)} · {e.rows_deleted} rows removed</span><Stores e={e} /></li>
             ))}</ul>
           ) : <Empty>No erasure requests.</Empty>}
           {d?.known_gaps.map((g) => <p key={g} className="muted note" role="note">{g}</p>)}

@@ -1,20 +1,23 @@
-# STATUS: 100% — right to erasure, cascade delete, audit trail, DPDP compliant
 # compliance/erasure_api.py
-# GhostIT C12 — DPDP Right to Erasure
-# Ghost Layer Technologies · Chennai · June 2026
+# GhostIT C12 - DPDP Right to Erasure
+# Ghost Layer Technologies - Chennai
 #
-# Alerts, incidents and consent records are deleted from PostgreSQL in one transaction.
-# NOTE: telemetry events are still in the old events store (DuckDB) and, once it exists, the
-# ClickHouse event store; step 1 below only reaches the DuckDB one. Erasing events from
-# ClickHouse is part of that stage.
+# What this does, store by store, and what it does not:
+#   PostgreSQL   alerts, incidents and consent records of the customer (matched on tenant_id), in ONE transaction.
+#   ClickHouse   every telemetry row tagged with the customer's customer_id; counted before and after, a mismatch is a failure.
+#   Old DuckDB   exact customer_id match only (never a substring); reported as not present / cannot attribute when it cannot be done safely.
+# NOT covered, and recorded as such on every erasure: the Parquet archive (its schema has no customer column), message-broker topic
+# retention, backups, and telemetry rows that carry no customer tag. Breach records and the erasure audit trail are kept: legal records.
+# The record is 'complete' only if every store that is configured succeeded; otherwise 'failed' with the per-store detail.
 
 import os
+import re
 import uuid
 import logging
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
-import duckdb
 
 import compliance_store as cs
 import ghostit_db
@@ -22,8 +25,51 @@ import ghostit_db
 log = logging.getLogger(__name__)
 
 EVENTS_DB = os.path.expanduser("~/ghostlayer/data/events.db")
+_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")
+RESERVED = {"default", "_all_"}          # unattributed data and the operator scope are never an erasure target
+NOT_COVERED = [
+    "Parquet archive (the archive schema has no customer column, so it cannot be erased per customer)",
+    "message-broker topic retention (events expire with the topic retention period)",
+    "backups",
+    "telemetry rows that carry no customer tag",
+]
+
 
 def _now(): return datetime.now(timezone.utc)
+
+
+def check_customer_id(customer_id):
+    if not isinstance(customer_id, str) or not _ID.match(customer_id) or customer_id.lower() in RESERVED:
+        raise ValueError("not a valid customer id for erasure")
+    return customer_id
+
+
+def _lit(s):
+    return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+class _Ch:
+    """Minimal ClickHouse HTTP client (no extra packages needed): command(sql) and scalar(sql)."""
+    def __init__(self, host, port, user, password, database, timeout):
+        self.url, self.user, self.password, self.db, self.timeout = "http://%s:%s/" % (host, port), user, password, database, timeout
+
+    @classmethod
+    def from_env(cls):
+        pw = os.environ.get("GHOST_CH_PASSWORD")
+        if not pw:
+            return None
+        return cls(os.environ.get("GHOST_CH_HOST", "clickhouse"), os.environ.get("GHOST_CH_PORT", "8123"), os.environ.get("GHOST_CH_USER", "ghostit"), pw,
+                   os.environ.get("GHOST_CH_DATABASE") or os.environ.get("GHOST_CH_DB", "ghostit"), int(os.environ.get("GHOST_CH_ERASE_TIMEOUT", "900")))
+
+    def _post(self, sql):
+        req = urllib.request.Request(self.url, data=sql.encode(), method="POST",
+                                     headers={"X-ClickHouse-User": self.user, "X-ClickHouse-Key": self.password, "X-ClickHouse-Database": self.db})
+        with urllib.request.urlopen(req, timeout=self.timeout) as r:
+            return r.read().decode()
+
+    def command(self, sql): self._post(sql)
+    def scalar(self, sql): return self._post(sql + " FORMAT TabSeparated").strip().split("\n")[0]
+
 
 @dataclass
 class ErasureRecord:
@@ -46,18 +92,26 @@ class ErasureRecord:
 
 
 class ErasureAPI:
-    def __init__(self, dsn=None, events_db=EVENTS_DB):
+    def __init__(self, dsn=None, events_db=EVENTS_DB, ch=None):
         self.dsn       = dsn
         self.events_db = events_db
+        self._ch       = ch
         self._init_schema()
 
     def _conn(self):        return ghostit_db.connect(self.dsn)
-    def _events_conn(self): return duckdb.connect(self.events_db)
+
+    def _events_conn(self):
+        import duckdb
+        return duckdb.connect(self.events_db)
+
+    def _clickhouse(self):
+        return self._ch if self._ch is not None else _Ch.from_env()
 
     def _init_schema(self):
         ghostit_db.migrate(self.dsn)
 
     def request_erasure(self, customer_id: str) -> ErasureRecord:
+        check_customer_id(customer_id)
         r = ErasureRecord(
             erasure_id=str(uuid.uuid4()), customer_id=customer_id,
             requested_at=_now(), completed_at=None,
@@ -65,40 +119,71 @@ class ErasureAPI:
         with self._conn() as con:
             cs.start_erasure(con, r.__dict__)
         log.info(f"Erasure requested: {r.erasure_id} for customer {customer_id}")
-        total = self._execute_erasure(r)
-        return self._complete(r.erasure_id, total)
+        total, detail = self._execute_erasure(r)
+        return self._complete(r.erasure_id, total, detail)
 
-    def _execute_erasure(self, r: ErasureRecord) -> int:
-        total = 0
-        # 1. Delete from ghost_events (telemetry) -- old DuckDB events store only
-        try:
-            with self._events_conn() as con:
-                result = con.execute(
-                    "DELETE FROM ghost_events WHERE comm LIKE ? OR path LIKE ?",
-                    [f"%{r.customer_id}%", f"%{r.customer_id}%"])
-                total += result.fetchone()[0] if result else 0
-        except Exception as ex:
-            log.error(f"Events erasure failed: {ex}")
-
-        # 2. Delete alerts, incidents and consent records (PostgreSQL, one transaction)
+    # ---- one method per store; each returns (detail, rows) and never raises
+    def _erase_postgres(self, cid):
         try:
             with self._conn() as con:
-                gone = cs.erase_customer(con, r.customer_id)
-            total += gone["alerts"] + gone["incidents"] + gone["consents"]
+                gone = cs.erase_customer(con, cid)
+            return {"status": "done", **gone}, gone["alerts"] + gone["incidents"] + gone["consents"]
         except Exception as ex:
-            log.error(f"Incident/consent erasure failed: {ex}")
+            log.error(f"PostgreSQL erasure failed: {ex}")
+            return {"status": "failed", "reason": str(ex)[:300]}, 0
 
-        log.info(f"Erasure {r.erasure_id}: {total} rows deleted for {r.customer_id}")
-        return total
+    def _erase_clickhouse(self, cid):
+        try:
+            ch = self._clickhouse()
+            if ch is None:
+                return {"status": "not_configured"}, 0
+            count = "SELECT count() FROM ghost_events WHERE customer_id = " + _lit(cid)
+            before = int(ch.scalar(count))
+            if before:
+                ch.command("ALTER TABLE ghost_events DELETE WHERE customer_id = " + _lit(cid) + " SETTINGS mutations_sync = 1")
+            left = int(ch.scalar(count))
+            if left:
+                return {"status": "failed", "reason": "%d rows still present after the delete" % left, "rows": before - left}, before - left
+            return {"status": "done", "rows": before}, before
+        except Exception as ex:
+            log.error(f"ClickHouse erasure failed: {ex}")
+            return {"status": "failed", "reason": str(ex)[:300]}, 0
 
-    def _complete(self, erasure_id: str, rows: int) -> ErasureRecord:
+    def _erase_legacy_events(self, cid):
+        import duckdb
+        try:
+            with self._events_conn() as con:
+                n = con.execute("SELECT count(*) FROM ghost_events WHERE customer_id = ?", [cid]).fetchone()[0]
+                if n:
+                    con.execute("DELETE FROM ghost_events WHERE customer_id = ?", [cid])
+            return {"status": "done", "rows": n}, n
+        except duckdb.CatalogException:
+            return {"status": "not_present"}, 0                      # no old events store on this deployment
+        except duckdb.BinderException:
+            return {"status": "cannot_attribute", "reason": "the old events table has no customer_id column"}, 0
+        except Exception as ex:
+            log.error(f"Old events erasure failed: {ex}")
+            return {"status": "failed", "reason": str(ex)[:300]}, 0
+
+    def _execute_erasure(self, r: ErasureRecord):
+        pg, n1 = self._erase_postgres(r.customer_id)
+        chd, n2 = self._erase_clickhouse(r.customer_id)
+        old, n3 = self._erase_legacy_events(r.customer_id)
+        detail = {"postgres": pg, "clickhouse": chd, "legacy_events": old, "not_covered": NOT_COVERED}
+        total = n1 + n2 + n3
+        log.info(f"Erasure {r.erasure_id}: {total} rows deleted for {r.customer_id}; {[(k, v['status']) for k, v in detail.items() if k != 'not_covered']}")
+        return total, detail
+
+    def _complete(self, erasure_id: str, rows: int, detail: dict) -> ErasureRecord:
+        failed = any(isinstance(v, dict) and v.get("status") == "failed" for v in detail.values())
         with self._conn() as con:
-            row = cs.finish_erasure(con, erasure_id, rows, _now())
+            row = cs.finish_erasure(con, erasure_id, rows, _now(), "failed" if failed else "complete", detail)
         return ErasureRecord(**row)
 
     def get_status(self, erasure_id: str) -> Optional[ErasureRecord]:
         with self._conn() as con:
             row = cs.erasure_row(con, erasure_id)
         return ErasureRecord(**row) if row else None
+
 
 erasure_api = ErasureAPI()

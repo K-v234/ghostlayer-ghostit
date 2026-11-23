@@ -80,7 +80,7 @@ class Api(unittest.TestCase):
             c.execute(b, ("b1", "acme", "2020-01-01", False)); c.execute(b, ("b2", "acme", "2999-01-01", False))
             c.execute(b, ("b3", "acme", "2020-01-01", True)); c.execute(b, ("b4", "other", "2020-01-01", False))
             c.execute("INSERT INTO breach_records (breach_id, incident_id, customer_id, dpo_email, detected_at, notification_due, severity, summary) VALUES ('b5','i','acme','d@x',now(), now() + interval '2 hours','high','s')")
-            c.execute("INSERT INTO erasure_records (erasure_id, customer_id, requested_at, status) VALUES ('e1','acme','2026-01-01','complete'), ('e2','other','2026-01-01','complete')")
+            c.execute("INSERT INTO erasure_records (erasure_id, customer_id, requested_at, status, detail) VALUES ('e1','acme','2026-01-01','failed','{\"clickhouse\": {\"status\": \"failed\", \"reason\": \"boom\"}, \"not_covered\": [\"backups\"]}'), ('e2','other','2026-01-01','complete','{}')")
         mine = self.get("/api/v2/compliance/overview", "ten").json()
         self.assertEqual({x["customer_id"] for x in mine["consents"] + mine["breaches"] + mine["erasures"]}, {"acme"})
         st = {(x["purpose"]): x["state"] for x in mine["consents"]}
@@ -88,8 +88,18 @@ class Api(unittest.TestCase):
         self.assertEqual({x["breach_id"]: x["status"] for x in mine["breaches"]}, {"b1": "overdue", "b2": "pending", "b3": "notified", "b5": "due_soon"})
         self.assertEqual(mine["breach_counts"], {"overdue": 1, "pending": 1, "notified": 1, "due_soon": 1})
         self.assertTrue(mine["known_gaps"])
+        self.assertEqual(mine["erasures"][0]["detail"]["clickhouse"]["reason"], "boom")                  # the record says what actually happened
         self.assertEqual({x["customer_id"] for x in self.get("/api/v2/compliance/overview").json()["breaches"]}, {"acme", "other"})
         self.assertEqual(self.c.get("/api/v2/compliance/overview").status_code, 401)
+
+    def test_customer_guard_for_compliance_routes(self):
+        g = ghostcore.require_customer_access
+        g(None, "acme", operator_only=True); g(None, "anyone")                    # the operator may act on any customer
+        g("acme", "acme")                                                          # a tenant may read or change only itself
+        for args in (("acme", "other"), ("acme", ""), ("acme", None), ("acme", "acme", True), ("acme", "other", True)):
+            with self.assertRaises(Exception) as cm:
+                g(*args)
+            self.assertEqual(cm.exception.status_code, 403, args)
 
     def test_repair_decisions(self):
         with ghostit_db.pool().connection() as c:

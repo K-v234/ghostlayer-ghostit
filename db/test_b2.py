@@ -156,9 +156,9 @@ class Breach(Base):
 class Erasure(Base):
     def test_erases_customer_only_and_keeps_legal_records(self):
         for k, h in (("i1", "cust"), ("i2", "cust"), ("i3", "other")):
-            S.upsert_incident(self.c, inc(k, host=h))
+            S.upsert_incident(self.c, dict(inc(k, host="web-1"), tenant_id=h))
         for k, h, i in (("a1", "cust", "i1"), ("a2", "cust", "i1"), ("a3", "other", "i3")):
-            S.upsert_alert(self.c, dict(alert_id=k, incident_id=i, source="ebpf", severity="high", ts=T0, host=h))
+            S.upsert_alert(self.c, dict(alert_id=k, incident_id=i, source="ebpf", severity="high", ts=T0, host="web-1", tenant_id=h))
         self.c.commit()
         cons = consent_api.ConsentStore(dsn=DSN)
         cons.grant("cust", "web1", "behavioral_ai")
@@ -178,7 +178,7 @@ class Erasure(Base):
                                             "rows_deleted", "status"})
 
     def test_postgres_erasure_is_atomic(self):
-        S.upsert_incident(self.c, inc("i1", host="cust"))
+        S.upsert_incident(self.c, dict(inc("i1", host="web-1"), tenant_id="cust"))
         self.c.commit()
         self.c.execute("ALTER TABLE consent_records RENAME TO consent_gone")   # make the 3rd delete fail
         self.c.commit()

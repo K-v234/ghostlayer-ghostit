@@ -347,18 +347,27 @@ def get_stats(session=Depends(_verify_session)):
 
 @app.post("/api/compliance/erasure/{customer_id}")
 def request_erasure(customer_id: str, session=Depends(_verify_session)):
+    from ghostcore import require_customer_access
+    require_customer_access(_scope(session), customer_id, operator_only=True)   # erasure is destructive: operators only
     from compliance.erasure_api import erasure_api
-    return erasure_api.request_erasure(customer_id).to_dict()
+    try:
+        return erasure_api.request_erasure(customer_id).to_dict()
+    except ValueError as ex:
+        raise HTTPException(422, str(ex))
 
 @app.get("/api/compliance/audit/{customer_id}")
 def get_audit_report(customer_id: str, session=Depends(_verify_session)):
+    from ghostcore import require_customer_access
+    require_customer_access(_scope(session), customer_id)
     from compliance.audit_report import generate_report
     return generate_report(customer_id)
 
 @app.post("/api/compliance/consent")
 async def grant_consent(request: Request, session=Depends(_verify_session)):
     from compliance.consent_api import consent_store
+    from ghostcore import require_customer_access
     body = await request.json()
+    require_customer_access(_scope(session), body.get("customer_id") if isinstance(body, dict) else None)
     return consent_store.grant(customer_id=body["customer_id"],
         entity=body["entity"], purpose=body["purpose"]).to_dict()
 

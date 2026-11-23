@@ -19,6 +19,15 @@ class Decision(BaseModel):
 
 
 SUPER = "_all_"
+
+
+def require_customer_access(tenant, customer_id, operator_only=False):
+    """Guard for routes that name a customer in the path or body. tenant is None for the operator session, else the session's own customer.
+    A tenant may act only on itself, and never on operator-only actions such as erasure."""
+    if tenant is None:
+        return
+    if operator_only or not customer_id or tenant != customer_id:
+        raise HTTPException(403, "this action is not allowed for your account")
 SCHEMA = 1
 
 
@@ -216,13 +225,13 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
                 "SELECT breach_id, incident_id, customer_id, dpo_email, severity, summary, detected_at, notification_due, notified_at, "
                 "CASE WHEN notified THEN 'notified' WHEN notification_due < now() THEN 'overdue' WHEN notification_due < now() + interval '12 hours' THEN 'due_soon' ELSE 'pending' END AS status, "
                 "EXTRACT(EPOCH FROM notification_due - now())::float8 AS seconds_left FROM breach_records" + w + " ORDER BY detected_at DESC LIMIT 200", a).fetchall()
-            erasures = c.execute("SELECT erasure_id, customer_id, requested_at, completed_at, rows_deleted, status FROM erasure_records" + w +
+            erasures = c.execute("SELECT erasure_id, customer_id, requested_at, completed_at, rows_deleted, status, detail FROM erasure_records" + w +
                                  " ORDER BY requested_at DESC LIMIT 100", a).fetchall()
         counts = {}
         for b in breaches:
             counts[b["status"]] = counts.get(b["status"], 0) + 1
         return {"consents": consents, "breaches": breaches, "breach_counts": counts, "erasures": erasures,
-                "known_gaps": ["Erasure removes alerts, incidents and consent records from PostgreSQL. Telemetry stored in ClickHouse is not erased yet, so erasure is not offered from this screen."]}
+                "known_gaps": ["Erasure is started by an operator through the API and is not offered from this screen. Each record below lists what it removed and what it cannot reach."]}
 
     @r.post("/healing/recoveries/{recovery_id}/decision")
     def decide(recovery_id: str, body: Decision, s=Depends(verify_session)):
