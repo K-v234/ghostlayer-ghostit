@@ -177,6 +177,27 @@ struct {
     __type(value, char[64]);
 } openat_staging SEC(".maps");
 
+/*
+ * ignored_cgroups -- cgroup ids of Ghost IT's own containers. Filled by the agent from a root-owned list file.
+ * Cgroup id, not process name: a name filter can be evaded by renaming a process; moving into a container's cgroup needs root.
+ * Only should_drop() (volume events) consults it; should_drop_security() never does, so privilege / exec / network-setup
+ * events from inside those containers are still reported.
+ */
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 256);
+    __type(key,   __u64);
+    __type(value, __u8);
+} ignored_cgroups SEC(".maps");
+
+/* ghost_drops -- failed ring-buffer reservations (events lost in the kernel). Key 0: critical ring, key 1: standard ring. */
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 2);
+    __type(key,   __u32);
+    __type(value, __u64);
+} ghost_drops SEC(".maps");
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
@@ -217,7 +238,7 @@ static __always_inline void fill_common(
 
 /* High-value events: only drop agent-self and blacklisted PIDs.
  * NO uid filter — root-level attacks must be captured. */
-static __always_inline int should_drop(void)
+static __always_inline int should_drop_security(void)
 {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
     __u32 key, *val;
@@ -233,6 +254,17 @@ static __always_inline int should_drop(void)
     if (bl)
         return 1;
 
+    return 0;
+}
+
+/* Volume events: the checks above, plus Ghost IT's own containers (ignored_cgroups) are not reported. */
+static __always_inline int should_drop(void)
+{
+    if (should_drop_security())
+        return 1;
+    __u64 cg = bpf_get_current_cgroup_id();
+    if (bpf_map_lookup_elem(&ignored_cgroups, &cg))
+        return 1;
     return 0;
 }
 
@@ -287,10 +319,20 @@ static __always_inline int is_noisy_path(const void *upath)
 }
 
 /* Reserve from correct ring based on priority */
-#define RESERVE(priority) \
-    ((priority) == PRIORITY_CRITICAL \
-        ? bpf_ringbuf_reserve(&critical_rb,  sizeof(struct ghost_event), 0) \
-        : bpf_ringbuf_reserve(&standard_rb, sizeof(struct ghost_event), 0))
+static __always_inline struct ghost_event *reserve_event(int priority)
+{
+    struct ghost_event *e = (priority == PRIORITY_CRITICAL)
+        ? bpf_ringbuf_reserve(&critical_rb, sizeof(struct ghost_event), 0)
+        : bpf_ringbuf_reserve(&standard_rb, sizeof(struct ghost_event), 0);
+    if (!e) {
+        __u32 k = (priority == PRIORITY_CRITICAL) ? 0 : 1;
+        __u64 *c = bpf_map_lookup_elem(&ghost_drops, &k);
+        if (c)
+            __sync_fetch_and_add(c, 1);
+    }
+    return e;
+}
+#define RESERVE(priority) reserve_event(priority)
 
 /* ================================================================== */
 /* CRITICAL RING — PRIVILEGE PROBES                                   */
@@ -299,7 +341,7 @@ static __always_inline int is_noisy_path(const void *upath)
 SEC("tp/syscalls/sys_enter_setuid")
 int handle_setuid(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     struct ghost_event *e = RESERVE(PRIORITY_CRITICAL);
     if (!e) return 0;
@@ -313,7 +355,7 @@ int handle_setuid(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_setgid")
 int handle_setgid(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     struct ghost_event *e = RESERVE(PRIORITY_CRITICAL);
     if (!e) return 0;
@@ -327,7 +369,7 @@ int handle_setgid(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_ptrace")
 int handle_ptrace(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     struct ghost_event *e = RESERVE(PRIORITY_CRITICAL);
     if (!e) return 0;
@@ -341,7 +383,7 @@ int handle_ptrace(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_capset")
 int handle_capset(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     struct ghost_event *e = RESERVE(PRIORITY_CRITICAL);
     if (!e) return 0;
@@ -374,7 +416,7 @@ static __always_inline int is_jit_process(void)
 SEC("tp/syscalls/sys_enter_mmap")
 int handle_mmap(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     /* Only care about executable mappings */
     __u64 prot  = (__u64)ctx->args[2];
@@ -397,7 +439,7 @@ int handle_mmap(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_mprotect")
 int handle_mprotect(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     __u64 prot = (__u64)ctx->args[2];
     if (!(prot & PROT_EXEC)) return 0;
@@ -421,7 +463,7 @@ int handle_mprotect(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_execve")
 int handle_execve(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) {
+    if (should_drop_security()) {
         return 0;
     }
 
@@ -440,7 +482,7 @@ int handle_execve(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_execveat")
 int handle_execveat(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     struct ghost_event *e = RESERVE(PRIORITY_CRITICAL);
     if (!e) return 0;
@@ -653,7 +695,7 @@ int handle_chown(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_connect")
 int handle_connect(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
@@ -699,7 +741,7 @@ int handle_connect(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_bind")
 int handle_bind(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
@@ -715,7 +757,7 @@ int handle_bind(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_listen")
 int handle_listen(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
 
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
@@ -1182,7 +1224,7 @@ int handle_recvmsg(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_setreuid")
 int handle_setreuid(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_CRITICAL);
     if (!e) return 0;
     fill_common(e, EVENT_SETREUID, PRIORITY_CRITICAL);
@@ -1194,7 +1236,7 @@ int handle_setreuid(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_setregid")
 int handle_setregid(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_CRITICAL);
     if (!e) return 0;
     fill_common(e, EVENT_SETREGID, PRIORITY_CRITICAL);
@@ -1206,7 +1248,7 @@ int handle_setregid(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_setns")
 int handle_setns(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_CRITICAL);
     if (!e) return 0;
     fill_common(e, EVENT_SETNS, PRIORITY_CRITICAL);
@@ -1312,7 +1354,7 @@ int handle_socket(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_accept4")
 int handle_accept4(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
     fill_common(e, EVENT_ACCEPT4, PRIORITY_STANDARD);
@@ -1323,7 +1365,7 @@ int handle_accept4(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_dup2")
 int handle_dup2(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
     fill_common(e, EVENT_DUP2, PRIORITY_STANDARD);
@@ -1335,7 +1377,7 @@ int handle_dup2(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_dup3")
 int handle_dup3(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
     fill_common(e, EVENT_DUP3, PRIORITY_STANDARD);
@@ -1347,7 +1389,7 @@ int handle_dup3(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_kill")
 int handle_kill(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
     fill_common(e, EVENT_KILL, PRIORITY_STANDARD);
@@ -1359,7 +1401,7 @@ int handle_kill(struct trace_event_raw_sys_enter *ctx)
 SEC("tp/syscalls/sys_enter_tgkill")
 int handle_tgkill(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
     fill_common(e, EVENT_TGKILL, PRIORITY_STANDARD);
@@ -1371,7 +1413,7 @@ int handle_tgkill(struct trace_event_raw_sys_enter *ctx)
 SEC("kprobe/tcp_connect")
 int BPF_KPROBE(handle_tcp_connect, struct sock *sk)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
     fill_common(e, EVENT_TCP_CONNECT, PRIORITY_STANDARD);
@@ -1399,7 +1441,7 @@ int BPF_KPROBE(handle_tcp_connect, struct sock *sk)
 SEC("kprobe/inet_csk_accept")
 int BPF_KPROBE(handle_tcp_accept, struct sock *sk)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;
     fill_common(e, EVENT_TCP_ACCEPT, PRIORITY_STANDARD);
@@ -1459,7 +1501,7 @@ static int handle_inode_perm_disabled(struct inode *inode, int mask)
 SEC("tp/syscalls/sys_enter_perf_event_open")
 int handle_perf_open(struct trace_event_raw_sys_enter *ctx)
 {
-    if (should_drop()) return 0;
+    if (should_drop_security()) return 0;
     struct ghost_event *e = RESERVE(PRIORITY_CRITICAL);
     if (!e) return 0;
     fill_common(e, EVENT_PERF_OPEN, PRIORITY_CRITICAL);

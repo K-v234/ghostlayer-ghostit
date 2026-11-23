@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn, info, error};
 use crate::config::AgentConfig;
 use crate::pipeline::PipelineForwarder;
-use libbpf_rs::{ObjectBuilder, RingBufferBuilder, MapCore};
+use libbpf_rs::{ObjectBuilder, RingBufferBuilder, MapCore, MapFlags};
 use std::mem;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -240,6 +240,15 @@ pub async fn run_event_loop(
         // Build ring buffer
         let all_maps: Vec<_> = obj.maps().collect();
         let mut rb_builder = RingBufferBuilder::new();
+        // Kernel-side filters: the agent's own pid, the ignored-cgroup refresh, and the ring overflow counters.
+        if let Some(m) = all_maps.iter().find(|m| m.name().to_string_lossy() == "ghost_config") {
+            if let Err(e) = m.update(&1u32.to_ne_bytes(), &std::process::id().to_ne_bytes(), MapFlags::ANY) {
+                warn!("agent pid not set in the kernel filter: {}", e);
+            }
+        }
+        let cg_map = all_maps.iter().find(|m| m.name().to_string_lossy() == "ignored_cgroups");
+        let drops_map = all_maps.iter().find(|m| m.name().to_string_lossy() == "ghost_drops");
+        let mut cgx_state = cgx::State::new();
 
         for map in &all_maps {
             let name = map.name().to_string_lossy().to_string();
@@ -325,6 +334,7 @@ pub async fn run_event_loop(
                 info!("BPF session stopping: detaching programs");
                 break;
             }
+            if cgx_state.due() { cgx_tick(&mut cgx_state, cg_map, drops_map); }
             if let Err(e) = rb.poll(Duration::from_millis(100)) {
                 error!("Poll error: {}", e);
                 std::thread::sleep(Duration::from_millis(100));
@@ -391,5 +401,229 @@ pub async fn run_event_loop(
         }
         // Yield to tokio runtime briefly
         tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+// ---- cgroup exclusion + kernel drop counters (slice: self-noise fix) ----
+fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) {
+    if let (Some(m), Ok(file)) = (cg, std::env::var("GHOST_IGNORE_CGROUPS_FILE")) {
+        match cgx::desired(std::path::Path::new(&file)) {
+            Ok(want) => {
+                st.warned = None;
+                let cur: std::collections::HashSet<u64> = m
+                    .keys()
+                    .filter_map(|k| <[u8; 8]>::try_from(k.as_slice()).ok().map(u64::from_ne_bytes))
+                    .collect();
+                let (add, del) = cgx::plan(&want, &cur);
+                for id in &add {
+                    if let Err(e) = m.update(&id.to_ne_bytes(), &[1u8], MapFlags::ANY) {
+                        warn!("ignored_cgroups: adding {} failed: {}", id, e);
+                    }
+                }
+                for id in &del {
+                    if let Err(e) = m.delete(&id.to_ne_bytes()) {
+                        warn!("ignored_cgroups: removing {} failed: {}", id, e);
+                    }
+                }
+                if st.last_ids.as_ref() != Some(&want) {
+                    info!(count = want.len(), added = add.len(), removed = del.len(), "ignored cgroups updated");
+                    st.last_ids = Some(want);
+                }
+            }
+            Err(e) => {
+                if st.warned.as_deref() != Some(e.as_str()) {
+                    warn!("ignored cgroups not applied: {}", e);
+                    st.warned = Some(e);
+                }
+            }
+        }
+    }
+    if let Some(m) = drops {
+        for (i, ring) in ["critical", "standard"].iter().enumerate() {
+            if let Ok(Some(v)) = m.lookup(&(i as u32).to_ne_bytes(), MapFlags::ANY) {
+                if let Ok(b) = <[u8; 8]>::try_from(v.as_slice()) {
+                    let n = u64::from_ne_bytes(b);
+                    if n > st.last_drops[i] {
+                        warn!(ring = *ring, dropped = n - st.last_drops[i], total = n, "ring buffer overflow: events were lost in the kernel");
+                        st.last_drops[i] = n;
+                    }
+                }
+            }
+        }
+    }
+}
+
+mod cgx {
+    //! Kernel-side exclusion of Ghost IT's own containers (by cgroup id, never by process name).
+    //! The list file names cgroup directories; their ids go into the BPF map `ignored_cgroups`, which `should_drop()` consults.
+    //! The file is only trusted if it is a regular file owned by root and not writable by group or others: an attacker who can edit
+    //! it could otherwise hide their own cgroup from the agent.
+    use std::collections::HashSet;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Component, Path};
+    use std::time::{Duration, Instant};
+
+    pub const MAX_ENTRIES: usize = 256;
+    pub const CGROUP_ROOT: &str = "/sys/fs/cgroup";
+    pub const INTERVAL: Duration = Duration::from_secs(15);
+
+    pub struct State {
+        next: Instant,
+        pub last_drops: [u64; 2],
+        pub last_ids: Option<HashSet<u64>>,
+        pub warned: Option<String>,
+    }
+
+    impl State {
+        pub fn new() -> Self {
+            State { next: Instant::now(), last_drops: [0, 0], last_ids: None, warned: None }
+        }
+        /// True once per INTERVAL (and immediately on the first call).
+        pub fn due(&mut self) -> bool {
+            let now = Instant::now();
+            if now >= self.next {
+                self.next = now + INTERVAL;
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    /// Cgroup ids listed in `file`, one directory per line (blank lines and '#' comments ignored). Each directory must lie under
+    /// `root` (no '..'); missing directories are skipped (containers come and go). On cgroup v2 the id is the directory's inode.
+    pub fn desired_in(file: &Path, root: &Path, owner_uid: u32) -> Result<HashSet<u64>, String> {
+        let md = std::fs::metadata(file).map_err(|e| format!("{}: {}", file.display(), e))?;
+        if !md.is_file() {
+            return Err(format!("{}: not a regular file", file.display()));
+        }
+        if md.uid() != owner_uid {
+            return Err(format!("{}: not owned by uid {}, refusing to trust it", file.display(), owner_uid));
+        }
+        if md.mode() & 0o022 != 0 {
+            return Err(format!("{}: writable by group or others, refusing to trust it", file.display()));
+        }
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{}: {}", file.display(), e))?;
+        let mut ids = HashSet::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let p = Path::new(line);
+            if !p.starts_with(root) || p.components().any(|c| c == Component::ParentDir) {
+                return Err(format!("{}: '{}' is not a path under {}", file.display(), line, root.display()));
+            }
+            match std::fs::metadata(p) {
+                Ok(m) if m.is_dir() => {
+                    ids.insert(m.ino());
+                }
+                _ => continue,
+            }
+            if ids.len() > MAX_ENTRIES {
+                return Err(format!("{}: more than {} cgroups listed", file.display(), MAX_ENTRIES));
+            }
+        }
+        Ok(ids)
+    }
+
+    pub fn desired(file: &Path) -> Result<HashSet<u64>, String> {
+        desired_in(file, Path::new(CGROUP_ROOT), 0) // production: only root may define what the agent ignores
+    }
+
+    /// (to add, to remove) to turn `current` into `desired`; both sorted.
+    pub fn plan(desired: &HashSet<u64>, current: &HashSet<u64>) -> (Vec<u64>, Vec<u64>) {
+        let mut add: Vec<u64> = desired.difference(current).copied().collect();
+        let mut del: Vec<u64> = current.difference(desired).copied().collect();
+        add.sort_unstable();
+        del.sort_unstable();
+        (add, del)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        fn tmp(name: &str) -> std::path::PathBuf {
+            let d = std::env::temp_dir().join(format!("cgx-{}-{}", name, std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(&d).unwrap();
+            d
+        }
+        fn me(dir: &Path) -> u32 { fs::metadata(dir).unwrap().uid() }   // whoever runs the tests owns the files they create
+        fn list(dir: &Path, body: &str, mode: u32) -> std::path::PathBuf {
+            let f = dir.join("list");
+            fs::write(&f, body).unwrap();
+            fs::set_permissions(&f, fs::Permissions::from_mode(mode)).unwrap();
+            f
+        }
+
+        #[test]
+        fn plan_adds_and_removes_exactly_the_difference() {
+            let d: HashSet<u64> = [1, 2, 3].into();
+            let c: HashSet<u64> = [3, 4].into();
+            assert_eq!(plan(&d, &c), (vec![1, 2], vec![4]));
+            assert_eq!(plan(&d, &d), (vec![], vec![]));
+            assert_eq!(plan(&HashSet::new(), &c), (vec![], vec![3, 4]));
+        }
+
+        #[test]
+        fn reads_ids_from_directories_skipping_missing_comments_and_blanks() {
+            let root = tmp("ok");
+            let a = root.join("a.scope"); let b = root.join("b.scope");
+            fs::create_dir(&a).unwrap(); fs::create_dir(&b).unwrap();
+            let f = list(&root, &format!("# stack\n\n{}\n{}\n{}/gone.scope\n", a.display(), b.display(), root.display()), 0o644);
+            let got = desired_in(&f, &root, me(&root)).unwrap();
+            let want: HashSet<u64> = [fs::metadata(&a).unwrap().ino(), fs::metadata(&b).unwrap().ino()].into();
+            assert_eq!(got, want);
+            assert_eq!(got.len(), 2);
+        }
+
+        #[test]
+        fn rejects_a_list_that_group_or_others_can_write() {
+            let root = tmp("perm");
+            for mode in [0o664, 0o646, 0o666, 0o620] {
+                let f = list(&root, "", mode);
+                assert!(desired_in(&f, &root, me(&root)).unwrap_err().contains("writable"), "mode {:o}", mode);
+            }
+            assert!(desired_in(&list(&root, "", 0o600), &root, me(&root)).is_ok());
+        }
+
+        #[test]
+        fn rejects_a_list_owned_by_anyone_but_the_trusted_user() {
+            let root = tmp("own");
+            let f = list(&root, "", 0o644);
+            let got = desired_in(&f, &root, me(&root) + 1).unwrap_err();
+            assert!(got.contains("not owned by uid"), "{}", got);
+            assert!(desired_in(&f, &root, me(&root)).is_ok());
+        }
+
+        #[test]
+        fn rejects_paths_outside_the_cgroup_root_and_traversal() {
+            let root = tmp("esc");
+            let outside = tmp("outside");
+            let f = list(&root, &format!("{}\n", outside.display()), 0o644);
+            assert!(desired_in(&f, &root, me(&root)).unwrap_err().contains("not a path under"));
+            let f = list(&root, &format!("{}/../{}\n", root.display(), outside.file_name().unwrap().to_str().unwrap()), 0o644);
+            assert!(desired_in(&f, &root, me(&root)).unwrap_err().contains("not a path under"));
+        }
+
+        #[test]
+        fn rejects_directories_and_missing_files_and_too_many_entries() {
+            let root = tmp("bad");
+            assert!(desired_in(&root, &root, me(&root)).unwrap_err().contains("not a regular file"));
+            assert!(desired_in(&root.join("nope"), &root, me(&root)).is_err());
+            let mut body = String::new();
+            for i in 0..(MAX_ENTRIES + 2) {
+                let d = root.join(format!("c{}", i)); fs::create_dir(&d).unwrap(); body += &format!("{}\n", d.display());
+            }
+            let f = list(&root, &body, 0o644);
+            assert!(desired_in(&f, &root, me(&root)).unwrap_err().contains("more than"));
+        }
+
+        #[test]
+        fn due_fires_immediately_then_waits() {
+            let mut s = State::new();
+            assert!(s.due());
+            assert!(!s.due());
+        }
     }
 }
