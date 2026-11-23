@@ -142,6 +142,20 @@ pub struct GhostEvent {
     pub score:      u8,
 }
 
+/// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
+/// Only an AF_INET socket address (family 2) carries those bytes; for AF_UNIX, AF_INET6 and the like the kernel
+/// program leaves the buffer untouched, so what is there is stale ring-buffer content, not an address.
+fn decode_ip_port(plain_connect: bool, flags: u16, p: &[u8]) -> Option<String> {
+    if plain_connect && flags != 2 {
+        return None;
+    }
+    if p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 0 {
+        return None;
+    }
+    let port = ((p[4] as u16) << 8) | (p[5] as u16);
+    Some(format!("{}.{}.{}.{}:{}", p[0], p[1], p[2], p[3], port))
+}
+
 impl GhostEvent {
     fn from_raw(raw: &RawGhostEvent) -> Option<Self> {
         static SELF_PID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -158,13 +172,7 @@ impl GhostEvent {
         // not a UTF-8 string — decode as A.B.C.D:PORT
         let path = match et {
             EventType::Connect | EventType::TcpConnect | EventType::Sendto => {
-                let p = &raw.path;
-                if p[0] == 0 && p[1] == 0 && p[2] == 0 && p[3] == 0 {
-                    None
-                } else {
-                    let port = ((p[4] as u16) << 8) | (p[5] as u16);
-                    Some(format!("{}.{}.{}.{}:{}", p[0], p[1], p[2], p[3], port))
-                }
+                decode_ip_port(matches!(et, EventType::Connect), raw.flags, &raw.path)
             }
             _ => {
                 let path_str = std::str::from_utf8(&raw.path)
@@ -625,5 +633,41 @@ mod cgx {
             assert!(s.due());
             assert!(!s.due());
         }
+    }
+}
+
+#[cfg(test)]
+mod connect_decode_tests {
+    use super::decode_ip_port;
+    const EXT: [u8; 6] = [192, 0, 2, 1, 0, 9];
+    #[test]
+    fn af_inet_connect_decodes() {
+        assert_eq!(decode_ip_port(true, 2, &EXT).as_deref(), Some("192.0.2.1:9"));
+    }
+    #[test]
+    fn unix_socket_connect_is_not_an_address() {
+        // 'linu' + stale bytes, as seen in production: must not become 108.105.110.117:xxxx
+        assert_eq!(decode_ip_port(true, 1, &[108, 105, 110, 117, 120, 47]), None);
+    }
+    #[test]
+    fn ipv6_connect_is_not_decoded_as_ipv4() {
+        assert_eq!(decode_ip_port(true, 10, &EXT), None);
+    }
+    #[test]
+    fn tcp_connect_kprobe_keeps_decoding_without_a_family() {
+        assert_eq!(decode_ip_port(false, 0, &EXT).as_deref(), Some("192.0.2.1:9"));
+    }
+    #[test]
+    fn zero_address_is_none() {
+        assert_eq!(decode_ip_port(true, 2, &[0, 0, 0, 0, 1, 1]), None);
+        assert_eq!(decode_ip_port(false, 0, &[0, 0, 0, 0, 1, 1]), None);
+    }
+    #[test]
+    fn port_is_big_endian() {
+        assert_eq!(decode_ip_port(true, 2, &[10, 0, 0, 5, 0x01, 0xBB]).as_deref(), Some("10.0.0.5:443"));
+    }
+    #[test]
+    fn the_four_zero_check_only_looks_at_the_address() {
+        assert_eq!(decode_ip_port(true, 2, &[0, 0, 0, 1, 0, 80]).as_deref(), Some("0.0.0.1:80"));
     }
 }
