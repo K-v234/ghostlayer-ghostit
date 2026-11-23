@@ -44,3 +44,5 @@ agent/ebpf/vmlinux.h
 agent/ebpf/*.bpf.o
 agent/ebpf/ghost_agent
 agent/control/target/
+dashboard/command/dist/
+dashboard/command/node_modules/

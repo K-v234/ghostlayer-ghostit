@@ -1,0 +1,116 @@
+import asyncio
+import json
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "db"))
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.testclient import TestClient
+
+import ghostcore
+import ghostit_db
+
+SESS = {"op": {"username": "admin", "customer_id": "_all_"}, "ten": {"username": "bob", "customer_id": "acme"}}
+bearer = HTTPBearer(auto_error=False)
+
+
+def verify(cred: HTTPAuthorizationCredentials = Depends(bearer)):
+    if not cred or cred.credentials not in SESS:
+        raise HTTPException(401, "Not authenticated")
+    return SESS[cred.credentials]
+
+
+ALERTS = [{"id": i, "type": "detection", "comm": "c%d" % (i % 2), "score": 95 if i % 3 == 0 else 50, "reasons": ["R%d" % i], "received_at": 1000 + i,
+           "customer_id": "acme" if i % 2 else "other"} for i in range(1, 301)]
+
+
+def scope(rows, tenant):
+    return rows if tenant == "_all_" else [a for a in rows if a.get("customer_id") == tenant]
+
+
+def drive(gen):
+    async def run():
+        return [x async for x in gen]
+    return asyncio.run(run())
+
+
+class Api(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        ghostit_db.migrate()
+        app = FastAPI()
+        app.include_router(ghostcore.build_router(verify, ghostit_db.pool().connection, lambda n: list(ALERTS)[-n:], scope, poll=0.01))
+        cls.c = TestClient(app)
+
+    def get(self, path, who="op", **kw):
+        return self.c.get(path, headers={"Authorization": "Bearer " + who}, **kw)
+
+    def test_unauthenticated_is_refused_on_every_route(self):
+        for p in ("/api/v2/me", "/api/v2/alerts", "/api/v2/stream", "/api/v2/fl/overview", "/api/v2/healing/overview"):
+            self.assertEqual(self.c.get(p).status_code, 401, p)
+        self.assertEqual(self.c.get("/api/v2/me?token=op").status_code, 401, "a token in the URL must not authenticate")
+
+    def test_me_reports_role(self):
+        self.assertEqual(self.get("/api/v2/me").json()["role"], "operator")
+        self.assertEqual(self.get("/api/v2/me", "ten").json(), {"username": "bob", "tenant": "acme", "role": "tenant"})
+
+    def test_alert_pages_are_newest_first_scoped_and_complete(self):
+        seen, cursor = [], 0
+        while True:
+            j = self.get("/api/v2/alerts?limit=40&cursor=%d" % cursor, "ten").json()
+            seen += [a["id"] for a in j["items"]]
+            if not j["next_cursor"]:
+                break
+            cursor = j["next_cursor"]
+        want = sorted((a["id"] for a in ALERTS[-500:] if a["customer_id"] == "acme"), reverse=True)
+        self.assertEqual(seen, want)
+        self.assertEqual(self.get("/api/v2/alerts?limit=0").status_code, 422)
+
+    def test_stream_envelopes_are_minimal_collapse_and_resume(self):
+        out = drive(ghostcore.stream_events(lambda: scope(ALERTS, "acme")[:10], 0, "acme", poll=0, max_loops=2))
+        self.assertTrue(out[0].startswith("event: sync"))
+        data = [json.loads(x.split("data: ", 1)[1]) for x in out[1:] if x.startswith("id:")]
+        self.assertTrue(data and all(d["v"] == 1 and d["tenant"] == "acme" for d in data))
+        self.assertEqual({tuple(sorted(d)) for d in data}, {tuple(sorted(("count", "ref", "score", "seq", "severity", "title", "tenant", "ts", "type", "v")))})
+        self.assertNotIn("file", json.dumps(data), "the stream must not carry raw detail")
+        self.assertEqual(len(data), 1)                                                   # all share (detection, c1): one envelope with a count
+        self.assertEqual(data[0]["count"], 10)
+        again = drive(ghostcore.stream_events(lambda: scope(ALERTS, "acme")[:10], data[0]["seq"], "acme", poll=0, max_loops=2))
+        self.assertFalse([x for x in again if x.startswith("id:")], "resume from the last id must not replay")
+
+    def test_fl_overview_only_for_operators_and_never_leaks_keys(self):
+        with ghostit_db.pool().connection() as c:
+            c.execute("DELETE FROM fl_updates"); c.execute("DELETE FROM fl_privacy"); c.execute("DELETE FROM fl_rounds"); c.execute("DELETE FROM fl_events")
+            c.execute("DELETE FROM fl_models"); c.execute("DELETE FROM fl_clients")
+            c.execute("INSERT INTO fl_clients (client_id, tenant_id, public_key) VALUES ('fl-1','tenant-1','deadbeef')")
+            c.execute("INSERT INTO fl_models (model_version, params, params_sha256, norm_mean, norm_std, reference_version, reference_root, statement, signature, signer) "
+                      "VALUES (1, ''::bytea, 'abc123', ''::bytea, ''::bytea, 'ref-1', 'root', 'stmt', 'sig', 'signerkey')")
+            c.execute("INSERT INTO fl_rounds (base_version, base_sha256, state, spec, reason) VALUES (1, 'abc123', 'failed', '{\"min_clients\": 3}', 'cohort too small')")
+            c.execute("INSERT INTO fl_events (event, client_id, detail) VALUES ('update_refused', 'fl-1', '{\"reason\": \"bad signature\"}')")
+        self.assertEqual(self.get("/api/v2/fl/overview", "ten").status_code, 403)
+        j = self.get("/api/v2/fl/overview").json()
+        self.assertEqual(j["clients"][0]["client_id"], "fl-1")
+        self.assertEqual(j["rounds"][0]["reason"], "cohort too small")
+        self.assertEqual(j["refusals"][0]["why"], "bad signature")
+        self.assertNotIn("deadbeef", json.dumps(j))
+        self.assertNotIn("public_key", json.dumps(j))
+
+    def test_healing_is_tenant_scoped(self):
+        with ghostit_db.pool().connection() as c:
+            c.execute("DELETE FROM gcrf_recoveries")
+            for t, s in (("acme", "committed"), ("other", "awaiting_approval")):
+                c.execute("INSERT INTO gcrf_recoveries (tenant_id, resource, state) VALUES (%s, 'svc', %s)", (t, s))
+        mine = self.get("/api/v2/healing/overview", "ten").json()
+        self.assertEqual([r["tenant_id"] for r in mine["recoveries"]], ["acme"])
+        self.assertEqual(mine["awaiting_approval"], [])
+        allr = self.get("/api/v2/healing/overview").json()
+        self.assertEqual(len(allr["recoveries"]), 2)
+        self.assertEqual(len(allr["awaiting_approval"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

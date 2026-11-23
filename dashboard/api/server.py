@@ -500,6 +500,14 @@ def pipeline_proxy(path: str, request: Request, session=Depends(_verify_session)
 
 
 
+# Ghost Command (blueprint 04): versioned Ghost Core routes and the React workspace, served from the same origin.
+from ghostcore import build_router
+app.include_router(build_router(_verify_session, _pg, _fetch_alerts, filter_events_by_customer))
+_cmd = os.environ.get("COMMAND_DIST", "/app/command")
+if os.path.isdir(_cmd):
+    app.mount("/command", StaticFiles(directory=_cmd, html=True), name="command")
+
+
 if __name__ == "__main__":
 
     import uvicorn

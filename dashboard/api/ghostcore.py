@@ -1,0 +1,129 @@
+"""Ghost Core read API for Ghost Command (blueprint 04: the frontend is a client of Ghost Core and never touches databases or agents).
+
+New, versioned routes under /api/v2. The live channel authenticates with the Authorization header (never a token in the URL),
+sends minimal envelopes (schema version, monotonic sequence, tenant, reference) and resumes from Last-Event-ID.
+Tenant rule: a session sees its own customer's data; the super-admin customer '_all_' sees everything."""
+import asyncio
+import json
+import time
+from collections import defaultdict
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+
+SUPER = "_all_"
+SCHEMA = 1
+
+
+def _severity(score):
+    return "critical" if score >= 90 else "high" if score >= 70 else "alert"
+
+
+def _title(a):
+    r = a.get("reasons")
+    if isinstance(r, list) and r:
+        return str(r[0])
+    return str(a.get("type") or "alert")
+
+
+def envelope(a, tenant, count=1):
+    """The minimal live update. Detail is fetched through authorised Ghost Core routes, not streamed to every browser."""
+    return {"v": SCHEMA, "seq": a.get("id", 0), "type": "alert", "tenant": tenant, "severity": _severity(a.get("score", 0)),
+            "ref": {"alert_id": a.get("id", 0), "comm": a.get("comm", "")}, "title": _title(a), "score": a.get("score", 0),
+            "ts": a.get("received_at", 0), "count": count}
+
+
+async def stream_events(fetch, last_id, tenant, poll=2.0, heartbeat=15.0, max_loops=None):
+    """Yields SSE text. Same-fingerprint alerts in one poll collapse to one envelope with a count."""
+    seen, last_hb, loops = last_id, time.time(), 0
+    yield "event: sync\ndata: %s\n\n" % json.dumps({"v": SCHEMA, "resumed_from": last_id, "ts": int(time.time())})
+    while max_loops is None or loops < max_loops:
+        loops += 1
+        if time.time() - last_hb >= heartbeat:
+            yield ": heartbeat %d\n\n" % int(time.time())
+            last_hb = time.time()
+        fresh = sorted((a for a in fetch() if a.get("id", 0) > seen), key=lambda a: a.get("id", 0))
+        groups = defaultdict(list)
+        for a in fresh:
+            groups[(a.get("type", ""), a.get("comm", ""))].append(a)
+        out = []
+        for g in groups.values():
+            rep = max(g, key=lambda a: a.get("score", 0))
+            e = envelope(rep, tenant, len(g))
+            e["seq"] = max(a.get("id", 0) for a in g)
+            out.append(e)
+        for e in sorted(out, key=lambda e: e["seq"]):
+            seen = max(seen, e["seq"])
+            yield "id: %d\nevent: %s\ndata: %s\n\n" % (e["seq"], e["severity"], json.dumps(e))
+        # advance past everything seen, including members of collapsed groups
+        if fresh:
+            seen = max(seen, fresh[-1].get("id", 0))
+        await asyncio.sleep(poll)
+
+
+def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0):
+    r = APIRouter(prefix="/api/v2")
+
+    def tenant_of(s):
+        return s.get("customer_id", SUPER)
+
+    def require_super(s):
+        if tenant_of(s) != SUPER:
+            raise HTTPException(403, "this workspace is limited to Ghost Layer operators")
+
+    @r.get("/me")
+    def me(s=Depends(verify_session)):
+        t = tenant_of(s)
+        return {"username": s.get("username"), "tenant": t, "role": "operator" if t == SUPER else "tenant"}
+
+    @r.get("/alerts")
+    def alerts(cursor: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), s=Depends(verify_session)):
+        """Newest first. cursor = the smallest alert id already shown; the reply's next_cursor continues from there."""
+        rows = scope_alerts(fetch_alerts(500), tenant_of(s))
+        rows = sorted(rows, key=lambda a: a.get("id", 0), reverse=True)
+        if cursor:
+            rows = [a for a in rows if a.get("id", 0) < cursor]
+        page = rows[:limit]
+        return {"items": page, "next_cursor": page[-1]["id"] if len(rows) > limit else None}
+
+    @r.get("/stream")
+    async def stream(request: Request, s=Depends(verify_session)):
+        last = request.headers.get("last-event-id", "")
+        t = tenant_of(s)
+        return StreamingResponse(stream_events(lambda: scope_alerts(fetch_alerts(50), t), int(last) if last.isdigit() else 0, t, poll=poll),
+                                 media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
+
+    @r.get("/fl/overview")
+    def fl_overview(s=Depends(verify_session)):
+        """Collective Intelligence: participants, model versions, rounds, privacy ledger, refusals. No keys, no parameters, no telemetry."""
+        require_super(s)
+        with pg() as c:
+            q = lambda sql: c.execute(sql).fetchall()
+            clients = q("SELECT client_id, tenant_id, status, registered_at FROM fl_clients ORDER BY client_id")
+            models = q("SELECT model_version, left(params_sha256, 16) AS sha, reference_version, signer, round_id, created_at FROM fl_models ORDER BY model_version DESC")
+            rounds = q("SELECT r.round_id, r.state, r.reason, r.base_version, r.opened_at, r.closed_at, r.spec->>'min_clients' AS min_clients, "
+                       "(SELECT count(*) FROM fl_updates u WHERE u.round_id = r.round_id) AS updates, r.result->>'new_version' AS new_version, "
+                       "r.result->>'privacy' AS privacy FROM fl_rounds r ORDER BY r.round_id DESC LIMIT 50")
+            attest = q("SELECT u.round_id, u.client_id, u.n_samples, u.trust, u.received_at, left(u.signature, 16) AS sig FROM fl_updates u "
+                       "ORDER BY u.round_id DESC, u.client_id LIMIT 200")
+            privacy = q("SELECT round_id, mode, epsilon, delta, cohort, cumulative_epsilon FROM fl_privacy ORDER BY round_id DESC LIMIT 50")
+            refusals = q("SELECT at, event, round_id, client_id, detail->>'reason' AS why FROM fl_events "
+                         "WHERE event IN ('update_refused', 'identity_mismatch') ORDER BY event_id DESC LIMIT 50")
+        return {"clients": clients, "models": models, "rounds": rounds, "attestations": attest, "privacy": privacy, "refusals": refusals}
+
+    @r.get("/healing/overview")
+    def healing(s=Depends(verify_session)):
+        """Autonomous Defence: repair history with stage witnesses, circuit breakers, capsule inventory. Read-only."""
+        t = tenant_of(s)
+        scope, args = ("", ()) if t == SUPER else (" WHERE tenant_id = %s", (t,))
+        with pg() as c:
+            rec = c.execute("SELECT recovery_id::text AS recovery_id, tenant_id, resource, capsule_id, capsule_version, state, attempt, simulated, approved_by, "
+                            "reason, started_at, finished_at, time_to_recovery_s, stages, fingerprint FROM gcrf_recoveries" + scope +
+                            " ORDER BY started_at DESC LIMIT 100", args).fetchall()
+            breakers = c.execute("SELECT capsule_id, state, failures, opened_at FROM gcrf_breakers ORDER BY capsule_id").fetchall()
+            capsules = c.execute("SELECT capsule_id, version, signer, published_at, revoked FROM gcrf_capsules ORDER BY capsule_id, published_at DESC").fetchall()
+        return {"recoveries": rec, "breakers": breakers, "capsules": capsules,
+                "awaiting_approval": [x for x in rec if x["state"] == "awaiting_approval"]}
+
+    return r
