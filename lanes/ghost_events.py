@@ -23,6 +23,27 @@ def decode(raw):
     return ev if ev.event_id and ev.tenant_id else None
 
 
+def _split_dest(path):
+    """Destination text 'ip:port' or '[ipv6]:port' -> (ip, port); (None, None) if it is not one.
+    The sensor sends a connect's destination only as this text in the 'path' attribute."""
+    import ipaddress
+    if not path or not isinstance(path, str) or ":" not in path:
+        return None, None
+    host, _, port = path.rpartition(":")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if not port.isdigit():
+        return None, None
+    n = int(port)
+    if not 0 < n < 65536:
+        return None, None
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return None, None
+    return host, n
+
+
 def event_to_legacy(ev, event_id):
     d = {
         "id": event_id,
@@ -66,6 +87,11 @@ def event_to_legacy(ev, event_id):
             d[k] = (v == "true")
         else:
             d[k] = v
+    # A connect carries its destination only as 'ip:port' text; the network rules need daddr/dport.
+    if d.get("event_type") == "connect" and not d.get("daddr"):
+        _ip, _port = _split_dest(d.get("path"))
+        if _ip:
+            d["daddr"], d["dport"] = _ip, _port
     return d
 
 

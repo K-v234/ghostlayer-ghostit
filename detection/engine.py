@@ -583,40 +583,22 @@ class DetectionEngine:
         return events + self._fetch_supplemental()
 
     def _fetch_supplemental(self) -> list:
-        """Events that never pass through the gateway (auth log tailer, /tmp and /dev/shm opens)
-        are still read from the pipeline store, exactly as the polling path does."""
-        extra: list = []
-        try:
-            probe = api_get(f"{self.api}/events?limit=1&offset=0&min_score=0")
-            pe = probe.get("events", [])
-            if pe:
-                self._max_seen_id = pe[0].get("id", 0)
-        except Exception:
-            pass
-        if not hasattr(self, "_max_seen_id"):
+        """Events that never pass through the gateway (auth log tailer, /tmp and /dev/shm opens).
+        A background poller (supplemental.py) reads them from the pipeline store, so a slow
+        pipeline can never stall this loop; each event id is delivered exactly once.
+        This method touches memory only."""
+        poller = getattr(self, "_supp", None)
+        if poller is None:
+            from supplemental import SupplementalPoller
+            poller = self._supp = SupplementalPoller(
+                self.api, headers={"X-Internal-Auth": _GHOST_INTERNAL_SECRET},
+                floor=getattr(self, "max_id_at_start", 0))
+            poller.start()
+        if poller.max_seen_id:
+            self._max_seen_id = poller.max_seen_id
+        elif not hasattr(self, "_max_seen_id"):
             self._max_seen_id = getattr(self, "max_id_at_start", 0)
-        floor = getattr(self, "max_id_at_start", 0)
-        for prefix in ("/tmp/", "/dev/shm/"):
-            try:
-                tmp_data = api_get(
-                    f"{self.api}/events/file-opens?path_prefix={prefix}"
-                    f"&since_id={floor}&limit=50"
-                )
-                for e in tmp_data.get("events", []):
-                    if e.get("id", 0) > self._max_seen_id - 10000:
-                        if not any(x.get("id") == e.get("id") for x in extra):
-                            extra.append(e)
-            except Exception:
-                pass
-        try:
-            auth_data = api_get(f"{self.api}/events?limit=50&type=auth_failure")
-            for e in auth_data.get("events", []):
-                if e.get("id", 0) > floor:
-                    if not any(x.get("id") == e.get("id") for x in extra):
-                        extra.append(e)
-        except Exception:
-            pass
-        return extra
+        return poller.drain()
 
     def _fetch_new_http(self) -> list[dict]:
         """Fetch events newer than max_seen_id using /events/since cursor."""

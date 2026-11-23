@@ -1,0 +1,4 @@
+services:
+  detection:
+    volumes:
+      - ./detection/supplemental.py:/app/detection/supplemental.py:ro

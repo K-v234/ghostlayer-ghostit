@@ -59,7 +59,9 @@ def check_event(event: dict) -> Optional[Detection]:
         )
 
     # R003 — Reverse shell ports
-    if type_ == "connect" and dport in (4444,1337,31337,9001,6666,8888):
+    if (type_ == "connect" and dport in (4444,1337,31337,9001,6666,8888)
+            # docker-proxy only forwards published ports (agent -> pipeline) inside the docker bridge range
+            and not (comm == "docker-proxy" and str(daddr).startswith(tuple(f"172.{i}." for i in range(16, 32))))):
         return Detection(
             rule_id     = "R003",
             severity    = "critical",
@@ -70,7 +72,7 @@ def check_event(event: dict) -> Optional[Detection]:
         )
 
     # R004 — Script interpreter making outbound connection
-    if type_ == "connect" and comm in ("perl","ruby","php","python3","python","lua","node")             and daddr not in ("127.0.0.1", "::1", "", "1.0.0.127", "0.0.0.127", "11.0.0.127", "10.0.0.127"):
+    if type_ == "connect" and comm in ("perl","ruby","php","python3","python","lua","node") and not str(daddr).startswith("127.") and daddr not in ("127.0.0.1", "::1", "", "1.0.0.127", "0.0.0.127", "11.0.0.127", "10.0.0.127"):
         return Detection(
             rule_id     = "R004",
             severity    = "high",

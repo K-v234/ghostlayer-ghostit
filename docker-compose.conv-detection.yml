@@ -1,0 +1,4 @@
+services:
+  detection:
+    volumes:
+      - ./lanes/ghost_events.py:/app/lanes/ghost_events.py:ro
