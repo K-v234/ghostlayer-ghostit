@@ -156,6 +156,55 @@ fn decode_ip_port(plain_connect: bool, flags: u16, p: &[u8]) -> Option<String> {
     Some(format!("{}.{}.{}.{}:{}", p[0], p[1], p[2], p[3], port))
 }
 
+/// Reads that are only the platform's own plumbing: anonymous pipes, sockets and eventfds (socket traffic
+/// is already reported by recvmsg/sendmsg) and the container runtime's stream files read by containerd,
+/// dockerd and runc. They were ~90% of all events and starved real detection. Reads of real files are kept.
+fn is_plumbing_read(is_read: bool, comm: &str, path: Option<&str>) -> bool {
+    if !is_read {
+        return false;
+    }
+    let p = match path {
+        Some(p) => p,
+        None => return false,
+    };
+    if p.starts_with("pipe:[") || p.starts_with("socket:[") || p.starts_with("anon_inode:") {
+        return true;
+    }
+    let runtime = comm.starts_with("containerd") || comm == "dockerd" || comm.starts_with("runc");
+    runtime
+        && (p.starts_with("/var/run/docker/containerd/")
+            || p.starts_with("/run/docker/containerd/")
+            || p.starts_with("/run/containerd/")
+            || p.starts_with("/var/run/containerd/"))
+}
+
+static PLUMBING_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(test)]
+mod plumbing_tests {
+    use super::is_plumbing_read;
+    #[test]
+    fn drops_pipes_sockets_eventfd() {
+        assert!(is_plumbing_read(true, "x", Some("pipe:[726152]")));
+        assert!(is_plumbing_read(true, "x", Some("socket:[37297]")));
+        assert!(is_plumbing_read(true, "x", Some("anon_inode:[eventfd]")));
+    }
+    #[test]
+    fn drops_runtime_streams_only_for_runtime_comms() {
+        let p = "/var/run/docker/containerd/28b6d8/init-stdout";
+        assert!(is_plumbing_read(true, "containerd-shim", Some(p)));
+        assert!(is_plumbing_read(true, "runc", Some("/run/containerd/io.containerd/x")));
+        assert!(!is_plumbing_read(true, "sh", Some(p)));
+    }
+    #[test]
+    fn keeps_real_files_and_other_types() {
+        assert!(!is_plumbing_read(true, "sh", Some("/tmp/x.sh")));
+        assert!(!is_plumbing_read(true, "cat", Some("/etc/shadow")));
+        assert!(!is_plumbing_read(true, "x", None));
+        assert!(!is_plumbing_read(false, "x", Some("pipe:[1]")));
+    }
+}
+
 impl GhostEvent {
     fn from_raw(raw: &RawGhostEvent) -> Option<Self> {
         static SELF_PID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -190,6 +239,13 @@ impl GhostEvent {
         } else {
             path
         };
+        if is_plumbing_read(matches!(et, EventType::Read), &comm, path.as_deref()) {
+            let n = PLUMBING_DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if n % 100_000 == 0 {
+                info!(dropped = n, "plumbing reads (pipes, sockets, containerd streams) not forwarded");
+            }
+            return None;
+        }
         Some(GhostEvent {
             ts: raw.timestamp_ns, pid: raw.pid, ppid: raw.parent_pid,
             uid: raw.uid, gid: raw.gid, comm,
