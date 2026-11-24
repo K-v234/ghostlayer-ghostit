@@ -1,0 +1,4 @@
+services:
+  detection:
+    volumes:
+      - ./lanes/topic_source.py:/app/lanes/topic_source.py:ro

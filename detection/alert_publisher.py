@@ -120,3 +120,28 @@ class AlertPublisher:
 
     def stats_line(self):
         return " ".join("%s=%d" % kv for kv in self.stats.items())
+
+
+# ---- telemetry shedding must be visible (blueprint: never silently drop) ----
+_SHED_STATE = {"last": 0.0, "pending": 0}
+
+
+def shed_alert(lag, total, partition, now=None, min_interval=60.0, tenant=None):
+    """Alert dict for a standard-lane shed, at most one per min_interval; lag in between is accumulated."""
+    import os as _os, time as _t
+    now = _t.time() if now is None else now
+    _SHED_STATE["pending"] += int(lag)
+    if now - _SHED_STATE["last"] < min_interval:
+        return None
+    n = _SHED_STATE["pending"]
+    _SHED_STATE["last"], _SHED_STATE["pending"] = now, 0
+    cust = tenant if tenant is not None else _os.environ.get("GHOST_TENANT_ID", "")
+    return {
+        "ts": int(now * 1e9), "pid": -1, "ppid": -1, "uid": -1, "gid": -1, "source_ts": None,
+        "machine_id": "detection", "customer_id": cust or "",
+        "comm": "detection:TELEMETRY_SHED", "type": "detection", "score": 100, "alert": True,
+        "reasons": ["TELEMETRY_SHED", "detection fell behind the standard lane", "confidence:100"],
+        "file": "Detection fell behind: %d standard-lane events were not analysed (total %d, partition %d). "
+                "They remain in storage; critical events are never skipped." % (n, total, partition),
+        "daddr": None, "dport": None,
+    }

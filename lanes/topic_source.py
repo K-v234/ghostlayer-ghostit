@@ -29,6 +29,7 @@ class TopicSource:
         self._lag_check_s = lag_check_s
         self._last_lag_check = 0.0
         self.stats = {"events": 0, "duplicates": 0, "malformed": 0, "shed": 0}
+        self.on_shed = None      # called as on_shed(lag, total_shed, partition) after every shed; must never break the lane
 
     @classmethod
     def from_env(cls, group="ghost-detection-v1", offset_reset="latest"):
@@ -76,6 +77,11 @@ class TopicSource:
                     c.seek(end)
                     c.commit(offsets=[end], asynchronous=False)
                     self.stats["shed"] += lag
+                    if self.on_shed is not None:
+                        try:
+                            self.on_shed(lag, self.stats["shed"], tp.partition)
+                        except Exception as _e:
+                            log.error("on_shed hook failed: %s", _e)
                     log.warning("standard lane %d events behind (limit %d): skipped to newest; "
                                 "skipped events remain in storage (total shed %d)",
                                 lag, self._max_lag, self.stats["shed"])

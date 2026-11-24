@@ -365,6 +365,14 @@ def _alert_publisher():
     return _ALERT_PUB
 
 
+def _publish_shed(lag, total, partition):
+    from alert_publisher import shed_alert
+    a = shed_alert(lag, total, partition)
+    if a:
+        _alert_publisher().publish(a)
+        log.warning("TELEMETRY_SHED published: %s", a["file"])
+
+
 def send_to_pipeline(detections: list, host: str, port: int):
     if not detections:
         return
@@ -533,10 +541,15 @@ class DetectionEngine:
             if _os.environ.get("GHOST_EVENT_SOURCE", "http") == "topic":
                 from topic_source import TopicSource
                 self._topic_src = TopicSource.from_env()
+                self._topic_src.on_shed = _publish_shed
                 log.warning("Event source: replicated topics (HTTP polling disabled for the main stream)")
         if self._topic_src is None:
             return self._fetch_new_http()
         events = self._topic_src.fetch()
+        _now = time.time()
+        if _now - getattr(self, "_topic_stats_at", 0) >= 30:
+            self._topic_stats_at = _now
+            log.info("topic source stats: %s", self._topic_src.stats)
         return events + self._fetch_supplemental()
 
     def _fetch_supplemental(self) -> list:
