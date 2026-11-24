@@ -168,6 +168,8 @@ class ErasureAPI:
 
     def _erase_legacy_events(self, cid):
         import duckdb
+        if not os.path.exists(self.events_db):
+            return {"status": "not_present"}, 0                      # no old events store on this deployment
         try:
             with self._events_conn() as con:
                 n = con.execute("SELECT count(*) FROM ghost_events WHERE customer_id = ?", [cid]).fetchone()[0]
