@@ -1,0 +1,4 @@
+services:
+  detection:
+    volumes:
+      - ./detection/checkpoint.py:/app/detection/checkpoint.py:ro

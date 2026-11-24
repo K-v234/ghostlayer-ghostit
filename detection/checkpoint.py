@@ -1,12 +1,13 @@
 """Checkpointed detector state.
 
-Four pieces of in-memory detector state are written to PostgreSQL (table detector_state) every
+Five pieces of in-memory detector state are written to PostgreSQL (table detector_state) every
 CHECKPOINT_INTERVAL seconds when they changed, and on SIGTERM, and are loaded when the engine starts:
 
   ransomware  EMA/variance/sample count of each ransomware feature (the learned baseline)
   chains      active attack chains (so a restart does not cut a kill chain in two)
   pid_comm    pid -> process-name cache (order kept: it is evicted first-in-first-out)
   t1110       failed-login timestamps per source IP
+  c9          per-program exec-memory baselines (a program's normal is a fixed property: no expiry)
 
 Rules: the detection loop never waits on or fails because of the database. Any store error is logged,
 trips a backoff, and detection carries on. An empty component is never written, so a failed load can
@@ -19,7 +20,9 @@ import json
 import logging
 import math
 import os
+import sys
 import time
+from collections import deque
 
 log = logging.getLogger("checkpoint")
 
@@ -133,11 +136,56 @@ def _restore_t1110(eng, payload, age_s, now):
     return n
 
 
+# ---- C9 per-program exec-memory baselines ------------------------------------------------------------
+C9_MAX_COMMS = 2000
+C9_MAX_SAMPLES = 500
+
+
+def _dump_c9(eng):
+    mx = getattr(eng, "_memory_exploit", None)
+    samples = getattr(mx, "_samples", None)
+    if not samples:
+        return {}
+    out = {}
+    for comm, dq in list(samples.items())[:C9_MAX_COMMS]:
+        vals = [int(v) for v in dq if _num(v) and v > 0][-C9_MAX_SAMPLES:]
+        if vals:
+            out[str(comm)] = vals
+    return out
+
+
+def _restore_c9(eng, payload, age_s, now):
+    """A program's exec-memory behaviour is a fixed property of the program, so its baseline does not expire.
+    The samples are restored and the detector's own _learn() recomputes the limit, so the rule stays in one place."""
+    mx = getattr(eng, "_memory_exploit", None)
+    if mx is None or not isinstance(payload, dict):
+        return 0
+    mod = sys.modules.get(type(mx).__module__)
+    cap = int(getattr(mod, "SAMPLE_CAP", C9_MAX_SAMPLES))
+    max_comms = int(getattr(mod, "MAX_COMMS", C9_MAX_COMMS))
+    n = 0
+    for comm, vals in payload.items():
+        if not isinstance(comm, str) or not isinstance(vals, list):
+            continue
+        clean = [int(v) for v in vals if _num(v) and v > 0][-cap:]
+        if not clean:
+            continue
+        if comm not in mx._samples and len(mx._samples) >= max_comms:
+            continue
+        s = mx._samples.setdefault(comm, deque(maxlen=cap))
+        for v in clean[:-1]:
+            s.append(v)
+        mx._learn(comm, clean[-1])
+        n += 1
+    return n
+
+
 COMPONENTS = (
     ("ransomware", 1, _dump_ransomware, _restore_ransomware),
     ("chains", 1, _dump_chains, _restore_chains),
     ("pid_comm", 1, _dump_pid_comm, _restore_pid_comm),
     ("t1110", 1, _dump_t1110, _restore_t1110),
+    ("c9", 1, _dump_c9, _restore_c9),
 )
 
 
