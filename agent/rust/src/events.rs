@@ -205,6 +205,64 @@ mod plumbing_tests {
     }
 }
 
+/// The text in a fixed-size kernel buffer: the bytes up to the first NUL. The kernel side does not zero these
+/// buffers, so stale bytes follow the string; converting the whole array failed on them and produced "" (an
+/// empty file name on random open/read/exec events). Invalid bytes inside the string become U+FFFD, never "".
+fn cstr_lossy(b: &[u8]) -> String {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).into_owned()
+}
+
+#[cfg(test)]
+mod cstr_tests {
+    use super::cstr_lossy;
+    #[test]
+    fn plain_and_nul_terminated() {
+        assert_eq!(cstr_lossy(b"/tmp/x.sh\0\0\0"), "/tmp/x.sh");
+        assert_eq!(cstr_lossy(b"sh"), "sh");
+        assert_eq!(cstr_lossy(b""), "");
+        assert_eq!(cstr_lossy(b"\0abc"), "");
+    }
+    #[test]
+    fn stale_bytes_after_nul_are_ignored() {
+        let mut b = [0u8; 16];
+        b[..9].copy_from_slice(b"/tmp/a.sh");
+        b[10] = 0xff; b[11] = 0xfe; b[12] = 0xc0;
+        assert_eq!(cstr_lossy(&b), "/tmp/a.sh");
+    }
+    #[test]
+    fn invalid_bytes_inside_the_string_do_not_blank_it() {
+        let s = cstr_lossy(b"/tmp/\xffbad\0zzz");
+        assert!(s.starts_with("/tmp/") && s.ends_with("bad") && !s.is_empty());
+    }
+}
+
+/// A path the kernel-side fd cache handed over is only trusted if it is printable text. That cache is keyed by
+/// process id, so threads of one process (dockerd, containerd-shim) overwrite each other's entries and the value
+/// can be junk; such a path counts as unknown and the caller resolves /proc/<pid>/fd/<n> instead.
+fn is_clean_path(p: &str) -> bool {
+    !p.is_empty() && p.chars().all(|c| !c.is_control() && c != '\u{FFFD}')
+}
+
+#[cfg(test)]
+mod clean_path_tests {
+    use super::is_clean_path;
+    #[test]
+    fn accepts_real_paths() {
+        assert!(is_clean_path("/tmp/x.sh"));
+        assert!(is_clean_path("/home/user/My Docs/\u{00e9}t\u{00e9}.txt"));
+        assert!(is_clean_path("pipe:[726152]"));
+    }
+    #[test]
+    fn rejects_junk() {
+        assert!(!is_clean_path(""));
+        assert!(!is_clean_path("\u{FFFD}\t"));
+        assert!(!is_clean_path("/tmp/a\nb"));
+        assert!(!is_clean_path("/tmp/a\u{7f}"));
+        assert!(!is_clean_path("\u{1}abc"));
+    }
+}
+
 impl GhostEvent {
     fn from_raw(raw: &RawGhostEvent) -> Option<Self> {
         static SELF_PID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
@@ -212,8 +270,7 @@ impl GhostEvent {
         if raw.pid == self_pid {
             return None;
         }
-        let comm = std::str::from_utf8(&raw.comm)
-            .unwrap_or("").trim_end_matches('\0').to_string();
+        let comm = cstr_lossy(&raw.comm);
         let et = EventType::from_u8(raw.event_type);
         let score = if raw.priority == 1 { 60 } else { 10 };
 
@@ -224,9 +281,8 @@ impl GhostEvent {
                 decode_ip_port(matches!(et, EventType::Connect), raw.flags, &raw.path)
             }
             _ => {
-                let path_str = std::str::from_utf8(&raw.path)
-                    .unwrap_or("").trim_end_matches('\0').to_string();
-                if path_str.is_empty() { None } else { Some(path_str) }
+                let path_str = cstr_lossy(&raw.path);
+                if path_str.is_empty() || !is_clean_path(&path_str) { None } else { Some(path_str) }
             }
         };
 
@@ -356,8 +412,7 @@ pub async fn run_event_loop(
                 if let Err(e) = rb_builder.add(map, move |data: &[u8]| {
                     if data.len() >= RAW_TLS_HELLO_SIZE {
                         let raw = unsafe { &*(data.as_ptr() as *const RawTlsHelloEvent) };
-                        let comm = std::str::from_utf8(&raw.comm)
-                            .unwrap_or("").trim_end_matches('\0').to_string();
+                        let comm = cstr_lossy(&raw.comm);
                         let hello_len = (raw.hello_len as usize).min(2048);
                         let hello_hex = hex_encode(&raw.hello[..hello_len]);
                         let dst_ip = format!("{}.{}.{}.{}", raw.dst_ip[0], raw.dst_ip[1], raw.dst_ip[2], raw.dst_ip[3]);
