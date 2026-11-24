@@ -1,0 +1,4 @@
+services:
+  detection:
+    volumes:
+      - ./detection/ransomware/file_entropy_monitor.py:/app/detection/ransomware/file_entropy_monitor.py:ro

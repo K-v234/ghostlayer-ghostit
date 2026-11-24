@@ -142,9 +142,10 @@ class FileEntropyMonitor:
     Monitors directories for high-entropy file writes — ransomware indicator.
     Sends events to pipeline TCP socket.
     """
-    def __init__(self, pipeline_host: str = "127.0.0.1", pipeline_port: int = 9000):
+    def __init__(self, pipeline_host: str = "127.0.0.1", pipeline_port: int = 9000, publish=None):
         self.pipeline_host = pipeline_host
         self.pipeline_port = pipeline_port
+        self._publish = publish          # durable alert path (set by the engine); None = old TCP send only
         self._fd = None
         self._watches: dict[int, str] = {}  # wd → dirpath
         self._running = False
@@ -154,6 +155,27 @@ class FileEntropyMonitor:
         self._window_start = time.time()
         self._libc = None
         self._baseline_entropy = 4.5  # typical text file entropy
+
+    def _emit(self, event):
+        """Alerts go to the durable alert path (replicated topic with an on-disk spool); plain telemetry keeps the best-effort TCP send."""
+        if self._publish is not None:
+            try:
+                for e in event:
+                    if e.get("alert"):
+                        self._publish(e)
+                event = [e for e in event if not e.get("alert")]
+            except Exception as ex:
+                log.error(f"C15 alert publish failed, falling back to the pipeline socket: {ex}")
+        if not event:
+            return
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(2)
+            s.connect((self.pipeline_host, self.pipeline_port))
+            s.sendall((json.dumps(event) + "\n").encode())
+            s.close()
+        except OSError as ex:
+            log.error(f"C15 pipeline send failed: {ex}")
 
     def _get_libc(self):
         if self._libc is None:
@@ -356,11 +378,4 @@ class FileEntropyMonitor:
             "dport":        None,
             "dpdp_pii_flag": False,
         }]
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(2)
-            s.connect((self.pipeline_host, self.pipeline_port))
-            s.sendall((json.dumps(event) + "\n").encode())
-            s.close()
-        except OSError as ex:
-            log.error(f"C15 pipeline send failed: {ex}")
+        self._emit(event)

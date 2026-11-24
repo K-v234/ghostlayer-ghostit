@@ -373,6 +373,17 @@ def _publish_shed(lag, total, partition):
         log.warning("TELEMETRY_SHED published: %s", a["file"])
 
 
+def _publish_entropy_alert(alert):
+    """C15 entropy alerts take the same durable path as every other alert: stamped with the endpoint identity, published to
+    the alerts topic, spooled on disk if the broker is unavailable."""
+    alert = dict(alert)
+    alert.setdefault("source_ts", alert.get("ts"))
+    _IDENTITY.stamp([alert], time.time())
+    pub = _alert_publisher()
+    pub.publish(alert)
+    pub.service()
+
+
 def send_to_pipeline(detections: list, host: str, port: int):
     if not detections:
         return
@@ -455,7 +466,7 @@ class DetectionEngine:
         # reused and we only need recent-enough mappings.
         self._pid_comm_cache: dict[int, str] = {}
         self._PID_CACHE_MAX = 5000
-        self._entropy_monitor = FileEntropyMonitor(pipeline_host=pipeline_host, pipeline_port=pipeline_port)
+        self._entropy_monitor = FileEntropyMonitor(pipeline_host=pipeline_host, pipeline_port=pipeline_port, publish=_publish_entropy_alert)
         self._entropy_monitor.start()
 
         # Week 2: Redis Streams as a low-latency trigger, not a replacement
