@@ -1,0 +1,15 @@
+services:
+  alert-enricher:
+    image: ghostlayer-ghostit-archive-writer
+    container_name: ghostit-alert-enricher
+    env_file:
+      - /etc/ghostit/.env
+    environment:
+      GHOST_BROKERS: redpanda:9092
+      GHOST_PIPELINE_URL: http://ghostit-pipeline:8000
+      GHOST_ENRICH_DEAD: /data/enrich_dead.jsonl
+    command: ["python3", "lanes/alert_enricher.py"]
+    volumes:
+      - ghostit-data:/data
+      - ./lanes/alert_enricher.py:/app/lanes/alert_enricher.py:ro
+    restart: unless-stopped
