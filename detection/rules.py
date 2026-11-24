@@ -173,7 +173,7 @@ def check_event(event: dict) -> Optional[Detection]:
         is_browser_credential_path = any(
             m in file_ for m in BROWSER_CRED_PATH_MARKERS
         ) and any(k in file_lower for k in ("login", "password", "cookie"))
-        if is_direct_credential_file or is_browser_credential_path:
+        if (is_direct_credential_file or is_browser_credential_path) and not (comm in ACCOUNT_TOOLS and file_lower in SHADOW_FILES):
             TRUSTED_CRED_READERS = ("sshd", "ssh", "gnome-keyring-daemon",
                                       "firefox", "chrome", "systemd")
             trusted = comm in TRUSTED_CRED_READERS
@@ -237,6 +237,14 @@ def check_sequence(events: list[dict]) -> list[Detection]:
     types  = [e.get("type")  for e in events]
     comms  = [e.get("comm")  for e in events]
     files  = [e.get("file")  or "" for e in events]
+    # Standard account tools (PAM helper, sudo, passwd ...) legitimately read the account files. Only when EVERY event
+    # of this process comes from one of them are those files ignored; a process that turns into anything else is not exempt.
+    # Events before the first exec carry the PARENT's name (a forked child is still "bash" until it execs), so only the
+    # events after the first exec describe the program that is really running.
+    _x = next((i for i, t in enumerate(types) if t == "exec"), -1)
+    _run = (comms[_x + 1:] or comms[_x:]) if _x >= 0 else comms
+    if _run and all((c or "") in ACCOUNT_TOOLS for c in _run):
+        files = ["" if any(x in f for x in EXPECTED_ACCOUNT_FILES) else f for f in files]
 
     # R009 — Reconnaissance pattern: open passwd + open shadow + exec shell
     if ("/etc/passwd" in files and
@@ -269,6 +277,7 @@ def check_sequence(events: list[dict]) -> list[Detection]:
     sensitive = [f for f in files if any(s in f for s in
                  ("/etc/passwd","/etc/shadow","/etc/sudoers",
                   "id_rsa","authorized_keys",".bash_history"))]
+    sensitive = sorted(set(sensitive))      # distinct files: repeated reads of one file are not enumeration
     if len(sensitive) >= 3:
         detections.append(Detection(
             rule_id     = "R011",
@@ -301,3 +310,10 @@ def _r014_new(event, type_, file_):
         return False
     _R014_SEEN[key] = now
     return True
+
+
+# ---- standard account tools: expected readers of the account files (R009 / R011 / R015) ----
+ACCOUNT_TOOLS = frozenset({"unix_chkpwd", "sudo", "su", "login", "passwd", "chpasswd", "chage", "useradd", "usermod",
+                           "userdel", "groupadd", "groupmod", "groupdel", "vipw", "vigr", "pwck", "grpck", "sshd"})
+EXPECTED_ACCOUNT_FILES = ("/etc/passwd", "/etc/shadow", "/etc/gshadow", "/etc/group", "/etc/sudoers", "authorized_keys")
+SHADOW_FILES = frozenset({"/etc/shadow", "/etc/gshadow", "/etc/shadow-", "/etc/gshadow-"})

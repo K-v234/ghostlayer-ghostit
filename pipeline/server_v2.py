@@ -192,6 +192,8 @@ def _track_query_latency(fn):
 _flush_lock    = threading.Lock()
 FLUSH_INTERVAL = 300
 FLUSH_COUNT    = 50_000
+# "0": alerts are persisted by the archive writer (ghostit-archive-writer); this process keeps serving them from memory.
+PERSIST_ALERTS = os.environ.get("PIPELINE_PERSIST_ALERTS", "1") != "0"
 
 # Per-host hot buffers (CrowdStrike/SentinelOne pattern)
 # Each sensor gets its own ring buffer — prevents Linux eBPF flood
@@ -319,6 +321,8 @@ def flush_to_parquet(events):
     # routine raw syscall telemetry. Same row-building/write logic
     # either way, just split by destination.
     alert_events = [e for e in events if (e.get("type") or e.get("event_type") or "") == "detection"]
+    if alert_events and not PERSIST_ALERTS:
+        alert_events = []
     raw_events   = [e for e in events if (e.get("type") or e.get("event_type") or "") != "detection"]
     if raw_events:
         _p = parquet_path_for_now()
