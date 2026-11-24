@@ -29,6 +29,7 @@ SCHEMA = pa.schema([
     pa.field("args", pa.string()), pa.field("flags", pa.int32()), pa.field("daddr", pa.string()),
     pa.field("dport", pa.int32()), pa.field("family", pa.int32()), pa.field("clone_flags", pa.int64()),
     pa.field("dpdp_pii_flag", pa.bool_()), pa.field("integrity", pa.int32()),
+    pa.field("customer_id", pa.string()), pa.field("machine_id", pa.string()),
 ])
 
 
@@ -63,6 +64,8 @@ def write_parquet(events, path):
         rows["clone_flags"].append(_i(e.get("clone_flags")))
         rows["dpdp_pii_flag"].append(bool(e.get("dpdp_pii_flag", False)))
         rows["integrity"].append(_i(e.get("integrity")))
+        rows["customer_id"].append(str(e.get("customer_id") or ""))
+        rows["machine_id"].append(str(e.get("machine_id") or ""))
     table = pa.table(rows, schema=SCHEMA)
     tmp = path + ".tmp"
     pq.write_table(table, tmp, compression="snappy", row_group_size=10_000)

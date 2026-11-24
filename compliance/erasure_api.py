@@ -132,6 +132,23 @@ class ErasureAPI:
             log.error(f"PostgreSQL erasure failed: {ex}")
             return {"status": "failed", "reason": str(ex)[:300]}, 0
 
+    def _erase_parquet(self, cid):
+        """Rewrites the archive files that hold the customer's rows (db/parquet_erase.py). Runs BEFORE ClickHouse: files written before
+        customer tagging are matched through ClickHouse's customer tags. Rows are counted in the ClickHouse figure, not here."""
+        root = os.environ.get("GHOST_PARQUET_ROOT", "/data/parquet")
+        if not os.path.isdir(root):
+            return {"status": "not_configured"}, 0
+        try:
+            import parquet_erase
+            with self._conn() as con:
+                res = parquet_erase.erase_customer(root, con, self._clickhouse(), cid)
+            return res, 0
+        except ImportError as ex:
+            return {"status": "failed", "reason": "the Parquet eraser cannot run in this service: " + str(ex)[:200]}, 0
+        except Exception as ex:
+            log.error(f"Parquet erasure failed: {ex}")
+            return {"status": "failed", "reason": str(ex)[:300]}, 0
+
     def _erase_clickhouse(self, cid):
         try:
             ch = self._clickhouse()
@@ -167,9 +184,14 @@ class ErasureAPI:
 
     def _execute_erasure(self, r: ErasureRecord):
         pg, n1 = self._erase_postgres(r.customer_id)
+        pqd, _ = self._erase_parquet(r.customer_id)
         chd, n2 = self._erase_clickhouse(r.customer_id)
         old, n3 = self._erase_legacy_events(r.customer_id)
         detail = {"postgres": pg, "clickhouse": chd, "legacy_events": old, "not_covered": NOT_COVERED}
+        if pqd.get("status") != "not_configured":
+            detail["parquet"] = pqd
+            if pqd.get("status") == "done":
+                detail["not_covered"] = [x for x in NOT_COVERED if not x.startswith("Parquet archive")]
         total = n1 + n2 + n3
         log.info(f"Erasure {r.erasure_id}: {total} rows deleted for {r.customer_id}; {[(k, v['status']) for k, v in detail.items() if k != 'not_covered']}")
         return total, detail
