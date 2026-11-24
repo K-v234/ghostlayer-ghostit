@@ -82,9 +82,7 @@ def _save_sessions(sessions: dict):
 
 _SESSIONS: dict[str, dict] = {k: v for k, v in _load_sessions().items() if v.get("user_id")}   # sessions of the old tenancy.json login are dropped
 SESSION_TTL = timedelta(hours=8)
-# V1.5: replaced with tenancy.py's load_tenancy_config() -- see login()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from tenancy import load_tenancy_config, filter_events_by_customer, add_customer, add_user
 import authz
 sys.path.insert(0, os.path.expanduser("~/ghostlayer/playbooks"))
 from incident_playbooks import get_playbook_summary
