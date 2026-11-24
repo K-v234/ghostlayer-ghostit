@@ -1,0 +1,23 @@
+services:
+  archive-writer:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.archive
+    image: ghostlayer-ghostit-archive-writer
+    container_name: ghostit-archive-writer
+    env_file:
+      - /etc/ghostit/.env
+    environment:
+      GHOST_BROKERS: redpanda:9092
+      GHOST_PG_HOST: postgres
+      GHOST_PG_PASSWORD: ${GHOST_PG_PASSWORD:?set GHOST_PG_PASSWORD in .env}
+      GHOST_CH_HOST: clickhouse
+      GHOST_CH_PASSWORD: ${GHOST_CH_PASSWORD:?set GHOST_CH_PASSWORD in .env}
+      GHOST_CH_TIMEOUT: "10"
+      GHOST_ALERT_FALLBACK_TENANT: customer-test-001
+    command: ["python3", "lanes/archive_writer.py"]
+    volumes:
+      - ghostit-data:/data
+      - ./lanes/archive_writer.py:/app/lanes/archive_writer.py:ro
+      - /etc/ghostit/secrets:/etc/ghostit/secrets:ro
+    restart: unless-stopped

@@ -1,0 +1,188 @@
+"""Archive writer (blueprint §05/§06): persists the alerts topic the way the old pipeline did, without its TCP hop.
+
+For every batch of alerts from ghost.alerts.v1 it writes ONE Parquet file under <root>/alerts/YYYY/MM/DD/HH/ (same schema
+and layout as pipeline/server_v2.py), then hands the file to event_sink.ship_written (PostgreSQL catalogue + ClickHouse).
+Offsets are committed only after the Parquet file is durably on disk. ClickHouse shipping is best effort: a file left
+pending is picked up by the shipper loop that already runs in the pipeline. Alerts are de-duplicated by alert_id
+(at-least-once delivery); an id is remembered only after its file was written.
+"""
+import json
+import logging
+import os
+import signal
+import sys
+import time
+from collections import OrderedDict
+from datetime import datetime, timezone
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+log = logging.getLogger("archive-writer")
+PARTITION_EOF = -191
+
+SCHEMA = pa.schema([
+    pa.field("id", pa.int64()), pa.field("ts", pa.int64()), pa.field("received_at", pa.int64()),
+    pa.field("pid", pa.int32()), pa.field("ppid", pa.int32()), pa.field("uid", pa.int32()), pa.field("gid", pa.int32()),
+    pa.field("comm", pa.string()), pa.field("type", pa.string()), pa.field("score", pa.int16()),
+    pa.field("alert", pa.bool_()), pa.field("reasons", pa.string()), pa.field("file", pa.string()),
+    pa.field("args", pa.string()), pa.field("flags", pa.int32()), pa.field("daddr", pa.string()),
+    pa.field("dport", pa.int32()), pa.field("family", pa.int32()), pa.field("clone_flags", pa.int64()),
+    pa.field("dpdp_pii_flag", pa.bool_()), pa.field("integrity", pa.int32()),
+])
+
+
+def _i(v):
+    """int(v or 0) that never raises: one bad field must not lose a whole batch."""
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def write_parquet(events, path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    rows = {f.name: [] for f in SCHEMA}
+    for e in events:
+        rows["id"].append(_i(e.get("id")))
+        rows["ts"].append(_i(e.get("ts")))
+        rows["received_at"].append(_i(e.get("received_at")))
+        for k in ("pid", "ppid", "uid", "gid"):
+            rows[k].append(_i(e.get(k)))
+        rows["comm"].append(str(e.get("comm", "")))
+        rows["type"].append(str(e.get("type") or e.get("event_type") or ""))
+        rows["score"].append(_i(e.get("score")))
+        rows["alert"].append(bool(e.get("alert", False)))
+        rows["reasons"].append(json.dumps(e.get("reasons", [])))
+        rows["file"].append(e.get("file") or e.get("path"))
+        rows["args"].append(e.get("args"))
+        rows["flags"].append(_i(e.get("flags")))
+        rows["daddr"].append(e.get("daddr"))
+        rows["dport"].append(_i(e.get("dport")))
+        rows["family"].append(_i(e.get("family")))
+        rows["clone_flags"].append(_i(e.get("clone_flags")))
+        rows["dpdp_pii_flag"].append(bool(e.get("dpdp_pii_flag", False)))
+        rows["integrity"].append(_i(e.get("integrity")))
+    table = pa.table(rows, schema=SCHEMA)
+    tmp = path + ".tmp"
+    pq.write_table(table, tmp, compression="snappy", row_group_size=10_000)
+    os.replace(tmp, path)
+
+
+class ArchiveWriter:
+    def __init__(self, consumer, root, sink, fallback_tenant="", clock=time.time, max_batch=2000, seen_cap=50000):
+        self.consumer, self.root, self.sink = consumer, root, sink
+        self.fallback_tenant, self.clock, self.max_batch = fallback_tenant, clock, max_batch
+        self._seen = OrderedDict()
+        self._seen_cap = seen_cap
+        self._last_id = 0
+        self._files = 0
+        self.stats = {"rows": 0, "files": 0, "duplicates": 0, "malformed": 0, "ship_errors": 0}
+
+    def _next_id(self, now):
+        self._last_id = max(self._last_id + 1, int(now * 1000) << 10)
+        return self._last_id
+
+    def _event(self, a, now):
+        e = dict(a)
+        e.pop("alert_id", None)
+        e["id"] = self._next_id(now)
+        e["received_at"] = int(now)
+        e["type"] = a.get("type") or a.get("event_type") or "detection"
+        e["host"] = a.get("host") or "linux"
+        e["agent"] = a.get("agent") or ""
+        e["customer_id"] = a.get("customer_id") or self.fallback_tenant
+        e["machine_id"] = a.get("machine_id") or ""
+        return e
+
+    def _path(self, now):
+        dt = datetime.fromtimestamp(now, timezone.utc)
+        self._files += 1
+        return os.path.join(self.root, "alerts", dt.strftime("%Y/%m/%d/%H"),
+                            "batch_%d_%d_%d.parquet" % (int(now * 1000), os.getpid(), self._files))
+
+    def step(self, timeout=0.5):
+        """Process one batch. Returns rows written. Raises (without committing) if the Parquet file cannot be written."""
+        msgs = self.consumer.consume(num_messages=self.max_batch, timeout=timeout)
+        alerts, ids, got = [], set(), False
+        for m in msgs:
+            if m.error():
+                if m.error().code() != PARTITION_EOF:
+                    log.error("consumer error: %s", m.error())
+                continue
+            got = True
+            try:
+                a = json.loads(m.value())
+            except (ValueError, TypeError):
+                a = None
+            if not isinstance(a, dict):
+                self.stats["malformed"] += 1
+                continue
+            aid = a.get("alert_id")
+            if aid and (aid in self._seen or aid in ids):
+                self.stats["duplicates"] += 1
+                continue
+            if aid:
+                ids.add(aid)
+            alerts.append(a)
+        if not alerts:
+            if got:
+                self.consumer.commit(asynchronous=False)
+            return 0
+        now = self.clock()
+        events = [self._event(a, now) for a in alerts]
+        path = self._path(now)
+        write_parquet(events, path)                     # durable copy first; failure -> no commit -> redelivery
+        for aid in ids:
+            self._seen[aid] = True
+        while len(self._seen) > self._seen_cap:
+            self._seen.popitem(last=False)
+        try:
+            self.sink.ship_written(self.root, path, events)
+        except Exception as ex:
+            self.stats["ship_errors"] += 1
+            log.warning("ClickHouse ship skipped (file stays pending for the shipper loop): %s", ex)
+        self.consumer.commit(asynchronous=False)
+        self.stats["rows"] += len(events)
+        self.stats["files"] += 1
+        return len(events)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [archive-writer] %(levelname)s %(message)s")
+    brokers = os.environ.get("GHOST_BROKERS", "redpanda:9092")
+    topic = os.environ.get("GHOST_TOPIC_ALERTS", "ghost.alerts.v1")
+    group = os.environ.get("GHOST_ARCHIVE_GROUP", "ghost-archive-v1-alerts")
+    root = os.environ.get("GHOST_ARCHIVE_ROOT", "/data/parquet")
+    fallback = os.environ.get("GHOST_ALERT_FALLBACK_TENANT", "customer-test-001")
+    os.environ.setdefault("GHOST_CH_TIMEOUT", "10")
+    sys.path.insert(0, "/app/db")
+    import event_sink
+    from confluent_kafka import Consumer
+    c = Consumer({"bootstrap.servers": brokers, "group.id": group, "enable.auto.commit": False,
+                  "auto.offset.reset": os.environ.get("GHOST_ARCHIVE_OFFSET_RESET", "latest"),
+                  "max.poll.interval.ms": 900000})
+    c.subscribe([topic], on_assign=lambda _c, parts: log.info("assigned partitions %s", [p.partition for p in parts]))
+    w = ArchiveWriter(c, root, event_sink, fallback)
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    signal.signal(signal.SIGINT, lambda *_: stop.append(1))
+    log.info("archive writer started: topic=%s group=%s root=%s", topic, group, root)
+    last = time.monotonic()
+    try:
+        while not stop:
+            try:
+                w.step()
+            except Exception as ex:
+                log.error("batch failed, will be redelivered: %s", ex)
+                time.sleep(2)
+            if time.monotonic() - last >= 30:
+                last = time.monotonic()
+                log.info("stats %s", w.stats)
+    finally:
+        c.close()
+        log.info("archive writer stopped: %s", w.stats)
+
+
+if __name__ == "__main__":
+    main()
