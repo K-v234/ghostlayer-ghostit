@@ -1336,7 +1336,7 @@ class DetectionEngine:
 
                 for d in unique:
                     ev = d.evidence[0] if hasattr(d, "evidence") and d.evidence else {}
-                    dedup_key = f"{d.rule_id}:{ev.get('comm', '')}"
+                    dedup_key = f"{ev.get('customer_id', '')}:{ev.get('machine_id', '')}:{d.rule_id}:{ev.get('comm', '')}"
                     if dedup_key in self._c17_dedup:
                         log.debug(f"C17 dedup: skipping {dedup_key} (within 60s)")
                         continue
@@ -1347,7 +1347,7 @@ class DetectionEngine:
                         AlertSource.BEHAVIORAL_AI),
                         severity=_sev_map.get(d.severity.lower(), Severity.MEDIUM),
                         pid=ev.get("pid", 0),
-                        host="localhost",
+                        host=str(ev.get("machine_id") or ev.get("host") or "localhost"),
                         comm=ev.get("comm", d.rule_id),
                         reason=d.title,
                         event_type="detection",
@@ -1357,7 +1357,7 @@ class DetectionEngine:
                     if iid:
                         log.info(f"C17 incident updated: {iid[:8]}")
             except Exception as _c17_ex:
-                log.debug(f"C17 wire error: {_c17_ex}")
+                log.warning(f"C17 wire error: {_c17_ex}")
 
         return len(unique)
 

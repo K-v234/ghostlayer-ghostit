@@ -92,6 +92,10 @@ def event_to_legacy(ev, event_id):
         _ip, _port = _split_dest(d.get("path"))
         if _ip:
             d["daddr"], d["dport"] = _ip, _port
+    # FILE-FROM-PATH: the sensor reports the file a syscall touched as "path"; the detection rules read "file"
+    # (the old pipeline filled it when storing). A connect's path is "ip:port", not a file.
+    if not d.get("file") and d.get("path") and d.get("type") != "connect" and d.get("event_type") != "connect":
+        d["file"] = d["path"]
     return d
 
 

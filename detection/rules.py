@@ -146,7 +146,7 @@ def check_event(event: dict) -> Optional[Detection]:
         )
 
     # R014 — Shell reading script from /tmp or /dev/shm (LOLBin dropper)
-    if type_ in ("open", "lsm_open") and comm in ("bash","sh","dash","zsh","fish")             and file_ and any(p in file_ for p in ("/tmp/", "/dev/shm/")):
+    if type_ in ("open", "lsm_open", "read") and comm in ("bash","sh","dash","zsh","fish")             and file_ and any(p in file_ for p in ("/tmp/", "/dev/shm/")) and _r014_new(event, type_, file_):
         return Detection(
             rule_id     = "R014",
             severity    = "high",
@@ -280,3 +280,24 @@ def check_sequence(events: list[dict]) -> list[Detection]:
         ))
 
     return detections
+
+
+# ---- R014 helper: a script read is reported twice (read events); alert once per machine+pid+file ----
+_R014_SEEN = {}
+_R014_TTL, _R014_MAX = 120.0, 5000
+
+
+def _r014_new(event, type_, file_):
+    if type_ != "read":
+        return True                     # open / lsm_open behave exactly as before
+    import time as _t
+    now = _t.monotonic()
+    key = (event.get("machine_id"), event.get("pid"), file_)
+    if len(_R014_SEEN) >= _R014_MAX:
+        for k in [k for k, v in _R014_SEEN.items() if now - v > _R014_TTL] or list(_R014_SEEN)[: _R014_MAX // 10]:
+            _R014_SEEN.pop(k, None)
+    last = _R014_SEEN.get(key)
+    if last is not None and now - last <= _R014_TTL:
+        return False
+    _R014_SEEN[key] = now
+    return True
