@@ -80,11 +80,12 @@ def _save_sessions(sessions: dict):
     except Exception:
         pass
 
-_SESSIONS: dict[str, dict] = _load_sessions()
+_SESSIONS: dict[str, dict] = {k: v for k, v in _load_sessions().items() if v.get("user_id")}   # sessions of the old tenancy.json login are dropped
 SESSION_TTL = timedelta(hours=8)
 # V1.5: replaced with tenancy.py's load_tenancy_config() -- see login()
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from tenancy import load_tenancy_config, filter_events_by_customer, add_customer, add_user
+import authz
 sys.path.insert(0, os.path.expanduser("~/ghostlayer/playbooks"))
 from incident_playbooks import get_playbook_summary
 security = HTTPBearer(auto_error=False)
@@ -93,7 +94,8 @@ def _verify_session(credentials: HTTPAuthorizationCredentials = Depends(security
     if not credentials:
         raise HTTPException(401, "Not authenticated")
     s = _SESSIONS.get(credentials.credentials)
-    if not s:
+    if not s or not s.get("user_id"):
+        _SESSIONS.pop(credentials.credentials, None)
         raise HTTPException(401, "Invalid session")
     if datetime.now(timezone.utc) > s["expires"]:
         del _SESSIONS[credentials.credentials]
@@ -102,7 +104,7 @@ def _verify_session(credentials: HTTPAuthorizationCredentials = Depends(security
 
 def _verify_token(token: str) -> bool:
     s = _SESSIONS.get(token)
-    if not s:
+    if not s or not s.get("user_id"):
         return False
     if datetime.now(timezone.utc) > s["expires"]:
         _SESSIONS.pop(token, None)
@@ -121,25 +123,50 @@ def _pg():
         _PG_READY = True
     return ghostit_db.pool().connection()
 
+_EP_CACHE = {}
+
+
+def _tenant_endpoints(tenant):
+    """Endpoint ids enrolled for a tenant (cached 30 s): how alerts that carry no customer_id are attributed."""
+    now = time.time()
+    c = _EP_CACHE.get(tenant)
+    if c and c[0] > now:
+        return c[1]
+    ids = set()
+    try:
+        with _pg() as conn:
+            ids = {r["endpoint_id"] for r in conn.execute("SELECT endpoint_id FROM endpoints WHERE tenant_id = %s", (tenant,)).fetchall()}
+    except Exception as ex:
+        log.error(f"endpoint lookup failed: {ex}")
+    _EP_CACHE[tenant] = (now + 30, ids)
+    return ids
+
+
+def _scope_alerts(rows, tenant):
+    """Only the alerts that belong to this tenant (own customer_id, else an enrolled endpoint of the tenant). Fails closed."""
+    return authz.filter_alerts(rows, tenant, _tenant_endpoints(tenant))
+
+
 @app.post("/api/auth/login")
 async def login(request: Request):
     body = await request.json()
     username = body.get("username", "")
-    password = body.get("password", "").encode()
-    # V1.5 multi-tenant: users now live in tenancy.json, not the old
-    # hardcoded _USERS dict -- each user has a customer_id so their
-    # session automatically scopes to only their own data. customer_id
-    # "_all_" is the internal super-admin (Ghost Layer staff) role.
-    tenancy_config = load_tenancy_config()
-    user = tenancy_config["users"].get(username)
-    hashed = user["password_hash"].encode() if user else b""
-    if not hashed or not bcrypt.checkpw(password, hashed):
+    password = body.get("password", "")
+    if not isinstance(username, str) or not isinstance(password, str):
+        raise HTTPException(400, "username and password are required")
+    # Users, roles and lockout live in PostgreSQL (db/identity.py). There is no static admin and no all-tenants account.
+    import identity
+    try:
+        with _pg() as conn:
+            user = identity.authenticate(conn, username, password, request.client.host if request.client else "")
+    except Exception as ex:
+        log.error(f"login backend error: {ex}")
+        raise HTTPException(503, "Login is temporarily unavailable")
+    if not user:
         raise HTTPException(401, "Invalid credentials")
     token = secrets.token_hex(32)
-    _SESSIONS[token] = {"username": username,
-                        "customer_id": user["customer_id"],
-                        "expires": datetime.now(timezone.utc) + SESSION_TTL}
-    log.info(f"Login: {username} (customer: {user['customer_id']})")
+    _SESSIONS[token] = authz.session_record(user, datetime.now(timezone.utc) + SESSION_TTL)
+    log.info(f"Login: {user['username']} (tenant: {user['tenant_id'] or 'platform'})")
     _save_sessions(_SESSIONS)
     return {"token": token, "expires_in": int(SESSION_TTL.total_seconds())}
 
@@ -167,7 +194,7 @@ def _fetch_alerts(limit: int = 50) -> list[dict]:
     except Exception:
         return []
 
-async def _sse_generator(last_id: int) -> AsyncGenerator[str, None]:
+async def _sse_generator(last_id: int, tenant: str) -> AsyncGenerator[str, None]:
     POLL_INTERVAL  = 2
     HEARTBEAT_INTERVAL = 15
     seen_id  = last_id
@@ -178,7 +205,7 @@ async def _sse_generator(last_id: int) -> AsyncGenerator[str, None]:
         if now - last_hb >= HEARTBEAT_INTERVAL:
             yield f": heartbeat {int(now)}\n\n"
             last_hb = now
-        alerts = _fetch_alerts(50)
+        alerts = _scope_alerts(_fetch_alerts(50), tenant)
         new_alerts = sorted(
             [a for a in alerts if a.get("id", 0) > seen_id],
             key=lambda a: a.get("id", 0)
@@ -224,8 +251,14 @@ async def stream_alerts(
             yield "event: auth_error\ndata: {\"error\": \"Invalid token\"}\n\n"
         return StreamingResponse(_auth_err(), media_type="text/event-stream")
 
+    _s = _SESSIONS.get(token) or {}
+    if not _s.get("tenant_id") or "alerts:read" not in (_s.get("permissions") or []):
+        async def _forbidden():
+            yield "event: auth_error\ndata: {\"error\": \"No access to tenant alerts\"}\n\n"
+        return StreamingResponse(_forbidden(), media_type="text/event-stream")
+
     return StreamingResponse(
-        _sse_generator(lastEventId),
+        _sse_generator(lastEventId, _s["tenant_id"]),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -244,20 +277,17 @@ def msp_list_customers(session=Depends(_verify_session)):
     customer, who should only ever see their own scoped data (existing
     customer_id filtering elsewhere is unchanged).
     """
-    if session.get("customer_id") != "_all_":
-        raise HTTPException(403, "MSP console requires super-admin access")
-    tenancy_config = load_tenancy_config()
-    customers = tenancy_config.get("customers", {})
+    authz.require_platform(session, "tenants:manage")
+    with _pg() as conn:
+        customers = {r["tenant_id"]: r for r in conn.execute("SELECT tenant_id, name FROM tenants WHERE status = 'active' ORDER BY tenant_id").fetchall()}
     summary = []
     all_alerts = _fetch_alerts(500)
     for cid, cdata in customers.items():
-        if cid == "_all_":
-            continue
-        scoped_alerts = filter_events_by_customer(all_alerts, cid)
+        scoped_alerts = _scope_alerts(all_alerts, cid)
         summary.append({
             "customer_id": cid,
             "name": cdata.get("name", cid),
-            "ip_ranges": cdata.get("ip_ranges", []),
+            "ip_ranges": [],
             "alert_count_24h": len(scoped_alerts),
             "critical_alerts": len([a for a in scoped_alerts if a.get("score", 0) >= 90]),
         })
@@ -266,13 +296,13 @@ def msp_list_customers(session=Depends(_verify_session)):
 def msp_bulk_action(action: str, customer_ids: str, session=Depends(_verify_session)):
     """MSP bulk action: apply one action across multiple managed
     clients at once. Super-admin only."""
-    if session.get("customer_id") != "_all_":
-        raise HTTPException(403, "MSP console requires super-admin access")
-    tenancy_config = load_tenancy_config()
+    authz.require_platform(session, "tenants:manage")
+    with _pg() as conn:
+        known = {r["tenant_id"] for r in conn.execute("SELECT tenant_id FROM tenants").fetchall()}
     ids = [c.strip() for c in customer_ids.split(",")]
     results = []
     for cid in ids:
-        if cid not in tenancy_config.get("customers", {}):
+        if cid not in known:
             results.append({"customer_id": cid, "status": "skipped", "reason": "unknown customer"})
             continue
         results.append({"customer_id": cid, "status": "applied", "action": action})
@@ -283,9 +313,8 @@ def get_alerts(limit: int = 100, session=Depends(_verify_session)):
     # V1.5 multi-tenant: scope results to the logged-in user's customer.
     # customer_id "_all_" (Ghost Layer internal/super-admin) bypasses
     # filtering entirely.
-    alerts = _fetch_alerts(limit)
-    customer_id = session.get("customer_id", "_all_")
-    alerts = filter_events_by_customer(alerts, customer_id)
+    tenant = authz.require_tenant(session, "alerts:read")
+    alerts = _scope_alerts(_fetch_alerts(limit), tenant)
     return {"total": len(alerts), "alerts": alerts}
 
 @app.get("/api/playbook/{rule_id}")
@@ -294,17 +323,17 @@ def get_playbook_endpoint(rule_id: str, session=Depends(_verify_session)):
     # what happened, why it matters, and concrete steps to take.
     return get_playbook_summary(rule_id)
 def _scope(session):
-    """None for the operator (customer '_all_'), otherwise the customer the session is limited to."""
-    c = session.get("customer_id", "_all_")
-    return None if c == "_all_" else c
+    """The session's tenant; None for a platform operator (who has no access to tenant data, only to operator actions)."""
+    return authz.tenant_of(session)
 
 
 @app.get("/api/incidents")
 def get_incidents(limit: int = 50, session=Depends(_verify_session)):
+    _tenant = authz.require_tenant(session, "incidents:read")
     try:
         import dashboard_queries
         with _pg() as conn:
-            return dashboard_queries.incidents_payload(conn, limit, tenant=_scope(session))
+            return dashboard_queries.incidents_payload(conn, limit, tenant=_tenant)
     except Exception as ex:
         log.error(f"incidents error: {ex}")
         return {"total": 0, "incidents": [], "error": str(ex)}
@@ -348,6 +377,7 @@ def get_stats(session=Depends(_verify_session)):
 @app.post("/api/compliance/erasure/{customer_id}")
 def request_erasure(customer_id: str, session=Depends(_verify_session)):
     from ghostcore import require_customer_access
+    authz.require_platform(session, "tenants:manage")
     require_customer_access(_scope(session), customer_id, operator_only=True)   # erasure is destructive: operators only
     from compliance.erasure_api import erasure_api
     try:
@@ -358,6 +388,7 @@ def request_erasure(customer_id: str, session=Depends(_verify_session)):
 @app.get("/api/compliance/audit/{customer_id}")
 def get_audit_report(customer_id: str, session=Depends(_verify_session)):
     from ghostcore import require_customer_access
+    authz.require_tenant(session, "audit:read")
     require_customer_access(_scope(session), customer_id)
     from compliance.audit_report import generate_report
     return generate_report(customer_id)
@@ -367,6 +398,7 @@ async def grant_consent(request: Request, session=Depends(_verify_session)):
     from compliance.consent_api import consent_store
     from ghostcore import require_customer_access
     body = await request.json()
+    authz.require_tenant(session, "users:manage")
     require_customer_access(_scope(session), body.get("customer_id") if isinstance(body, dict) else None)
     return consent_store.grant(customer_id=body["customer_id"],
         entity=body["entity"], purpose=body["purpose"]).to_dict()
@@ -524,7 +556,7 @@ from ghostcore import build_router
 from ghostgraph import HttpClickHouse
 _ch = (HttpClickHouse("http://%s:8123/" % os.environ.get("GHOST_CH_HOST", "clickhouse"), os.environ.get("GHOST_CH_USER", "ghostit"),
                       os.environ["GHOST_CH_PASSWORD"], os.environ.get("GHOST_CH_DATABASE", "ghostit")) if os.environ.get("GHOST_CH_PASSWORD") else None)
-app.include_router(build_router(_verify_session, _pg, _fetch_alerts, filter_events_by_customer, ch=_ch))
+app.include_router(build_router(_verify_session, _pg, _fetch_alerts, _scope_alerts, ch=_ch))
 _cmd = os.environ.get("COMMAND_DIST", "/app/command")
 if os.path.isdir(_cmd):
     app.mount("/command", StaticFiles(directory=_cmd, html=True), name="command")

@@ -2,7 +2,8 @@
 
 New, versioned routes under /api/v2. The live channel authenticates with the Authorization header (never a token in the URL),
 sends minimal envelopes (schema version, monotonic sequence, tenant, reference) and resumes from Last-Event-ID.
-Tenant rule: a session sees its own customer's data; the super-admin customer '_all_' sees everything."""
+Tenant rule: a session sees only its own tenant's data. Platform operators have no access to tenant data; they get the operator
+workspaces (federated overview, repair decisions) through explicit permissions. Nothing here reads an 'all tenants' view."""
 import asyncio
 import json
 import time
@@ -13,12 +14,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+import authz
+
 class Decision(BaseModel):
     decision: str = Field(pattern="^(approve|reject)$")
     note: str = Field("", max_length=300)
-
-
-SUPER = "_all_"
 
 
 def require_customer_access(tenant, customer_id, operator_only=False):
@@ -82,21 +82,20 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     r = APIRouter(prefix="/api/v2")
 
     def tenant_of(s):
-        return s.get("customer_id", SUPER)
+        return authz.tenant_of(s)                      # None for a platform operator
 
     def require_super(s):
-        if tenant_of(s) != SUPER:
-            raise HTTPException(403, "this workspace is limited to Ghost Layer operators")
+        authz.require_platform(s, "federated:read")    # kept for older callers: operator workspaces need an explicit permission
 
     @r.get("/me")
     def me(s=Depends(verify_session)):
         t = tenant_of(s)
-        return {"username": s.get("username"), "tenant": t, "role": "operator" if t == SUPER else "tenant"}
+        return {"username": s.get("username"), "tenant": t, "role": "operator" if authz.is_platform(s) else "tenant"}
 
     @r.get("/alerts")
     def alerts(cursor: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), s=Depends(verify_session)):
         """Newest first. cursor = the smallest alert id already shown; the reply's next_cursor continues from there."""
-        rows = scope_alerts(fetch_alerts(500), tenant_of(s))
+        rows = scope_alerts(fetch_alerts(500), authz.require_tenant(s, "alerts:read"))
         rows = sorted(rows, key=lambda a: a.get("id", 0), reverse=True)
         if cursor:
             rows = [a for a in rows if a.get("id", 0) < cursor]
@@ -106,7 +105,7 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     @r.get("/stream")
     async def stream(request: Request, s=Depends(verify_session)):
         last = request.headers.get("last-event-id", "")
-        t = tenant_of(s)
+        t = authz.require_tenant(s, "alerts:read")
         return StreamingResponse(stream_events(lambda: scope_alerts(fetch_alerts(50), t), int(last) if last.isdigit() else 0, t, poll=poll),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
@@ -114,8 +113,8 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     @r.get("/endpoints")
     def endpoints(s=Depends(verify_session)):
         """Enrolled agents (the PostgreSQL inventory), scoped to the session's tenant."""
-        t = tenant_of(s)
-        scope, args = ("", ()) if t == SUPER else (" WHERE tenant_id = %s", (t,))
+        t = authz.require_tenant(s, "endpoints:read")
+        scope, args = (" WHERE tenant_id = %s", (t,))
         with pg() as c:
             rows = c.execute("SELECT tenant_id, endpoint_id, hostname, platform, agent_version, status, first_seen, last_seen FROM endpoints" + scope +
                              " ORDER BY last_seen DESC LIMIT 500", args).fetchall()
@@ -125,10 +124,7 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     def endpoint_profile(endpoint_id: str, tenant: str = Query(""), s=Depends(verify_session)):
         """Immune profile of one enrolled endpoint: its own recent activity, busiest processes, peers, alerts and new processes."""
         need_ch()
-        t = tenant_of(s)
-        tid = tenant if t == SUPER else t                 # a tenant session can only ever ask about its own endpoints
-        if not tid:
-            raise HTTPException(422, "tenant is required")
+        tid = authz.require_tenant(s, "endpoints:read")   # always the session's own tenant; the query parameter is ignored
         with pg() as c:
             ep = c.execute("SELECT tenant_id, endpoint_id, hostname, platform, agent_version, status, first_seen, last_seen FROM endpoints "
                            "WHERE tenant_id = %s AND endpoint_id = %s", (tid, endpoint_id)).fetchone()
@@ -136,9 +132,9 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
             raise HTTPException(404, "no such endpoint for your tenant")
         return {"endpoint": ep, "profile": ghostgraph.endpoint_profile(ch, tid, endpoint_id)}
 
-    def scope(s):
-        t = tenant_of(s)
-        return None if t == SUPER else t
+    def scope(s, perm="alerts:read"):
+        """The session's own tenant. Never None: Ghost Core has no 'all tenants' view of tenant data."""
+        return authz.require_tenant(s, perm)
 
     def need_ch():
         if ch is None:
@@ -172,7 +168,7 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     @r.get("/incidents/{incident_id}/alerts")
     def incident_alerts(incident_id: str, s=Depends(verify_session)):
         """The alerts that make up an incident, strongest evidence first (PostgreSQL, tenant scoped)."""
-        t = scope(s)
+        t = scope(s, "incidents:read")
         with pg() as c:
             rows = c.execute("SELECT alert_id, source, severity, ts, pid, host, comm, reason, event_type FROM alerts WHERE incident_id = %s "
                              "AND (%s::text IS NULL OR tenant_id = %s) ORDER BY ts DESC LIMIT 200", (incident_id, t, t)).fetchall()
@@ -181,7 +177,7 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     @r.get("/fl/overview")
     def fl_overview(s=Depends(verify_session)):
         """Collective Intelligence: participants, model versions, rounds, privacy ledger, refusals. No keys, no parameters, no telemetry."""
-        require_super(s)
+        authz.require_platform(s, "federated:read")
         with pg() as c:
             q = lambda sql: c.execute(sql).fetchall()
             clients = q("SELECT client_id, tenant_id, status, registered_at FROM fl_clients ORDER BY client_id")
@@ -199,8 +195,11 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     @r.get("/healing/overview")
     def healing(s=Depends(verify_session)):
         """Autonomous Defence: repair history with stage witnesses, circuit breakers, capsule inventory. Read-only."""
-        t = tenant_of(s)
-        scope, args = ("", ()) if t == SUPER else (" WHERE tenant_id = %s", (t,))
+        if authz.is_platform(s):                       # GCRF operations: an explicit platform permission, not an all-tenants account
+            authz.require_platform(s, "healing:operate")
+            scope, args = "", ()
+        else:
+            scope, args = (" WHERE tenant_id = %s", (authz.require_tenant(s, "incidents:read"),))
         with pg() as c:
             rec = c.execute("SELECT recovery_id::text AS recovery_id, tenant_id, resource, capsule_id, capsule_version, state, attempt, simulated, approved_by, "
                             "reason, started_at, finished_at, time_to_recovery_s, stages, fingerprint FROM gcrf_recoveries" + scope +
@@ -213,8 +212,8 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     @r.get("/compliance/overview")
     def compliance(s=Depends(verify_session)):
         """DPDP view: current consent per purpose, breach-notification deadlines, erasure history. Read-only; tenant sessions see their own customer only."""
-        t = tenant_of(s)
-        w, a = ("", ()) if t == SUPER else (" WHERE customer_id = %s", (t,))
+        t = authz.require_tenant(s, "audit:read")
+        w, a = (" WHERE customer_id = %s", (t,))
         with pg() as c:
             consents = c.execute(
                 "SELECT customer_id, entity, purpose, granted_at, expires_at, revoked_at, CASE WHEN NOT granted THEN 'denied' WHEN revoked_at IS NOT NULL THEN 'revoked' "
@@ -238,7 +237,7 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
         """A human decision on a repair that stopped at awaiting_approval. The dashboard only records the decision; the GCRF service
         resumes approved repairs and signs and sends the commands itself (policy, audit and revocation checks apply as for any repair).
         Operator-only for now: repairs run with Ghost Layer's command key."""
-        require_super(s)
+        authz.require_platform(s, "healing:operate")
         try:
             rid = str(uuid.UUID(recovery_id))
         except ValueError:

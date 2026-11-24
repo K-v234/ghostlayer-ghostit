@@ -15,7 +15,9 @@ import ghostcore
 import ghostit_db
 from test_ghostgraph import Local
 
-SESS = {"op": {"username": "admin", "customer_id": "_all_"}, "ten": {"username": "bob", "customer_id": "acme"}}
+TENANT_PERMS = ["alerts:read", "incidents:read", "endpoints:read", "audit:read", "commands:request"]
+SESS = {"op": {"username": "admin", "user_id": "u-op", "tenant_id": None, "permissions": ["tenants:manage", "federated:read", "healing:operate"]},
+        "ten": {"username": "bob", "user_id": "u-ten", "tenant_id": "acme", "permissions": TENANT_PERMS}}
 bearer = HTTPBearer(auto_error=False)
 
 
@@ -30,7 +32,7 @@ ALERTS = [{"id": i, "type": "detection", "comm": "c%d" % (i % 2), "score": 95 if
 
 
 def scope(rows, tenant):
-    return rows if tenant == "_all_" else [a for a in rows if a.get("customer_id") == tenant]
+    return [a for a in rows if a.get("customer_id") == tenant]
 
 
 def drive(gen):
@@ -64,8 +66,8 @@ class Api(unittest.TestCase):
         self.assertEqual(ok["endpoint"]["endpoint_id"], "vm-a"); self.assertTrue(ok["profile"]["has_telemetry"])
         self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile", "ten").status_code, 404)           # another tenant's endpoint
         self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile?tenant=acme", "ten").status_code, 404)  # a tenant cannot name another tenant
-        self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile?tenant=other").status_code, 200)
-        self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile").status_code, 422)
+        self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile?tenant=other").status_code, 403)       # platform operators have no tenant data access
+        self.assertEqual(self.get("/api/v2/endpoints/vm-b/profile").status_code, 403)
         self.assertEqual(self.c.get("/api/v2/endpoints/vm-a/profile").status_code, 401)
 
     def test_compliance_overview_is_tenant_scoped_and_derives_status(self):
@@ -89,7 +91,7 @@ class Api(unittest.TestCase):
         self.assertEqual(mine["breach_counts"], {"overdue": 1, "pending": 1, "notified": 1, "due_soon": 1})
         self.assertTrue(mine["known_gaps"])
         self.assertEqual(mine["erasures"][0]["detail"]["clickhouse"]["reason"], "boom")                  # the record says what actually happened
-        self.assertEqual({x["customer_id"] for x in self.get("/api/v2/compliance/overview").json()["breaches"]}, {"acme", "other"})
+        self.assertEqual(self.get("/api/v2/compliance/overview").status_code, 403)                        # no all-tenants view for the operator
         self.assertEqual(self.c.get("/api/v2/compliance/overview").status_code, 401)
 
     def test_customer_guard_for_compliance_routes(self):
@@ -123,10 +125,10 @@ class Api(unittest.TestCase):
         self.assertEqual(b["state"], "aborted"); self.assertIn("wrong host", b["reason"]); self.assertIsNotNone(b["finished_at"])
 
     def test_timeline_route_scoped(self):
-        r = self.get("/api/v2/investigation/timeline?alert_id=%d" % self.focus)
+        r = self.get("/api/v2/investigation/timeline?alert_id=%d" % self.focus, who="ten")
         self.assertEqual(r.status_code, 200); self.assertTrue(any(e["id"] == self.focus for e in r.json()["events"]))
         self.assertEqual(self.get("/api/v2/investigation/timeline?alert_id=%d" % self.foreign, who="ten").status_code, 404)
-        self.assertEqual(self.get("/api/v2/investigation/timeline?alert_id=%d" % self.foreign).status_code, 200)
+        self.assertEqual(self.get("/api/v2/investigation/timeline?alert_id=%d" % self.foreign).status_code, 403)
         self.assertEqual(self.c.get("/api/v2/investigation/timeline?alert_id=1").status_code, 401)
 
     def test_unauthenticated_is_refused_on_every_route(self):
@@ -183,9 +185,9 @@ class Api(unittest.TestCase):
         g = self.get("/api/v2/investigation/graph?alert_id=%d" % self.focus, "ten")
         self.assertEqual(g.status_code, 200); self.assertEqual(g.json()["focus"]["pid"], 300)
         self.assertEqual(self.get("/api/v2/events/%d" % self.focus, "ten").json()["comm"], "curl")
-        for who, code in (("op", 200),):
+        for who, code in (("op", 403),):
             self.assertEqual(self.get("/api/v2/events/%d" % self.focus, who).status_code, code)
-        SESS["ten2"] = {"username": "eve", "customer_id": "other"}
+        SESS["ten2"] = {"username": "eve", "user_id": "u-ten2", "tenant_id": "other", "permissions": TENANT_PERMS}
         self.assertEqual(self.get("/api/v2/investigation/graph?alert_id=%d" % self.focus, "ten2").status_code, 404)
         self.assertEqual(self.get("/api/v2/events/%d" % self.focus, "ten2").status_code, 404)
         self.assertEqual(self.get("/api/v2/investigation/graph?alert_id=1&window=5").status_code, 422)
@@ -197,7 +199,7 @@ class Api(unittest.TestCase):
             for aid, t in (("a1", "acme"), ("a2", "other")):
                 c.execute("INSERT INTO alerts (alert_id, incident_id, tenant_id, source, severity, ts) VALUES (%s, 'inc1', %s, 's', 'high', now())", (aid, t))
         self.assertEqual([a["alert_id"] for a in self.get("/api/v2/incidents/inc1/alerts", "ten").json()["alerts"]], ["a1"])
-        self.assertEqual(self.get("/api/v2/incidents/inc1/alerts").json()["total"], 2)
+        self.assertEqual(self.get("/api/v2/incidents/inc1/alerts").status_code, 403)
 
     def test_endpoint_inventory_is_tenant_scoped(self):
         with ghostit_db.pool().connection() as c:
@@ -205,8 +207,23 @@ class Api(unittest.TestCase):
             for t, e in (("acme", "pc-1"), ("other", "pc-2")):
                 c.execute("INSERT INTO endpoints (tenant_id, endpoint_id, hostname, platform) VALUES (%s, %s, 'h', 'linux')", (t, e))
         self.assertEqual([e["endpoint_id"] for e in self.get("/api/v2/endpoints", "ten").json()["endpoints"]], ["pc-1"])
-        self.assertEqual(self.get("/api/v2/endpoints").json()["total"], 2)
+        self.assertEqual(self.get("/api/v2/endpoints").status_code, 403)
         self.assertEqual(self.c.get("/api/v2/endpoints").status_code, 401)
+
+    def test_access_model_has_no_bypass(self):
+        SESS["viewer"] = {"username": "v", "user_id": "u-v", "tenant_id": "acme", "permissions": ["alerts:read"]}
+        SESS["legacy"] = {"username": "admin", "customer_id": "_all_"}                  # a session from the old login
+        SESS["op2"] = {"username": "root", "user_id": "u-op2", "tenant_id": None, "permissions": []}
+        data = ("/api/v2/alerts", "/api/v2/endpoints", "/api/v2/compliance/overview", "/api/v2/incidents/x/alerts",
+                "/api/v2/stream", "/api/v2/events/1", "/api/v2/investigation/graph?alert_id=1", "/api/v2/investigation/timeline?alert_id=1",
+                "/api/v2/endpoints/vm-a/profile", "/api/v2/healing/overview", "/api/v2/fl/overview")
+        for who in ("legacy", "op2"):
+            for p in data:
+                self.assertEqual(self.get(p, who).status_code, 403, (who, p))
+        for p in ("/api/v2/endpoints", "/api/v2/compliance/overview", "/api/v2/incidents/x/alerts", "/api/v2/healing/overview"):
+            self.assertEqual(self.get(p, "viewer").status_code, 403, ("viewer lacks the permission", p))
+        self.assertEqual(self.get("/api/v2/alerts", "viewer").status_code, 200)
+        self.assertEqual(self.get("/api/v2/me", "legacy").json()["role"], "tenant")      # never shown as operator
 
     def test_healing_is_tenant_scoped(self):
         with ghostit_db.pool().connection() as c:
