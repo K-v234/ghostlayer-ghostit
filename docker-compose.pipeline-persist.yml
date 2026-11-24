@@ -2,5 +2,6 @@ services:
   pipeline:
     environment:
       PIPELINE_PERSIST_ALERTS: "0"
+      PIPELINE_PERSIST_RAW: "0"
     volumes:
       - ./pipeline/server_v2.py:/app/pipeline/server_v2.py:ro
