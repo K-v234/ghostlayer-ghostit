@@ -123,4 +123,17 @@ before = c.execute("SELECT (SELECT count(*) FROM users) u, (SELECT count(*) FROM
 I.selftest(c); c.rollback()
 after = c.execute("SELECT (SELECT count(*) FROM users) u, (SELECT count(*) FROM tenants) t, (SELECT count(*) FROM auth_audit) a").fetchone()
 check(before == after, "selftest leaves nothing behind after rollback")
+# ---- set_password
+sp = I.create_user(c, "sp.user", PW, "acme", ["viewer"], "t"); c.commit()
+for _ in range(5): I.authenticate(c, "sp.user", "wrong-password-xx", "1.1.1.1"); c.commit()
+check(I.authenticate(c, "sp.user", PW) is None, "locked after failures")
+c.rollback()
+NEWPW = "Another-Pass-9988"
+I.set_password(c, "SP.User", NEWPW, "cli"); c.commit()
+check(I.authenticate(c, "sp.user", NEWPW) is not None, "new password works and clears the lockout")
+check(I.authenticate(c, "sp.user", PW) is None, "old password no longer works")
+check(c.execute("SELECT count(*) n FROM auth_audit WHERE event='password_set'").fetchone()["n"] == 1, "password change is audited")
+check(not c.execute("SELECT 1 FROM auth_audit WHERE detail::text LIKE %s OR subject LIKE %s", ("%" + NEWPW + "%", "%" + NEWPW + "%")).fetchone(), "audit never holds the password")
+check(raises(lambda: I.set_password(c, "nobody.here", NEWPW, "t"), "unknown user"), "unknown user refused"); c.rollback()
+check(raises(lambda: I.set_password(c, "sp.user", "short", "t"), "at least 12"), "weak password refused"); c.rollback()
 print("ALL %d CHECKS OK" % ok)

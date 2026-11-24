@@ -6,6 +6,7 @@ CLI (run inside a service container that can reach PostgreSQL):
   python3 identity.py bootstrap <username>       first platform admin (password from GHOST_BOOTSTRAP_PASSWORD or prompt)
   python3 identity.py create-tenant <id> <name>
   python3 identity.py add-user <username> <tenant_id> <role>   (password from GHOST_NEW_PASSWORD or prompt)
+  python3 identity.py set-password <username>    new password (GHOST_NEW_PASSWORD or prompt); clears lockout; audited
   python3 identity.py selftest                   exercises everything inside a transaction that is rolled back
 """
 import getpass
@@ -112,6 +113,17 @@ def set_user_status(conn, user_id, status, actor=""):
         raise ValueError("cannot disable the last platform admin")
     conn.execute("UPDATE users SET status=%s WHERE user_id=%s", (status, user_id))
     audit(conn, "user_" + status, actor, None, str(user_id))
+
+
+def set_password(conn, username, password, actor=""):
+    """Replaces a user's password (never returned or logged), clears lockout and failed-login count, writes an audit row."""
+    validate_password(password)
+    u = conn.execute("SELECT user_id, tenant_id FROM users WHERE username=%s FOR UPDATE", ((username or "").strip().lower(),)).fetchone()
+    if u is None:
+        raise ValueError("unknown user")
+    conn.execute("UPDATE users SET password_hash=%s, failed_logins=0, locked_until=NULL, must_change_password=false WHERE user_id=%s",
+                 (hash_password(password), u["user_id"]))
+    audit(conn, "password_set", actor, u["tenant_id"], str(u["user_id"]))
 
 
 def permissions_of(conn, user_id):
@@ -271,6 +283,12 @@ def main(argv):
         with _connect() as conn:
             bootstrap_platform_admin(conn, argv[2], pw)
         print("platform admin created: " + argv[2])
+        return 0
+    if len(argv) == 3 and argv[1] == "set-password":
+        pw = _password("GHOST_NEW_PASSWORD", "new password for %s: " % argv[2])
+        with _connect() as conn:
+            set_password(conn, argv[2], pw, "cli")
+        print("password changed: " + argv[2])
         return 0
     if len(argv) == 4 and argv[1] == "create-tenant":
         with _connect() as conn:
