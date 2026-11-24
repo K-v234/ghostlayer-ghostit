@@ -82,7 +82,8 @@ def event_to_legacy(ev, event_id):
                 try:
                     d[k] = float(v)
                 except ValueError:
-                    d[k] = v
+                    if k not in NUMERIC_ATTRS:
+                        d[k] = v  # a malformed pid/uid/port is dropped, never passed on as text
         elif k in bools:
             d[k] = (v == "true")
         else:

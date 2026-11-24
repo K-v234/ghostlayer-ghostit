@@ -1,0 +1,9 @@
+FROM ghostlayer-ghostit-pipeline
+COPY gateway/proto/ /tmp/proto/
+RUN pip install --no-cache-dir confluent-kafka==2.5.3 grpcio-tools \
+ && mkdir -p /app/lanes \
+ && python3 -m grpc_tools.protoc -I /tmp/proto --python_out=/app/lanes /tmp/proto/ingest.proto \
+ && pip uninstall -y grpcio-tools grpcio \
+ && rm -rf /tmp/proto
+WORKDIR /app
+ENV PYTHONPATH=/app/lanes

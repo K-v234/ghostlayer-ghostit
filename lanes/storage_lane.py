@@ -53,7 +53,9 @@ def process_once(src, fwd, stats):
     """One fetch+forward step. Raises OSError/ValueError when forwarding fails."""
     by_tenant = defaultdict(list)
     for ev in src.fetch_events():
-        by_tenant[ev.tenant_id].append(to_pipeline_event(ev))
+        d = to_pipeline_event(ev)
+        d["_archived"] = True  # persisted by the archive writer; the pipeline may keep it in its hot buffer only
+        by_tenant[ev.tenant_id].append(d)
     for tenant, events in by_tenant.items():
         if fwd.send(tenant, events):
             stats["forwarded"] += len(events)

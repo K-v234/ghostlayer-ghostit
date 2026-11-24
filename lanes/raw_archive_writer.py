@@ -1,0 +1,205 @@
+"""Raw-event archive writer (blueprint §05/§06, stage 2).
+
+Consumes the replicated event topics (standard + critical) and persists them the way the old pipeline did, without its
+TCP hop: ONE Parquet file per batch under <root>/YYYY/MM/DD/HH/ (same schema/layout as pipeline/server_v2.py), then
+event_sink.ship_written (PostgreSQL catalogue + ClickHouse). Offsets are committed only after the Parquet file is on
+disk. A failed write keeps the batch in memory and retries it; nothing is committed or forgotten until it is written.
+Events are de-duplicated by event_id (the gateway is at-least-once); an id is remembered only after its file was written.
+On the first start the offsets are seeded from the old storage lane's committed offsets, so cutover loses and repeats
+nothing (see choose_offsets).
+"""
+import logging
+import os
+import signal
+import sys
+import time
+from collections import OrderedDict
+from datetime import datetime, timezone
+
+from archive_writer import write_parquet
+
+log = logging.getLogger("raw-archive-writer")
+PARTITION_EOF = -191
+OFFSET_INVALID = -1001
+PII_MARKERS = ("/etc/passwd", "/etc/shadow", "id_rsa", ".ssh", "credential", "password")
+
+
+def choose_offsets(parts, own, seed):
+    """parts: [(topic, partition)]; own/seed: {(topic, partition): offset}. Keep the group's own committed offset;
+    otherwise start where the seed group (the old storage lane) stopped; otherwise None (use auto.offset.reset)."""
+    out = {}
+    for tp in parts:
+        o = own.get(tp, OFFSET_INVALID)
+        s = seed.get(tp, OFFSET_INVALID)
+        out[tp] = o if o is not None and o >= 0 else (s if s is not None and s >= 0 else None)
+    return out
+
+
+class RawArchiveWriter:
+    def __init__(self, consumer, root, sink, decode, to_event, clock=time.time,
+                 max_events=5000, max_age=20.0, poll_batch=2000, seen_cap=200000):
+        self.consumer, self.root, self.sink = consumer, root, sink
+        self.decode, self.to_event, self.clock = decode, to_event, clock
+        self.max_events, self.max_age, self.poll_batch = max_events, max_age, poll_batch
+        self._seen = OrderedDict()
+        self._seen_cap = seen_cap
+        self._pending, self._pending_ids = [], set()
+        self._first = None
+        self._last_id = 0
+        self._files = 0
+        self.stats = {"rows": 0, "files": 0, "duplicates": 0, "malformed": 0, "ship_errors": 0, "write_errors": 0}
+
+    def _next_id(self, now):
+        self._last_id = max(self._last_id + 1, int(now * 1000) << 10)
+        return self._last_id
+
+    def _build(self, ev, now):
+        e = dict(self.to_event(ev))
+        e.pop("_archived", None)
+        e["id"] = self._next_id(now)
+        e["received_at"] = int(now)
+        if e.get("score") is None:
+            e["score"] = 10
+        e["alert"] = bool(e.get("alert", False))
+        e["host"] = "linux"
+        e["agent"] = ""
+        path = e.get("file") or e.get("path") or ""
+        e["dpdp_pii_flag"] = any(p in path for p in PII_MARKERS)
+        e["customer_id"] = getattr(ev, "tenant_id", "") or ""
+        e["machine_id"] = e.get("machine_id") or ""
+        return e
+
+    def _path(self, now):
+        dt = datetime.fromtimestamp(now, timezone.utc)
+        self._files += 1
+        return os.path.join(self.root, dt.strftime("%Y/%m/%d/%H"),
+                            "batch_%d_%d_%d.parquet" % (int(now * 1000), os.getpid(), self._files))
+
+    def _flush(self):
+        now = self.clock()
+        events = [self._build(ev, now) for ev in self._pending]
+        path = self._path(now)
+        write_parquet(events, path)                 # durable copy first; failure keeps the batch and does not commit
+        for i in self._pending_ids:
+            self._seen[i] = True
+        while len(self._seen) > self._seen_cap:
+            self._seen.popitem(last=False)
+        self._pending, self._pending_ids, self._first = [], set(), None
+        try:
+            self.sink.ship_written(self.root, path, events)
+        except Exception as ex:
+            self.stats["ship_errors"] += 1
+            log.warning("ClickHouse ship skipped (file stays pending for the shipper loop): %s", ex)
+        self.consumer.commit(asynchronous=False)
+        self.stats["rows"] += len(events)
+        self.stats["files"] += 1
+        return len(events)
+
+    def step(self, timeout=0.5):
+        """One poll + maybe one flush. Returns rows written. Raises when the Parquet write fails (batch is kept)."""
+        msgs = self.consumer.consume(num_messages=self.poll_batch, timeout=timeout)
+        consumed = False
+        for m in msgs:
+            if m.error():
+                if m.error().code() != PARTITION_EOF:
+                    log.error("consumer error: %s", m.error())
+                continue
+            consumed = True
+            ev = self.decode(m.value())
+            if ev is None:
+                self.stats["malformed"] += 1
+                continue
+            eid = ev.event_id
+            if eid in self._seen or eid in self._pending_ids:
+                self.stats["duplicates"] += 1
+                continue
+            self._pending_ids.add(eid)
+            self._pending.append(ev)
+            if self._first is None:
+                self._first = self.clock()
+        if self._pending and (len(self._pending) >= self.max_events or self.clock() - self._first >= self.max_age):
+            try:
+                return self._flush()
+            except Exception:
+                self.stats["write_errors"] += 1
+                raise
+        if consumed and not self._pending:
+            self.consumer.commit(asynchronous=False)    # only malformed/duplicate messages were read
+        return 0
+
+    def close(self):
+        if self._pending:
+            try:
+                self._flush()
+            except Exception as ex:
+                log.error("final flush failed (batch will be redelivered): %s", ex)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [raw-archive-writer] %(levelname)s %(message)s")
+    brokers = os.environ.get("GHOST_BROKERS", "redpanda:9092")
+    topics = [os.environ.get("GHOST_TOPIC_STANDARD", "ghost.events.v2"),
+              os.environ.get("GHOST_TOPIC_CRITICAL", "ghost.events.critical.v2")]
+    group = os.environ.get("GHOST_ARCHIVE_RAW_GROUP", "ghost-archive-v1-raw")
+    seed_groups = {topics[0]: os.environ.get("GHOST_SEED_GROUP_STANDARD", "ghost-store-v1-standard"),
+                   topics[1]: os.environ.get("GHOST_SEED_GROUP_CRITICAL", "ghost-store-v1-critical")}
+    root = os.environ.get("GHOST_ARCHIVE_ROOT", "/data/parquet")
+    os.environ.setdefault("GHOST_CH_TIMEOUT", "10")
+    sys.path.insert(0, "/app/db")
+    import event_sink
+    from confluent_kafka import Consumer, TopicPartition
+    from ghost_events import decode, to_pipeline_event, Deduper  # noqa: F401  (Deduper kept for parity)
+
+    def on_assign(c, parts):
+        tps = [(p.topic, p.partition) for p in parts]
+        own = {(t.topic, t.partition): t.offset for t in c.committed(parts, timeout=10)}
+        seed = {}
+        for topic, sg in seed_groups.items():
+            ps = [TopicPartition(t, p) for (t, p) in tps if t == topic]
+            if not ps:
+                continue
+            probe = Consumer({"bootstrap.servers": brokers, "group.id": sg, "enable.auto.commit": False})
+            try:
+                for t in probe.committed(ps, timeout=10):
+                    seed[(t.topic, t.partition)] = t.offset
+            finally:
+                probe.close()
+        chosen = choose_offsets(tps, own, seed)
+        for p in parts:
+            o = chosen[(p.topic, p.partition)]
+            if o is not None:
+                p.offset = o
+        log.info("assigned %s; starting offsets %s", [(p.topic, p.partition) for p in parts],
+                 {"%s/%d" % k: v for k, v in chosen.items()})
+        c.assign(parts)
+
+    c = Consumer({"bootstrap.servers": brokers, "group.id": group, "enable.auto.commit": False,
+                  "auto.offset.reset": os.environ.get("GHOST_ARCHIVE_OFFSET_RESET", "latest"),
+                  "max.poll.interval.ms": 900000})
+    c.subscribe(topics, on_assign=on_assign)
+    w = RawArchiveWriter(c, root, event_sink, decode, to_pipeline_event,
+                         max_events=int(os.environ.get("GHOST_ARCHIVE_MAX_EVENTS", "5000")),
+                         max_age=float(os.environ.get("GHOST_ARCHIVE_MAX_AGE", "20")))
+    stop = []
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    signal.signal(signal.SIGINT, lambda *_: stop.append(1))
+    log.info("raw archive writer started: topics=%s group=%s root=%s", topics, group, root)
+    last = time.monotonic()
+    try:
+        while not stop:
+            try:
+                w.step()
+            except Exception as ex:
+                log.error("batch failed, will be retried: %s", ex)
+                time.sleep(2)
+            if time.monotonic() - last >= 30:
+                last = time.monotonic()
+                log.info("stats %s", w.stats)
+    finally:
+        w.close()
+        c.close()
+        log.info("raw archive writer stopped: %s", w.stats)
+
+
+if __name__ == "__main__":
+    main()

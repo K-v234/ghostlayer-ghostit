@@ -1,0 +1,129 @@
+import glob, json, os, sys, tempfile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pyarrow.parquet as pq
+import raw_archive_writer as RW
+
+ok = 0
+def check(c, m):
+    global ok
+    assert c, "FAIL: " + m
+    ok += 1
+
+class Err:
+    def __init__(s, code): s._c = code
+    def code(s): return s._c
+class Msg:
+    def __init__(s, v=None, err=None): s._v, s._e = v, err
+    def value(s): return s._v
+    def error(s): return s._e
+class Ev:
+    def __init__(s, d): s.d = d; s.event_id = d["event_id"]; s.tenant_id = d.get("tenant", "t1")
+def decode(raw):
+    try:
+        return Ev(json.loads(raw))
+    except Exception:
+        return None
+def to_event(ev):
+    d = {k: v for k, v in ev.d.items() if k not in ("event_id", "tenant")}
+    d["_archived"] = True
+    return d
+class Consumer:
+    def __init__(s, batches): s.b = list(batches); s.commits = 0
+    def consume(s, num_messages, timeout): return s.b.pop(0) if s.b else []
+    def commit(s, asynchronous=False): s.commits += 1
+class Sink:
+    def __init__(s): s.calls = []; s.fail = False
+    def ship_written(s, root, path, events):
+        if s.fail: raise RuntimeError("clickhouse down")
+        s.calls.append((root, path, list(events)))
+class Clock:
+    def __init__(s, t=1795500000.0): s.t = t
+    def __call__(s): return s.t
+def m(i, **kw):
+    d = {"event_id": "e%d" % i, "pid": 10 + i, "comm": "bash", "type": "open", "file": "/tmp/x%d" % i, "ts": 5, "machine_id": "vm-test"}
+    d.update(kw); return Msg(json.dumps(d).encode())
+def rows(root):
+    out = []
+    for f in sorted(glob.glob(root + "/**/*.parquet", recursive=True)):
+        out += pq.read_table(f).to_pylist()
+    return out
+
+# ---- batch, layout, enrichment
+r = tempfile.mkdtemp(); sink = Sink(); clk = Clock()
+c = Consumer([[m(1), m(2, score=77), m(3, file="/etc/shadow"), m(4, file="/home/a/.ssh/id_rsa", tenant="t2")]])
+w = RW.RawArchiveWriter(c, r, sink, decode, to_event, clock=clk, max_events=4)
+check(w.step() == 4, "flushes when max_events reached")
+files = glob.glob(r + "/**/*.parquet", recursive=True)
+check(len(files) == 1 and "/alerts/" not in files[0] and "/2026/11/" in files[0], "one raw file in YYYY/MM/DD/HH, not under alerts: %s" % files)
+R = rows(r)
+check([x["id"] for x in R] == sorted(set(x["id"] for x in R)), "ids strictly increasing")
+check(all(x["received_at"] == 1795500000 for x in R), "received_at = write time")
+check(R[0]["score"] == 10 and R[1]["score"] == 77, "default score 10, sensor score kept")
+check([x["dpdp_pii_flag"] for x in R] == [False, False, True, True], "pii flag by path")
+check(all(x["comm"] == "bash" and x["type"] == "open" for x in R), "fields carried")
+ev = sink.calls[0][2]
+check([e["customer_id"] for e in ev] == ["t1", "t1", "t1", "t2"], "customer_id from the event tenant")
+check(all(e["host"] == "linux" and e["machine_id"] == "vm-test" and "_archived" not in e for e in ev), "host/machine; internal tag stripped")
+check(c.commits == 1, "committed once after the write")
+
+# ---- thresholds
+r = tempfile.mkdtemp(); sink = Sink(); clk = Clock(); c = Consumer([[m(1), m(2)], [], []])
+w = RW.RawArchiveWriter(c, r, sink, decode, to_event, clock=clk, max_events=10, max_age=20)
+check(w.step() == 0 and c.commits == 0 and not glob.glob(r + "/**/*.parquet", recursive=True), "below thresholds: nothing written or committed")
+clk.t += 21
+check(w.step() == 2 and c.commits == 1, "age threshold flushes and commits")
+
+# ---- duplicates
+r = tempfile.mkdtemp(); sink = Sink(); c = Consumer([[m(1), m(1), m(2)], [m(2), m(3)]])
+w = RW.RawArchiveWriter(c, r, sink, decode, to_event, clock=Clock(), max_events=2)
+w.step(); w.step(); w.close()
+check(len(rows(r)) == 3 and w.stats["duplicates"] == 2, "duplicates dropped within and across batches %s" % w.stats)
+
+# ---- malformed
+r = tempfile.mkdtemp(); c = Consumer([[Msg(b"garbage"), Msg(None, Err(RW.PARTITION_EOF))]])
+w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=Clock())
+w.step()
+check(w.stats["malformed"] == 1 and c.commits == 1 and not rows(r), "malformed-only batch is committed, no file")
+c = Consumer([[Msg(None, Err(RW.PARTITION_EOF))]]); w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=Clock()); w.step()
+check(c.commits == 0, "EOF alone does not commit")
+
+# ---- write failure keeps the batch, no commit, no forgetting
+r = tempfile.mkdtemp(); sink = Sink(); c = Consumer([[m(1), m(2)], []])
+w = RW.RawArchiveWriter(c, r, sink, decode, to_event, clock=Clock(), max_events=2)
+orig = RW.write_parquet
+def boom(*a, **k): raise OSError("disk full")
+RW.write_parquet = boom
+try:
+    w.step(); check(False, "write error must raise")
+except OSError:
+    pass
+check(c.commits == 0 and w.stats["write_errors"] == 1, "no commit on write failure")
+RW.write_parquet = orig
+check(w.step() == 2 and c.commits == 1 and len(rows(r)) == 2, "retried batch written once")
+w.step()
+check(len(rows(r)) == 2, "no duplicate after retry")
+
+# ---- sink failure contained
+r = tempfile.mkdtemp(); sink = Sink(); sink.fail = True; c = Consumer([[m(1)]])
+w = RW.RawArchiveWriter(c, r, sink, decode, to_event, clock=Clock(), max_events=1)
+check(w.step() == 1 and w.stats["ship_errors"] == 1 and c.commits == 1 and len(rows(r)) == 1, "ship failure does not lose or block")
+
+# ---- ids unique across files
+r = tempfile.mkdtemp(); c = Consumer([[m(1)], [m(2)], [m(3)]]); clk = Clock()
+w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=clk, max_events=1)
+w.step(); w.step(); w.step()
+ids = [x["id"] for x in rows(r)]
+check(len(set(ids)) == 3 and len(glob.glob(r + "/**/*.parquet", recursive=True)) == 3, "unique ids and file names even at the same clock tick")
+
+# ---- close flushes pending
+r = tempfile.mkdtemp(); c = Consumer([[m(1)]]); w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=Clock(), max_events=100)
+w.step(); w.close()
+check(len(rows(r)) == 1 and c.commits == 1, "close writes and commits what is pending")
+
+# ---- starting offsets
+T = [("a", 0), ("a", 1), ("b", 2)]
+o = RW.choose_offsets(T, {("a", 0): 50, ("a", 1): -1001}, {("a", 0): 10, ("a", 1): 7, ("b", 2): 99})
+check(o == {("a", 0): 50, ("a", 1): 7, ("b", 2): 99}, "own offset wins, otherwise the storage lane's, %r" % o)
+check(RW.choose_offsets([("a", 5)], {}, {}) == {("a", 5): None}, "neither known -> default reset")
+check(RW.choose_offsets([("a", 0)], {("a", 0): 0}, {("a", 0): 9}) == {("a", 0): 0}, "own offset 0 is valid and is kept")
+print("ALL %d CHECKS OK" % ok)
