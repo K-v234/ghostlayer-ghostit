@@ -51,7 +51,15 @@ atk_fork = [ev("bash", "lsm_open", "x", ts=1), ev("bash", "exec", "/usr/bin/cat"
             ev("cat", "read", "/etc/passwd", ts=3), ev("cat", "read", "/etc/shadow", ts=4), ev("cat", "read", "/etc/sudoers", ts=5)]
 check(ids(R.check_sequence(atk_fork)) == ["R009", "R011"], "fork + exec of a non-account tool is still caught %r" % ids(R.check_sequence(atk_fork)))
 late_swap = [ev("bash", "exec", "/usr/bin/sudo", ts=1), ev("sudo", "read", "/etc/passwd", ts=2), ev("bash", "read", "/etc/shadow", ts=3),
-             ev("bash", "read", "/etc/sudoers", ts=4)]
+             ev("bash", "read", "/etc/sudoers", ts=4), ev("bash", "read", "/home/a/.ssh/id_rsa", ts=5)]
 check("R011" in ids(R.check_sequence(late_swap)), "events after exec from a non-account comm are not exempt %r" % ids(R.check_sequence(late_swap)))
 check(ids(R.check_sequence([ev("sudo", "exec", "/usr/bin/sudo", ts=1)])) == [], "exec-only sequence")
+
+# ---- real sensor order: parent-named loader events, then the program's own events, exec event (comm of parent) arrives late
+real = [ev("bash", "lsm_open", "sudo", ts=1), ev("bash", "lsm_open", "ld-linux-x86-64.so.2", ts=2), ev("sudo", "open", "/etc/ld.so.cache", ts=3),
+        ev("sudo", "read", "/etc/passwd", ts=4), ev("sudo", "read", "/etc/sudoers", ts=5), ev("sudo", "read", "/etc/group", ts=6),
+        ev("sudo", "read", "/etc/shadow", ts=7), ev("bash", "exec", "/usr/bin/sudo", ts=8)]
+check(ids(R.check_sequence(real)) == [], "sudo with late exec event and bash loader events is expected %r" % ids(R.check_sequence(real)))
+split = [ev("sudo", "read", "/etc/passwd", ts=1), ev("bash", "read", "/etc/shadow", ts=2), ev("sudo", "read", "/etc/sudoers", ts=3)]
+check("R009" not in ids(R.check_sequence(split)), "account files read by an account tool are not combined with another comm's read")
 print("ALL %d CHECKS OK" % ok)

@@ -239,12 +239,10 @@ def check_sequence(events: list[dict]) -> list[Detection]:
     files  = [e.get("file")  or "" for e in events]
     # Standard account tools (PAM helper, sudo, passwd ...) legitimately read the account files. Only when EVERY event
     # of this process comes from one of them are those files ignored; a process that turns into anything else is not exempt.
-    # Events before the first exec carry the PARENT's name (a forked child is still "bash" until it execs), so only the
-    # events after the first exec describe the program that is really running.
-    _x = next((i for i, t in enumerate(types) if t == "exec"), -1)
-    _run = (comms[_x + 1:] or comms[_x:]) if _x >= 0 else comms
-    if _run and all((c or "") in ACCOUNT_TOOLS for c in _run):
-        files = ["" if any(x in f for x in EXPECTED_ACCOUNT_FILES) else f for f in files]
+    # Standard account tools (PAM helper, sudo, passwd ...) legitimately read the account files. The exemption is per event:
+    # only a read whose OWN comm is an account tool is ignored, so a forked child that still carries its parent's name
+    # (loader events) does not block it, and any other comm reading these files is still judged.
+    files = ["" if ((c or "") in ACCOUNT_TOOLS and any(x in f for x in EXPECTED_ACCOUNT_FILES)) else f for c, f in zip(comms, files)]
 
     # R009 — Reconnaissance pattern: open passwd + open shadow + exec shell
     if ("/etc/passwd" in files and
