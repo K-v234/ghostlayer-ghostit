@@ -2361,6 +2361,13 @@ def main():
 
             log.warning(f"Parquet-based event ID seed failed: {ex}")
 
+    # Never start below the clock base: a seed taken from a store that lags the newest rows (shipped Parquet, catalogue)
+    # would re-issue ids already used in ClickHouse after a restart (25 Nov: 2,000 colliding ids from one restart).
+    _floor = int(time.time() * 1000) << 10
+    if EVENT_SEQ < _floor:
+        log.info(f"Event ID raised to the clock floor: {EVENT_SEQ} -> {_floor}")
+        EVENT_SEQ = _floor
+
     threading.Thread(target=_flush_loop, daemon=True).start()
     threading.Thread(target=_retention_cleanup, daemon=True).start()
     try:
