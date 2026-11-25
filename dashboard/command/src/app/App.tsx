@@ -1,10 +1,12 @@
 import { Suspense, lazy } from "react";
-import { createHashRouter, RouterProvider } from "react-router-dom";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createHashRouter, Navigate, RouterProvider } from "react-router-dom";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { Login } from "../features/auth/Login";
 import { useSession } from "../stores/session";
 import { Shell } from "./Shell";
 import { Pending } from "../features/pending/Pending";
+import { api } from "../lib/api";
+import type { Me } from "../lib/types";
 
 const lazyNamed = <T extends Record<string, React.ComponentType<any>>>(f: () => Promise<T>, k: keyof T) => lazy(async () => ({ default: (await f())[k] }));
 const CommandCentre = lazyNamed(() => import("../features/command/CommandCentre"), "CommandCentre");
@@ -13,12 +15,22 @@ const Endpoints = lazyNamed(() => import("../features/endpoints/Endpoints"), "En
 const Defence = lazyNamed(() => import("../features/defence/Defence"), "Defence");
 const Trust = lazyNamed(() => import("../features/trust/Trust"), "Trust");
 const Collective = lazyNamed(() => import("../features/collective/Collective"), "Collective");
+const Operator = lazyNamed(() => import("../features/operator/Operator"), "Operator");
 
 const wrap = (el: JSX.Element) => <Suspense fallback={<p className="empty" role="status">Loading…</p>}>{el}</Suspense>;
 
+// Platform operators have no customer data: they land on the Operator workspace, tenant users on the Command Centre.
+function Home() {
+  const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/v2/me"), staleTime: 5 * 60_000 });
+  if (me.isLoading) return <p className="empty" role="status">Loading…</p>;
+  if (me.data?.role === "operator") return <Navigate to="/operator" replace />;
+  return wrap(<CommandCentre />);
+}
+
 export const routes = [{
   path: "/", element: <Shell />, children: [
-    { index: true, element: wrap(<CommandCentre />) },
+    { index: true, element: <Home /> },
+    { path: "operator", element: wrap(<Operator />) },
     { path: "investigation", element: wrap(<Investigation />) },
     { path: "endpoints", element: wrap(<Endpoints />) },
     { path: "defence", element: wrap(<Defence />) },

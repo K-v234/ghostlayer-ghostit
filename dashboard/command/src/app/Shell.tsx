@@ -7,9 +7,10 @@ import type { Me } from "../lib/types";
 import { useLive, useSession } from "../stores/session";
 
 export const WORKSPACES = [
-  { to: "/", label: "Command Centre", end: true },
-  { to: "/investigation", label: "Investigation Studio" },
-  { to: "/endpoints", label: "Endpoint Intelligence" },
+  { to: "/operator", label: "Operator", operatorOnly: true },
+  { to: "/", label: "Command Centre", end: true, tenantOnly: true },
+  { to: "/investigation", label: "Investigation Studio", tenantOnly: true },
+  { to: "/endpoints", label: "Endpoint Intelligence", tenantOnly: true },
   { to: "/deception", label: "Deception Operations" },
   { to: "/defence", label: "Autonomous Defence" },
   { to: "/collective", label: "Collective Intelligence", operatorOnly: true },
@@ -48,7 +49,7 @@ export function Shell() {
     <div className="shell">
       <nav aria-label="Workspaces">
         <div className="brand">Ghost Command</div>
-        {WORKSPACES.filter((w) => !w.operatorOnly || me.data?.role === "operator").map((w) => (
+        {WORKSPACES.filter((w) => (!w.operatorOnly || me.data?.role === "operator") && !(w.tenantOnly && me.data?.role === "operator")).map((w) => (
           <NavLink key={w.to} to={w.to} end={w.end} className={({ isActive }) => (isActive ? "active" : "")}>{w.label}</NavLink>
         ))}
         <div className="nav-foot">
