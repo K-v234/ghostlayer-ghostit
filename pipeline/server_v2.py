@@ -1371,14 +1371,7 @@ def dna_check(comm: str, parent_comm: str, event_type: str = "", path: str = "")
     """Check if this process instance's behavior (esp. parent lineage)
     is consistent with comm's established trusted profile -- detects
     masquerading regardless of how convincing the filename is."""
-    import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
-    try:
-        from behavioral_dna import BehavioralDNA
-    except ImportError:
-        _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
-        from behavioral_dna import BehavioralDNA
-    return JSONResponse(BehavioralDNA().check_masquerade(comm, parent_comm, event_type, path))
+    return JSONResponse(_behavioral_dna().check_masquerade(comm, parent_comm, event_type, path))
 @app.post("/active-deception/inject")
 def deception_inject(entity_id: str, context_hint: str, cortex_score: float):
     """Generate fresh, contextually-relevant fake data for a
@@ -1570,6 +1563,61 @@ def temporal_memory_recurring(min_count: int = Query(2, ge=1), limit: int = Quer
     return JSONResponse({"recurring_patterns": tm.get_recurring(min_count, limit)})
 
 
+import gc as _gc
+_GC_T = {"start": 0.0}
+_GC_ACC = {0: [0, 0.0], 1: [0, 0.0], 2: [0, 0.0]}
+
+
+def _gc_cb(phase, info):
+    if phase == "start":
+        _GC_T["start"] = time.perf_counter()
+    else:
+        a = _GC_ACC[info.get("generation", 0)]
+        a[0] += 1
+        a[1] += time.perf_counter() - _GC_T["start"]
+
+
+def _gc_report_loop():
+    last = {g: (0, 0.0) for g in _GC_ACC}
+    while True:
+        time.sleep(30)
+        parts = []
+        for g in sorted(_GC_ACC):
+            n, t = _GC_ACC[g]
+            parts.append(f"gen{g}: {n - last[g][0]} runs {t - last[g][1]:.2f}s")
+            last[g] = (n, t)
+        log.info("[gc] last 30s -> " + ", ".join(parts))
+
+
+if os.environ.get("GHOST_GC_STATS", "1") == "1":
+    _gc.callbacks.append(_gc_cb)
+    __import__("threading").Thread(target=_gc_report_loop, daemon=True, name="gc-stats").start()
+
+
+_CORTEX_SINGLETON = None
+_CORTEX_INIT_LOCK = __import__("threading").Lock()
+
+
+def _cortex_singleton():
+    """One Cortex (one DuckDB connection, one schema init) for the process. risk.compute_risk built a new
+    Cortex() on every /cortex/contribute call; Cortex.contribute/get_score hold their own lock."""
+    global _CORTEX_SINGLETON
+    if _CORTEX_SINGLETON is None:
+        with _CORTEX_INIT_LOCK:
+            if _CORTEX_SINGLETON is None:
+                import sys as _sys
+                if "/app/causal-engine" not in _sys.path:
+                    _sys.path.insert(0, "/app/causal-engine")
+                try:
+                    from cortex import Cortex
+                except ImportError:
+                    _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
+                    from cortex import Cortex
+                _CORTEX_SINGLETON = Cortex()
+    return _CORTEX_SINGLETON
+
+
+
 @app.post("/cortex/contribute")
 def cortex_contribute(pid: int, pillar: str, reason: str):
     """
@@ -1589,10 +1637,11 @@ def cortex_contribute(pid: int, pillar: str, reason: str):
     before the split, verified via a real end-to-end call plus the
     full regression suite.
     """
-    from risk import compute_risk
+    cortex = _cortex_singleton()
+    from cortex import CortexContribution
     from correlation import check_curiosity, observe_world_model
     from decision import decide_and_act
-    result = compute_risk(pid, pillar, reason)
+    result = cortex.contribute(CortexContribution(f"pid:{pid}", pillar, reason))
     check_curiosity(pid, pillar, result["score"], result["distinct_pillars"])
     observe_world_model(pid, pillar)
     decide_and_act(pid, pillar, reason, result)
