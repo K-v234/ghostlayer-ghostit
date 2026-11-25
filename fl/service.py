@@ -179,12 +179,22 @@ def _hexfile(path):
     return open(path).read().strip()
 
 
+def check_privacy_mode(mode, allow_none=False):
+    """Differential privacy on every round is a product requirement (Tech Spec 10.2): 'none' only with an explicit test flag."""
+    if mode not in ("central", "none"):
+        raise SystemExit("FL_PRIVACY must be 'central' or 'none', got %r" % (mode,))
+    if mode == "none" and not allow_none:
+        raise SystemExit("refusing to start: FL_PRIVACY=none disables differential privacy (set FL_ALLOW_NO_PRIVACY=1 only for benchmarks)")
+    return mode
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [fl] %(levelname)s %(message)s")
     env = os.environ.get
     ds, sig = refstore.load(env("FL_REFERENCE_FILE", "/etc/ghostit/secrets/fl/reference.npz"))
     fed = Server(model.Spec(int(ds.X.shape[1]), int(env("FL_HIDDEN", 8))), ds, sig, _hexfile(env("FL_REFERENCE_PUB_FILE", "/etc/ghostit/secrets/fl/reference.pub")),
                  _hexfile(env("FL_MODEL_KEY_FILE", "/etc/ghostit/secrets/fl/model.key")))
+    check_privacy_mode(env("FL_PRIVACY", "central"), env("FL_ALLOW_NO_PRIVACY", "") == "1")
     fed.init_model()
     pki = env("FL_PKI_DIR", "/etc/ghostit/secrets/pki")
     rd = lambda n: open(os.path.join(pki, n), "rb").read()
