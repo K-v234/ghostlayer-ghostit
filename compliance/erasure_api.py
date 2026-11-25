@@ -61,11 +61,28 @@ class _Ch:
         return cls(os.environ.get("GHOST_CH_HOST", "clickhouse"), os.environ.get("GHOST_CH_PORT", "8123"), os.environ.get("GHOST_CH_USER", "ghostit"), pw,
                    os.environ.get("GHOST_CH_DATABASE") or os.environ.get("GHOST_CH_DB", "ghostit"), int(os.environ.get("GHOST_CH_ERASE_TIMEOUT", "900")))
 
+    ATTEMPTS, BACKOFF = 3, (1.0, 3.0)   # transient 5xx / connection errors only; both calls are safe to repeat
+
     def _post(self, sql):
         req = urllib.request.Request(self.url, data=sql.encode(), method="POST",
                                      headers={"X-ClickHouse-User": self.user, "X-ClickHouse-Key": self.password, "X-ClickHouse-Database": self.db})
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:
-            return r.read().decode()
+        import time
+        last = None
+        for attempt in range(self.ATTEMPTS):
+            try:
+                with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                    return r.read().decode()
+            except urllib.error.HTTPError as ex:
+                if ex.code < 500:
+                    raise
+                last = ex
+            except (urllib.error.URLError, ConnectionError) as ex:
+                if isinstance(getattr(ex, "reason", None), TimeoutError):
+                    raise                                              # a timed-out 900 s delete is not retried blindly
+                last = ex
+            if attempt < self.ATTEMPTS - 1:
+                time.sleep(self.BACKOFF[min(attempt, len(self.BACKOFF) - 1)])
+        raise last
 
     def command(self, sql): self._post(sql)
     def scalar(self, sql): return self._post(sql + " FORMAT TabSeparated").strip().split("\n")[0]
@@ -119,6 +136,23 @@ class ErasureAPI:
         with self._conn() as con:
             cs.start_erasure(con, r.__dict__)
         log.info(f"Erasure requested: {r.erasure_id} for customer {customer_id}")
+        total, detail = self._execute_erasure(r)
+        return self._complete(r.erasure_id, total, detail)
+
+    def create_erasure(self, customer_id: str) -> ErasureRecord:
+        """Step 1 of the two-person flow: validates and records the erasure as pending, runs nothing."""
+        check_customer_id(customer_id)
+        r = ErasureRecord(
+            erasure_id=str(uuid.uuid4()), customer_id=customer_id,
+            requested_at=_now(), completed_at=None,
+            rows_deleted=0, status="pending")
+        with self._conn() as con:
+            cs.start_erasure(con, r.__dict__)
+        log.info(f"Erasure created (awaiting execution): {r.erasure_id} for customer {customer_id}")
+        return r
+
+    def run_erasure(self, r: ErasureRecord) -> ErasureRecord:
+        """Step 2: runs an erasure created by create_erasure (after the second operator approved)."""
         total, detail = self._execute_erasure(r)
         return self._complete(r.erasure_id, total, detail)
 
