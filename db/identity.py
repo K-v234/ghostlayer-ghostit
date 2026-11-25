@@ -5,6 +5,7 @@ transaction. Passwords are hashed with scrypt (standard library); nothing here e
 CLI (run inside a service container that can reach PostgreSQL):
   python3 identity.py bootstrap <username>       first platform admin (password from GHOST_BOOTSTRAP_PASSWORD or prompt)
   python3 identity.py create-tenant <id> <name>
+  python3 identity.py add-operator <username>   second/additional platform operator (password from GHOST_NEW_PASSWORD or prompt)
   python3 identity.py add-user <username> <tenant_id> <role>   (password from GHOST_NEW_PASSWORD or prompt)
   python3 identity.py set-password <username>    new password (GHOST_NEW_PASSWORD or prompt); clears lockout; audited
   python3 identity.py selftest                   exercises everything inside a transaction that is rolled back
@@ -294,6 +295,13 @@ def main(argv):
         with _connect() as conn:
             create_tenant(conn, argv[2], argv[3], "cli")
         print("tenant created: " + argv[2])
+        return 0
+    if len(argv) == 3 and argv[1] == "add-operator":
+        pw = _password("GHOST_NEW_PASSWORD", "password for %s: " % argv[2])
+        with _connect() as conn:
+            uid = create_user(conn, argv[2], pw, None, ["platform_admin"], "cli")      # platform operator: no tenant
+            audit(conn, "operator_added", "cli", None, argv[2])
+        print("platform operator created: " + argv[2])
         return 0
     if len(argv) == 5 and argv[1] == "add-user":
         pw = _password("GHOST_NEW_PASSWORD", "password for %s: " % argv[2])
