@@ -108,7 +108,7 @@ def get_redis():
 
 
 
-def redis_publish(events):
+def _redis_publish_full(events):
 
     r = get_redis()
 
@@ -693,6 +693,30 @@ def insert_batch(events):
         _flush_pending.extend(enriched)
     redis_publish(enriched)
     return len(enriched)
+
+def redis_publish(events):
+    """Detection only uses these streams as a wakeup signal (detection/engine.py _wait_for_trigger ignores the payload),
+    so publish at most one tiny entry per stream per batch instead of one JSON-encoded entry per event.
+    GHOST_REDIS_FULL_PAYLOAD=1 restores the old per-event publishing."""
+    if os.environ.get("GHOST_REDIS_FULL_PAYLOAD", "") == "1":
+        return _redis_publish_full(events)
+    if not events:
+        return
+    r = get_redis()
+    if r is None:
+        return
+    try:
+        crit = any(bool(e.get("alert")) or e.get("score", 0) >= 80 for e in events)
+        std = any(not (bool(e.get("alert")) or e.get("score", 0) >= 80) for e in events)
+        pipe = r.pipeline(transaction=False)
+        if crit:
+            pipe.xadd(STREAM_CRITICAL, {"wake": "1"}, maxlen=STREAM_MAXLEN, approximate=True)
+        if std:
+            pipe.xadd(STREAM_STANDARD, {"wake": "1"}, maxlen=STREAM_MAXLEN, approximate=True)
+        pipe.execute()
+    except Exception as ex:
+        log.warning(f"Redis wake publish failed (events are safe in the topic/WAL/Parquet): {ex}")
+
 
 def get_duckdb():
     conn = duckdb.connect(":memory:")
