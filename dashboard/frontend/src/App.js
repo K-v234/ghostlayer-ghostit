@@ -839,6 +839,67 @@ function MSPConsolePanel({ token }) {
   );
 }
 
+function OperatorHome({ token }) {
+  const [d, setD] = useState({});
+  useEffect(() => {
+    let live = true;
+    const get = (key, url) => fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => r.ok ? r.json() : Promise.reject(r.status === 403 ? "no permission for this account" : `error ${r.status}`))
+      .then(j => { if (live) setD(p => ({ ...p, [key]: j })); }, e => { if (live) setD(p => ({ ...p, [key]: { error: String(e) } })); });
+    const load = () => {
+      get("tenants", `${API}/msp/customers`);
+      get("healing", `${API}/v2/healing/overview`);
+      get("fl", `${API}/v2/fl/overview`);
+    };
+    load();
+    const iv = setInterval(load, 15000);
+    return () => { live = false; clearInterval(iv); };
+  }, [token]);
+
+  const card = { background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.10)", borderRadius: 10, padding: 16, marginBottom: 16 };
+  const h = { margin: "0 0 10px", fontSize: 15, fontWeight: 600 };
+  const cell = { padding: "4px 12px 4px 0", textAlign: "left", fontSize: 13 };
+  const Pane = ({ title, x, children }) => (
+    <div style={card}>
+      <h3 style={h}>{title}</h3>
+      {!x ? <div style={{ opacity: 0.6 }}>Loading…</div> : x.error ? <div style={{ color: "#ff8c00" }}>{x.error}</div> : children}
+    </div>
+  );
+  const count = (arr, f) => (arr || []).filter(f).length;
+  const t = d.tenants, hl = d.healing, fl = d.fl;
+  return (
+    <div>
+      <div style={{ opacity: 0.7, marginBottom: 12, fontSize: 13 }}>
+        Platform operator view. Customer telemetry, alerts and endpoints are not available to operator accounts; sign in as a tenant user to see them.
+      </div>
+      <Pane title={`Tenants${t && t.customers ? ` (${t.total_customers})` : ""}`} x={t}>
+        <table><thead><tr><th style={cell}>Tenant</th><th style={cell}>Name</th><th style={cell}>Alerts</th><th style={cell}>Critical</th></tr></thead>
+          <tbody>{(t && t.customers || []).map(c => (
+            <tr key={c.customer_id}><td style={cell}>{c.customer_id}</td><td style={cell}>{c.name}</td>
+              <td style={cell}>{c.alert_count_24h}</td><td style={{ ...cell, color: c.critical_alerts > 0 ? "#ff4444" : undefined }}>{c.critical_alerts}</td></tr>
+          ))}</tbody></table>
+      </Pane>
+      <Pane title="Autonomous defence (GCRF)" x={hl}>
+        {hl && <div style={{ fontSize: 13, lineHeight: 1.8 }}>
+          Recoveries (latest 100): <b>{(hl.recoveries || []).length}</b> · Awaiting approval: <b style={{ color: (hl.awaiting_approval || []).length ? "#ff8c00" : undefined }}>{(hl.awaiting_approval || []).length}</b><br />
+          Capsules: <b>{(hl.capsules || []).length}</b> ({count(hl.capsules, c => c.revoked)} revoked) · Circuit breakers open: <b>{count(hl.breakers, b => b.state === "open")}</b> of {(hl.breakers || []).length}
+        </div>}
+      </Pane>
+      <Pane title="Collective intelligence (federated learning)" x={fl}>
+        {fl && <div style={{ fontSize: 13, lineHeight: 1.8 }}>
+          Participants: <b>{(fl.clients || []).length}</b> · Model versions: <b>{(fl.models || []).length}</b>{(fl.models || [])[0] ? ` (latest v${fl.models[0].model_version})` : ""}<br />
+          Rounds: <b>{(fl.rounds || []).length}</b>{(fl.rounds || [])[0] ? ` (latest #${fl.rounds[0].round_id}: ${fl.rounds[0].state})` : ""} · Refused updates: <b style={{ color: (fl.refusals || []).length ? "#ff8c00" : undefined }}>{(fl.refusals || []).length}</b>
+        </div>}
+      </Pane>
+    </div>
+  );
+}
+
+const OPERATOR_TABS = [
+  { id: "operator", label: "Operator", icon: "🧭" },
+  { id: "msp",      label: "MSP Console", icon: "🏢" },
+];
+
 const TABS = [
   { id: "overview",   label: "Overview",  icon: "🏠" },
   { id: "alerts",     label: "Alerts",    icon: "🚨" },
@@ -901,6 +962,15 @@ export default function App() {
   }, [addToast]);
 
   const sseStatus = useSSEAlerts(token, handleSSEAlert);
+  const [role, setRole] = useState(null);
+  useEffect(() => {
+    if (!token) { setRole(null); return; }
+    fetch(`${API}/v2/me`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => r.ok ? r.json() : null)
+      .then(j => { if (j && j.role) { setRole(j.role); if (j.role === "operator") setTab("operator"); } })
+      .catch(() => {});
+  }, [token]);
+  const activeTabs = role === "operator" ? OPERATOR_TABS : TABS;
   const handleLogin  = t => { setToken(t); localStorage.setItem("ghost_token", t); };
   const handleLogout = () => {
     fetch(`${API}/auth/logout`, { method: "POST", headers: { Authorization: `Bearer ${token}` } });
@@ -919,7 +989,7 @@ export default function App() {
         </div>
         <ThreatScore incidents={incidentData?.incidents} openCount={dashStats?.open_incidents} />
         <nav className="sidebar-nav">
-          {TABS.map(t => (
+          {activeTabs.map(t => (
             <button key={t.id} className={`nav-btn ${tab === t.id ? "active" : ""}`} onClick={() => setTab(t.id)}>
               <span className="nav-icon">{t.icon}</span>
               <span className="nav-label">{t.label}</span>
@@ -931,7 +1001,7 @@ export default function App() {
       </aside>
       <main className="main-content">
         <div className="content-header">
-          <div className="content-title">{TABS.find(t => t.id === tab)?.icon} {TABS.find(t => t.id === tab)?.label}</div>
+          <div className="content-title">{activeTabs.find(t => t.id === tab)?.icon} {activeTabs.find(t => t.id === tab)?.label}</div>
           <div className="header-stats">
             <span className="hs">Events: <b>{pipelineStats?.total?.toLocaleString() ?? "—"}</b></span>
             <span className="hs">Open: <b style={{ color: dashStats?.open_incidents > 0 ? "#ff8c00" : "#44cc44" }}>{dashStats?.open_incidents ?? "—"}</b></span>
@@ -954,6 +1024,7 @@ export default function App() {
           {tab === "living"     && <LivingIntelligencePanel />}
           {tab === "market"     && <MarketFeaturesPanel />}
           {tab === "msp"        && <MSPConsolePanel token={token} />}
+          {tab === "operator"   && <OperatorHome token={token} />}
         </div>
       </main>
     </div>
