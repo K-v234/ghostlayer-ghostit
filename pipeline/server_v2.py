@@ -1110,17 +1110,50 @@ def health():
     return {"status": "ok", "time": datetime.utcnow().isoformat(),
             "hot_buffer": len(HOT_BUFFER), "version": "2.0"}
 
-@app.get("/stats")
-def stats_endpoint():
-    with HOT_LOCK:
-        hot = list(HOT_BUFFER)
+# Polled dashboard routes recompute at most once per TTL (the full hot buffer was copied/sorted per request, under the
+# ingest lock for /stats, and /stats ran a DuckDB COUNT over the whole old store every time).
+_TTL_CACHE = {}
+_TTL_LOCK = threading.Lock()
+_LEGACY_TOTAL = {"t": 0.0, "v": None}
+
+
+def _ttl_cached(key, ttl, fn):
+    now = time.monotonic()
+    with _TTL_LOCK:
+        hit = _TTL_CACHE.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+    value = fn()                       # an exception is not cached
+    with _TTL_LOCK:
+        if len(_TTL_CACHE) > 256:
+            _TTL_CACHE.clear()
+        _TTL_CACHE[key] = (now, value)
+    return value
+
+
+def _legacy_total():
+    now = time.monotonic()
+    if _LEGACY_TOTAL["v"] is not None and now - _LEGACY_TOTAL["t"] < 60:
+        return _LEGACY_TOTAL["v"]
     try:
         conn = get_duckdb()
-        row = conn.execute("SELECT COUNT(*) FROM events_all").fetchone()
-        total = row[0] + len(hot)
+        v = conn.execute("SELECT COUNT(*) FROM events_all").fetchone()[0]
         conn.close()
     except Exception:
-        total = len(hot)
+        return None
+    _LEGACY_TOTAL["t"], _LEGACY_TOTAL["v"] = now, v
+    return v
+
+
+@app.get("/stats")
+def stats_endpoint():
+    return _ttl_cached(("stats",), 2.0, _stats_compute)
+
+
+def _stats_compute():
+    with HOT_LOCK:
+        hot = list(HOT_BUFFER)
+    total = (_legacy_total() or 0) + len(hot)
     return {
         "total": total,
         "alerts": sum(1 for e in hot if e.get("alert")),
@@ -2077,12 +2110,16 @@ def events_since(since_id: int = Query(0, ge=0), limit: int = Query(100, ge=1, l
 
 @app.get("/alerts")
 def list_alerts(limit: int = Query(100, ge=1, le=500)):
+    return JSONResponse(_ttl_cached(("alerts", limit), 2.0, lambda: _alerts_compute(limit)))
+
+
+def _alerts_compute(limit):
     with HOT_LOCK:
         events = [e for e in HOT_BUFFER if e.get("alert")]
     events.sort(key=lambda x: x.get("id", 0), reverse=True)
     events = events[:limit]
     result = hot_to_result(events)
-    return JSONResponse({"total": len(result), "alerts": result})
+    return {"total": len(result), "alerts": result}
 
 @app.get("/top")
 def top_processes(limit: int = Query(10, ge=1, le=50)):
@@ -2103,6 +2140,10 @@ def top_processes(limit: int = Query(10, ge=1, le=50)):
 
 @app.get("/top/detailed")
 def top_processes_detailed(limit: int = Query(50, ge=1, le=200)):
+    return JSONResponse(_ttl_cached(("topd", limit), 2.0, lambda: _top_detailed_compute(limit)))
+
+
+def _top_detailed_compute(limit):
     with HOT_LOCK:
         events = list(HOT_BUFFER)
     groups = defaultdict(list)
@@ -2117,7 +2158,7 @@ def top_processes_detailed(limit: int = Query(50, ge=1, le=200)):
             "last_seen": max((e.get("received_at",0) for e in evts), default=0),
             "event_types": len(set(e.get("type") or e.get("event_type") for e in evts)),
             "host": host})
-    return JSONResponse({"processes": processes})
+    return {"processes": processes}
 
 @app.get("/timeline")
 def event_timeline(minutes: int = Query(60, ge=1, le=1440)):
