@@ -252,13 +252,42 @@ class BehavioralAIEngine:
         return f"{comm}:{uid}"
 
     def _forward(self, alert: BehavioralAlert):
-        """Forward alert to Ghost IT pipeline."""
+        """Queue the alert for a background sender. Never blocks the detection loop:
+        a slow or refusing pipeline used to stall every cycle for up to 2 s per alert."""
         payload = (json.dumps([alert.to_event()]) + "\n").encode()
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(2)
-            s.connect((self.pipeline_host, self.pipeline_port))
-            s.sendall(payload)
-            s.close()
-        except OSError as ex:
-            log.error(f"Pipeline unavailable: {ex}")
+        q = self.__dict__.get("_fwd_q")
+        if q is None:
+            import collections, threading
+            q = self._fwd_q = collections.deque(maxlen=5000)
+            self._fwd_dropped = 0
+            threading.Thread(target=self._fwd_loop, daemon=True, name="b001-forward").start()
+        if len(q) == q.maxlen:
+            self._fwd_dropped += 1   # bounded: the oldest queued copy is evicted (the alert itself is also published on the durable alert path)
+        q.append(payload)
+
+    def _fwd_loop(self):
+        import time as _t
+        q, last_err = self._fwd_q, 0.0
+        while True:
+            if not q:
+                _t.sleep(0.05)
+                continue
+            batch = []
+            while q and len(batch) < 200:
+                try:
+                    batch.append(q.popleft())
+                except IndexError:
+                    break
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(2)
+                s.connect((self.pipeline_host, self.pipeline_port))
+                s.sendall(b"".join(batch))
+                s.close()
+            except OSError as ex:
+                for b in reversed(batch):
+                    q.appendleft(b)
+                if _t.time() - last_err > 10:
+                    last_err = _t.time()
+                    log.error(f"Pipeline unavailable: {ex} (queued={len(q)} dropped={self._fwd_dropped}); retrying")
+                _t.sleep(1)

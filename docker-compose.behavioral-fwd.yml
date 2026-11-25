@@ -1,0 +1,4 @@
+services:
+  detection:
+    volumes:
+      - ./detection/behavioral/engine.py:/app/detection/behavioral/engine.py:ro

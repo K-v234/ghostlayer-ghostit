@@ -85,7 +85,7 @@ def main():
     try:
         while not stop["flag"]:
             try:
-                alerts.step()          # alerts first: they are few and must never wait behind telemetry
+                alerts.step(timeout=0.005)  # alerts first (5 ms poll: an empty 0.2 s poll capped the lane at ~5 loops/s): they are few and must never wait behind telemetry
                 process_once(src, fwd, stats)
             except (OSError, ValueError) as e:
                 log.error("forward failed (%s); exiting so the batch is read again", e)

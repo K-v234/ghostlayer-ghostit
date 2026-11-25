@@ -33,6 +33,9 @@ struct Inner {
     dead_lines: usize,              // acked records + marker lines still in the file
     compact_min: usize,
     max_live: usize,
+    max_bytes: usize,
+    live_bytes: usize,
+    sizes: VecDeque<usize>,
 }
 
 pub struct Outbox {
@@ -59,6 +62,13 @@ pub fn linux_boot_id() -> String {
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+}
+
+fn rec_size(r: &Record) -> usize { r.event.to_string().len() + r.boot_id.len() + 96 }
+
+/// Memory budget for queued standard events (GHOST_OUTBOX_MAX_MB, default 64).
+fn max_bytes_from_env() -> usize {
+    std::env::var("GHOST_OUTBOX_MAX_MB").ok().and_then(|v| v.parse::<usize>().ok()).filter(|v| *v > 0).unwrap_or(64) * 1024 * 1024
 }
 
 fn to_line(r: &Record) -> String {
@@ -115,6 +125,8 @@ impl Outbox {
         }
         recs.retain(|r| acked_hw.get(&r.boot_id).map_or(true, |hw| r.seq > *hw));
         let dead_lines = lines - recs.len();
+        let sizes: VecDeque<usize> = recs.iter().map(rec_size).collect();
+        let live_bytes: usize = sizes.iter().sum();
         let live_max = recs.iter().filter(|r| r.boot_id == boot_id).map(|r| r.seq).max().unwrap_or(0);
         let next_seq = (live_max.max(acked_hw.get(boot_id).copied().unwrap_or(0)) + 1).max(floor);
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
@@ -125,6 +137,7 @@ impl Outbox {
             inner: Mutex::new(Inner {
                 recs, next_seq, file, acked_hw, dead_lines,
                 compact_min: 20_000, max_live: 500_000,
+                max_bytes: max_bytes_from_env(), live_bytes, sizes,
             }),
             dropped: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
@@ -141,6 +154,8 @@ impl Outbox {
     pub fn rejected(&self) -> u64 { self.rejected.load(Ordering::Relaxed) }
     pub fn set_compact_threshold(&self, n: usize) { self.inner.lock().unwrap().compact_min = n; }
     pub fn set_max_live(&self, n: usize) { self.inner.lock().unwrap().max_live = n; }
+    pub fn set_max_bytes(&self, n: usize) { self.inner.lock().unwrap().max_bytes = n; }
+    pub fn live_bytes(&self) -> usize { self.inner.lock().unwrap().live_bytes }
 
     /// Durably stores the event (fsync before returning), returns its sequence number.
     pub fn push(&self, event: Value) -> std::io::Result<u64> {
@@ -152,7 +167,7 @@ impl Outbox {
     /// `sync()` - and dropped (counted, returns Ok(0)) when the outbox is at its cap.
     pub fn push_with(&self, event: Value, durable: bool) -> std::io::Result<u64> {
         let mut g = self.inner.lock().unwrap();
-        if !durable && g.recs.len() >= g.max_live {
+        if !durable && (g.recs.len() >= g.max_live || g.live_bytes >= g.max_bytes) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return Ok(0);
         }
@@ -169,6 +184,9 @@ impl Outbox {
         }
         g.next_seq += 1;
         let seq = rec.seq;
+        let sz = rec_size(&rec);
+        g.live_bytes += sz;
+        g.sizes.push_back(sz);
         g.recs.push_back(rec);
         drop(g);
         self.notify.notify_one();
@@ -191,7 +209,19 @@ impl Outbox {
     pub fn ack_through(&self, boot_id: &str, through: u64) -> std::io::Result<usize> {
         let mut g = self.inner.lock().unwrap();
         let before = g.recs.len();
-        g.recs.retain(|r| !(r.boot_id == boot_id && r.seq <= through));
+        {
+            let inner = &mut *g;
+            let old_r = std::mem::take(&mut inner.recs);
+            let old_s = std::mem::take(&mut inner.sizes);
+            for (r, sz) in old_r.into_iter().zip(old_s) {
+                if r.boot_id == boot_id && r.seq <= through {
+                    inner.live_bytes = inner.live_bytes.saturating_sub(sz);
+                } else {
+                    inner.recs.push_back(r);
+                    inner.sizes.push_back(sz);
+                }
+            }
+        }
         let removed = before - g.recs.len();
         let hw = g.acked_hw.entry(boot_id.to_string()).or_insert(0);
         if through > *hw {
