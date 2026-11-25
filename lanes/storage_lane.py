@@ -49,12 +49,37 @@ class Forwarder:
         return True
 
 
+SUPPLEMENTAL_PREFIXES = ("/tmp/", "/dev/shm/")
+
+
+def pipeline_needs(d, min_score=None):
+    """Which events the old pipeline's in-memory store still has a reader for (everything else is in ClickHouse/Parquet):
+    alerts (old dashboard /alerts), events the causal engine polls (score >= its MIN_SCORE of 40), and the /tmp and
+    /dev/shm file opens the detection supplemental poller reads. Same test as the pipeline's /events/file-opens."""
+    if os.environ.get("GHOST_STORE_FORWARD", "needed") == "all":
+        return True
+    if d.get("alert"):
+        return True
+    ms = int(os.environ.get("GHOST_STORE_FORWARD_MIN_SCORE", "40")) if min_score is None else min_score
+    try:
+        if (d.get("score") or 0) >= ms:
+            return True
+    except TypeError:
+        return True
+    if d.get("type") == "open" or d.get("event_type") == "open":
+        return (d.get("file") or d.get("path") or "").startswith(SUPPLEMENTAL_PREFIXES)
+    return False
+
+
 def process_once(src, fwd, stats):
     """One fetch+forward step. Raises OSError/ValueError when forwarding fails."""
     by_tenant = defaultdict(list)
     for ev in src.fetch_events():
         d = to_pipeline_event(ev)
         d["_archived"] = True  # persisted by the archive writer; the pipeline may keep it in its hot buffer only
+        if not pipeline_needs(d):
+            stats["filtered"] = stats.get("filtered", 0) + 1
+            continue
         by_tenant[ev.tenant_id].append(d)
     for tenant, events in by_tenant.items():
         if fwd.send(tenant, events):
@@ -79,7 +104,7 @@ def main():
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
-    stats = {"forwarded": 0, "no_key": 0}
+    stats = {"forwarded": 0, "no_key": 0, "filtered": 0}
     last, last_log = 0, time.time()
     log.info("storage lane running")
     try:
@@ -95,8 +120,8 @@ def main():
             sig = stats["forwarded"] + stats["no_key"]
             if sig != last and time.time() - last_log >= 10:
                 last, last_log = sig, time.time()
-                log.info("stats forwarded=%d dropped_no_key=%d duplicates=%d malformed=%d",
-                         stats["forwarded"], stats["no_key"], src.stats["duplicates"], src.stats["malformed"])
+                log.info("stats forwarded=%d filtered=%d dropped_no_key=%d duplicates=%d malformed=%d",
+                         stats["forwarded"], stats["filtered"], stats["no_key"], src.stats["duplicates"], src.stats["malformed"])
     finally:
         src.close()
         ac.close()
