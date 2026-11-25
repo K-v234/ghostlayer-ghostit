@@ -245,8 +245,32 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
         who = s.get("username") or "operator"
         with pg() as c:
             if body.decision == "approve":
+                # two-person rule: the first operator opens a pending approval, a DIFFERENT operator with approvals:decide completes it
+                import sys as _sys
+                if "/app/db" not in _sys.path:
+                    _sys.path.insert(0, "/app/db")
+                import repair_approval
+                row = c.execute("SELECT tenant_id, state FROM gcrf_recoveries WHERE recovery_id = %s FOR UPDATE", (rid,)).fetchone()
+                if not row or row["state"] != "awaiting_approval":
+                    raise HTTPException(409, "this repair is no longer awaiting approval")
+                uid = s.get("user_id")
+                try:
+                    pend = repair_approval.pending(c, rid)
+                    if pend is None:
+                        repair_approval.first_approval(c, row["tenant_id"], rid, uid)
+                        return {"recovery_id": rid, "state": "awaiting_second_approver", "first_approver": who,
+                                "needs": "a different platform operator with the approvals:decide permission"}
+                    repair_approval.second_approval(c, pend["approval_id"], uid)
+                except ValueError as ex:
+                    raise HTTPException(409, str(ex))
+                who = "%s + %s" % (pend["requested_by_name"], who)
                 n = c.execute("UPDATE gcrf_recoveries SET state = 'approved', approved_by = %s WHERE recovery_id = %s AND state = 'awaiting_approval'", (who, rid)).rowcount
             else:
+                import sys as _sys
+                if "/app/db" not in _sys.path:
+                    _sys.path.insert(0, "/app/db")
+                import repair_approval
+                repair_approval.cancel(c, rid, s.get("user_id"))
                 why = ("rejected by %s" % who) + (": " + body.note.strip() if body.note.strip() else "")
                 n = c.execute("UPDATE gcrf_recoveries SET state = 'aborted', approved_by = %s, reason = %s, finished_at = now() "
                               "WHERE recovery_id = %s AND state = 'awaiting_approval'", (who, why, rid)).rowcount
