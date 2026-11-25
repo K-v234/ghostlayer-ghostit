@@ -175,7 +175,140 @@ async def logout(session=Depends(_verify_session),
     _save_sessions(_SESSIONS)
     return {"status": "logged out"}
 
+# ---- ClickHouse-backed dashboard sources (the old pipeline's in-memory store is being retired) -------------------------
+import threading as _th
+import urllib.parse as _up
+DASH_SOURCE = os.environ.get("GHOST_DASH_SOURCE", "clickhouse")      # "pipeline" restores the old behaviour
+_DASH_CACHE = {}
+_DASH_LOCK = _th.Lock()
+
+
+class _JsonBody:
+    """Looks like a urlopen response for code that does `with source as r: json.loads(r.read())`."""
+    def __init__(self, obj): self._b = json.dumps(obj).encode()
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def read(self): return self._b
+
+
+def _dash_cached(key, ttl, fn):
+    now = time.monotonic()
+    with _DASH_LOCK:
+        hit = _DASH_CACHE.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+    value = fn()
+    with _DASH_LOCK:
+        if len(_DASH_CACHE) > 128:
+            _DASH_CACHE.clear()
+        _DASH_CACHE[key] = (now, value)
+    return value
+
+
+def _ch_rows(sql, timeout=5):
+    params = _up.urlencode({"database": os.environ.get("GHOST_CH_DATABASE", "ghostit"), "default_format": "JSONEachRow",
+                            "max_execution_time": 4, "max_memory_usage": 600_000_000,
+                            "output_format_json_quote_64bit_integers": 0})
+    url = "http://%s:%s/?%s" % (os.environ.get("GHOST_CH_HOST", "clickhouse"), os.environ.get("GHOST_CH_PORT", "8123"), params)
+    req = _ur.Request(url, data=sql.encode(), method="POST", headers={
+        "X-ClickHouse-User": os.environ.get("GHOST_CH_USER", "ghostit"), "X-ClickHouse-Key": os.environ.get("GHOST_CH_PASSWORD", "")})
+    with _ur.urlopen(req, timeout=timeout) as r:
+        return [json.loads(line) for line in r.read().decode().splitlines() if line.strip()]
+
+
+def _ch_alert_row(r):
+    reasons = r.get("reasons")
+    if isinstance(reasons, str):
+        try:
+            reasons = json.loads(reasons) if reasons[:1] in ("[", "{") else ([reasons] if reasons else [])
+        except Exception:
+            reasons = [reasons]
+    return {"id": r.get("id"), "ts": r.get("ts"), "received_at": r.get("received_at"), "pid": r.get("pid"),
+            "ppid": r.get("ppid"), "uid": r.get("uid"), "comm": r.get("comm"), "type": r.get("type"),
+            "score": r.get("score"), "alert": bool(r.get("alert")), "reasons": reasons or [],
+            "file": r.get("file"), "args": r.get("args"), "daddr": r.get("daddr") or None, "dport": r.get("dport") or None,
+            "dpdp_pii_flag": bool(r.get("dpdp_pii_flag")), "host": r.get("host") or "linux",
+            "agent": r.get("agent") or "linux-c1", "integrity": r.get("integrity"), "source_ip": None, "_tier": None,
+            "machine_id": r.get("machine_id") or None, "customer_id": r.get("customer_id") or None}
+
+
+def _ch_alerts(limit):
+    cols = ("id, ts, received_at, pid, ppid, uid, comm, type, score, alert, reasons, file, args, daddr, dport, "
+            "dpdp_pii_flag, host, agent, integrity, machine_id, customer_id")
+    rows = []
+    for window in (900, 86400):          # cheap recent window first; widen only when too few alerts are found
+        rows = _ch_rows("SELECT %s FROM ghost_events WHERE received_dt >= now() - INTERVAL %d SECOND AND alert = 1 "
+                        "ORDER BY received_dt DESC, id DESC LIMIT %d" % (cols, window, int(limit)))
+        if len(rows) >= limit:
+            break
+    return [_ch_alert_row(r) for r in rows]
+
+
+def _alert_noise_filter(alerts):
+    cutoff = int(time.time()) - 86400
+    return [
+        a for a in alerts
+        if a.get("comm", "") not in NOISE_COMMS
+        and a.get("received_at", 0) > cutoff
+        and not any(n in str(a.get("reasons", "")) for n in NOISE_REASONS)
+        and not str(a.get("file", "")).startswith("python3 made outbound TCP connection to 1.")
+        and not str(a.get("file", "")).startswith("python3 made outbound TCP connection to 127.")
+        and not str(a.get("file", "")).startswith("python3 made outbound TCP connection to 11.")
+    ]
+
+
 def _fetch_alerts(limit: int = 50) -> list[dict]:
+    if DASH_SOURCE != "clickhouse":
+        return _fetch_alerts_pipeline(limit)
+    try:
+        rows = _dash_cached(("alerts", limit), 2.0, lambda: _ch_alerts(limit))
+        return _alert_noise_filter(rows)
+    except Exception as ex:
+        log.warning("ClickHouse alerts failed (%s); falling back to the pipeline store", ex)
+        return _fetch_alerts_pipeline(limit)
+
+
+def _top_source(limit):
+    if DASH_SOURCE != "clickhouse":
+        return _pipeline_urlopen(f"{PIPELINE_API}/top/detailed?limit={limit}", timeout=5)
+    try:
+        def q():
+            rows = _ch_rows("SELECT comm, pid, count() AS total, countIf(alert) AS alerts, max(score) AS max_score, "
+                            "max(received_at) AS last_seen, any(host) AS host, uniqExact(type) AS event_types "
+                            "FROM ghost_events WHERE received_dt >= now() - INTERVAL 300 SECOND "
+                            "GROUP BY comm, pid ORDER BY total DESC LIMIT %d" % int(limit))
+            return {"processes": [{"comm": r.get("comm"), "pid": r.get("pid", 0), "total": r.get("total", 0),
+                                   "alerts": r.get("alerts", 0), "max_score": r.get("max_score", 0),
+                                   "last_seen": r.get("last_seen", 0), "event_types": r.get("event_types", 0),
+                                   "host": r.get("host") or "linux"} for r in rows]}
+        return _JsonBody(_dash_cached(("top", limit), 5.0, q))
+    except Exception as ex:
+        log.warning("ClickHouse process list failed (%s); falling back to the pipeline store", ex)
+        return _pipeline_urlopen(f"{PIPELINE_API}/top/detailed?limit={limit}", timeout=5)
+
+
+def _stats_source():
+    if DASH_SOURCE != "clickhouse":
+        return _pipeline_urlopen(f"{PIPELINE_API}/stats", timeout=5)
+    try:
+        def q():
+            w = _ch_rows("SELECT count() AS n, countIf(alert) AS a, uniqExact(pid) AS up, uniqExact(comm) AS uc "
+                         "FROM ghost_events WHERE received_dt >= now() - INTERVAL 300 SECOND")[0]
+            try:
+                total = int(_ch_rows("SELECT sum(rows) AS t FROM system.parts WHERE database = 'ghostit' "
+                                     "AND table = 'ghost_events' AND active")[0]["t"])
+            except Exception:
+                total = int(w["n"])
+            return {"total": total, "alerts": int(w["a"]), "unique_pids": int(w["up"]), "unique_procs": int(w["uc"]),
+                    "hot_buffer": int(w["n"]), "first_seen": None,
+                    "last_seen": datetime.now(timezone.utc).astimezone().isoformat(), "source": "clickhouse"}
+        return _JsonBody(_dash_cached(("stats",), 5.0, q))
+    except Exception as ex:
+        log.warning("ClickHouse stats failed (%s); falling back to the pipeline store", ex)
+        return _pipeline_urlopen(f"{PIPELINE_API}/stats", timeout=5)
+
+
+def _fetch_alerts_pipeline(limit: int = 50) -> list[dict]:
     try:
         with _pipeline_urlopen(f"{PIPELINE_API}/alerts?limit={limit}", timeout=3) as r:
             data = json.loads(r.read())
@@ -341,7 +474,7 @@ def get_endpoints(session=Depends(_verify_session)):
     if _scope(session) is not None:       # the process list is host-wide and carries no tenant: operators only
         return {"total": 0, "endpoints": [], "note": "process list is operator-only; see /api/v2/endpoints"}
     try:
-        with _pipeline_urlopen(f"{PIPELINE_API}/top/detailed?limit=50", timeout=5) as r:
+        with _top_source(50) as r:
             data = json.loads(r.read())
         procs = data.get("processes", [])
         return {"total": len(procs), "endpoints": [
@@ -359,7 +492,7 @@ def get_stats(session=Depends(_verify_session)):
     try:
         if _scope(session) is not None:    # pipeline totals are fleet-wide: operators only
             raise RuntimeError("tenant session")
-        with _pipeline_urlopen(f"{PIPELINE_API}/stats", timeout=5) as r:
+        with _stats_source() as r:
             pipeline_stats = json.loads(r.read())
     except Exception:
         pipeline_stats = {}
@@ -372,16 +505,108 @@ def get_stats(session=Depends(_verify_session)):
     return {"pipeline": pipeline_stats, "open_incidents": open_inc,
             "critical_incidents": critical, "active_sessions": len(_SESSIONS)}
 
-@app.post("/api/compliance/erasure/{customer_id}")
+def _erasure_mod():
+    import sys as _s
+    if "/app/db" not in _s.path:
+        _s.path.insert(0, "/app/db")
+    import erasure_approval
+    return erasure_approval
+
+
+def _uuid_or_422(v):
+    import uuid as _u
+    try:
+        return str(_u.UUID(v))
+    except ValueError:
+        raise HTTPException(422, "invalid id")
+
+
+def _run_erasure_bg(rec):
+    try:
+        from compliance.erasure_api import erasure_api
+        erasure_api.run_erasure(rec)
+    except Exception as ex:
+        log.error(f"background erasure {rec.erasure_id} failed: {ex}")
+
+
+@app.post("/api/compliance/erasure/{customer_id}", status_code=202)
 def request_erasure(customer_id: str, session=Depends(_verify_session)):
+    """Permanent erasure needs TWO different platform operators: this call only opens the request and returns at once."""
     from ghostcore import require_customer_access
     authz.require_platform(session, "tenants:manage")
     require_customer_access(_scope(session), customer_id, operator_only=True)   # erasure is destructive: operators only
-    from compliance.erasure_api import erasure_api
+    ea = _erasure_mod()
     try:
-        return erasure_api.request_erasure(customer_id).to_dict()
+        with _pg() as conn:
+            aid, new = ea.request(conn, customer_id, session.get("user_id"))
     except ValueError as ex:
         raise HTTPException(422, str(ex))
+    return {"approval_id": aid, "customer_id": customer_id, "status": "awaiting_second_approver", "new": new,
+            "needs": "a different platform operator with the approvals:decide permission"}
+
+
+@app.get("/api/compliance/erasure/pending")
+def pending_erasures(session=Depends(_verify_session)):
+    if not (authz.has(session, "approvals:decide") or authz.has(session, "tenants:manage")) or _scope(session) is not None:
+        raise HTTPException(403, "platform operators only")
+    ea = _erasure_mod()
+    with _pg() as conn:
+        rows = ea.pending(conn)
+    return {"total": len(rows), "pending": [{"approval_id": str(r["approval_id"]), "customer_id": r["customer_id"],
+            "requested_by": r["requested_by_name"], "requested_at": str(r["requested_at"]), "expires_at": str(r["expires_at"])} for r in rows]}
+
+
+@app.post("/api/compliance/erasure/approvals/{approval_id}/approve", status_code=202)
+def approve_erasure(approval_id: str, session=Depends(_verify_session)):
+    authz.require_platform(session, "approvals:decide")
+    aid = _uuid_or_422(approval_id)
+    ea = _erasure_mod()
+    from compliance.erasure_api import erasure_api
+    try:
+        with _pg() as conn:
+            cid = ea.approve(conn, aid, session.get("user_id"))
+            rec = erasure_api.create_erasure(cid)
+    except ValueError as ex:
+        raise HTTPException(409, str(ex))
+    import threading
+    threading.Thread(target=_run_erasure_bg, args=(rec,), daemon=True, name="erasure-" + rec.erasure_id[:8]).start()
+    return {"erasure_id": rec.erasure_id, "customer_id": cid, "status": "running",
+            "poll": "/api/compliance/erasure/status/" + rec.erasure_id}
+
+
+@app.post("/api/compliance/erasure/approvals/{approval_id}/reject")
+def reject_erasure(approval_id: str, session=Depends(_verify_session)):
+    authz.require_platform(session, "approvals:decide")
+    aid = _uuid_or_422(approval_id)
+    ea = _erasure_mod()
+    try:
+        with _pg() as conn:
+            return {"approval_id": aid, "status": ea.reject(conn, aid, session.get("user_id"))}
+    except ValueError as ex:
+        raise HTTPException(409, str(ex))
+
+
+@app.post("/api/compliance/erasure/approvals/{approval_id}/cancel")
+def cancel_erasure(approval_id: str, session=Depends(_verify_session)):
+    authz.require_platform(session, "tenants:manage")
+    aid = _uuid_or_422(approval_id)
+    ea = _erasure_mod()
+    try:
+        with _pg() as conn:
+            return {"approval_id": aid, "status": ea.cancel(conn, aid, session.get("user_id"))}
+    except ValueError as ex:
+        raise HTTPException(409, str(ex))
+
+
+@app.get("/api/compliance/erasure/status/{erasure_id}")
+def erasure_status(erasure_id: str, session=Depends(_verify_session)):
+    authz.require_platform(session, "tenants:manage")
+    _uuid_or_422(erasure_id)
+    from compliance.erasure_api import erasure_api
+    rec = erasure_api.get_status(erasure_id)
+    if rec is None:
+        raise HTTPException(404, "unknown erasure")
+    return rec.to_dict()
 
 @app.get("/api/compliance/audit/{customer_id}")
 def get_audit_report(customer_id: str, session=Depends(_verify_session)):
