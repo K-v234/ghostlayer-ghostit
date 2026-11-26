@@ -5,7 +5,7 @@
 // STATUS: 100% — header complete
 // pipeline_forwarder.h
 // GhostIT C9 — Windows Agent → Ubuntu Pipeline Forwarder
-// Target: 192.168.154.129:9000
+// Target: ghostit-winsidecar on loopback 127.0.0.1:9100 (it delivers over mTLS gRPC)
 // Ghost Layer Technologies · Chennai · June 2026
 
 #pragma once
@@ -21,10 +21,10 @@
 
 // Config file: C:\ProgramData\GhostIT\ghost_config.ini
 // [pipeline]
-// host=192.168.154.129
-// port=9000
-static constexpr const char* PIPELINE_HOST         = "192.168.154.129";
-static constexpr int         PIPELINE_PORT          = 9000;
+// host=127.0.0.1
+// port=9100
+static constexpr const char* PIPELINE_HOST         = "127.0.0.1";
+static constexpr int         PIPELINE_PORT          = 9100;
 static constexpr int         HEARTBEAT_INTERVAL_SEC = 30;
 static constexpr int         MAX_MISSED_HEARTBEATS  = 3;
 static constexpr int         BACKOFF_BASE_MS        = 500;
