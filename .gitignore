@@ -46,3 +46,7 @@ agent/ebpf/ghost_agent
 agent/control/target/
 dashboard/command/dist/
 dashboard/command/node_modules/
+
+# secrets never belong in git
+api_keys.json
+secrets/
