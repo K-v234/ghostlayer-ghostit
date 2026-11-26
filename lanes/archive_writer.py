@@ -30,6 +30,8 @@ SCHEMA = pa.schema([
     pa.field("dport", pa.int32()), pa.field("family", pa.int32()), pa.field("clone_flags", pa.int64()),
     pa.field("dpdp_pii_flag", pa.bool_()), pa.field("integrity", pa.int32()),
     pa.field("customer_id", pa.string()), pa.field("machine_id", pa.string()),
+    pa.field("event_uuid", pa.string()), pa.field("boot_id", pa.string()), pa.field("monotonic_sequence", pa.int64()),
+    pa.field("proc_start_ns", pa.int64()), pa.field("parent_start_ns", pa.int64()),
 ])
 
 
@@ -66,6 +68,11 @@ def write_parquet(events, path):
         rows["integrity"].append(_i(e.get("integrity")))
         rows["customer_id"].append(str(e.get("customer_id") or ""))
         rows["machine_id"].append(str(e.get("machine_id") or ""))
+        rows["event_uuid"].append(str(e.get("event_uuid") or ""))
+        rows["boot_id"].append(str(e.get("boot_id") or ""))
+        rows["monotonic_sequence"].append(_i(e.get("monotonic_sequence")))
+        rows["proc_start_ns"].append(_i(e.get("proc_start_ns")))
+        rows["parent_start_ns"].append(_i(e.get("parent_start_ns")))
     table = pa.table(rows, schema=SCHEMA)
     tmp = path + ".tmp"
     pq.write_table(table, tmp, compression="snappy", row_group_size=10_000)

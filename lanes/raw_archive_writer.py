@@ -67,6 +67,12 @@ class RawArchiveWriter:
         e["dpdp_pii_flag"] = any(p in path for p in PII_MARKERS)
         e["customer_id"] = getattr(ev, "tenant_id", "") or ""
         e["machine_id"] = e.get("machine_id") or ""
+        e["event_uuid"] = str(getattr(ev, "event_id", "") or "")
+        e["boot_id"] = str(getattr(ev, "boot_id", "") or "")
+        e["monotonic_sequence"] = getattr(ev, "monotonic_sequence", 0) or 0
+        _p = getattr(ev, "process", None)
+        e["proc_start_ns"] = getattr(_p, "start_time_ns", 0) or 0
+        e["parent_start_ns"] = getattr(_p, "parent_start_time_ns", 0) or 0
         return e
 
     def _path(self, now):

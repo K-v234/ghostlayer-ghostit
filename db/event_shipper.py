@@ -139,6 +139,7 @@ def _columns(tbl, kind, partition_epoch, extras=None):
         ints("dport", 65535), ints("family", 65535), ints("clone_flags", _U64),
         bools("dpdp_pii_flag"), sints("integrity"),
         [kind] * n, x("host", "linux"), x("agent", ""), x("customer_id", ""), x("machine_id", ""),
+        strs("event_uuid"), strs("boot_id"), ints("monotonic_sequence", _U64), ints("proc_start_ns", _U64), ints("parent_start_ns", _U64),
     ]
 
 
@@ -154,7 +155,7 @@ def ship_file(ch, root, rel, kind, hour, expect_rows=None, extras=None) -> int:
     for i, batch in enumerate(pf.iter_batches(batch_size=BATCH_ROWS)):
         ex = {k: v[total:total + batch.num_rows] for k, v in extras.items()} if extras is not None else None
         cols = _columns(pa.Table.from_batches([batch]), kind, epoch, ex)
-        ch.insert("ghost_events", events_ch.EVENT_COLUMNS, cols,
+        ch.insert("ghost_events", events_ch.EVENT_COLUMNS_V2, cols,
                   {"insert_deduplication_token": "%s#%d" % (rel, i)})
         total += batch.num_rows
     if expect_rows is not None and total != expect_rows:

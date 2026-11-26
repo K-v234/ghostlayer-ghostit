@@ -18,6 +18,7 @@ MIGRATIONS_DIR = pathlib.Path(
 EVENT_COLUMNS = ["id", "ts", "received_at", "pid", "ppid", "uid", "gid", "comm", "type", "score", "alert",
                  "reasons", "file", "args", "flags", "daddr", "dport", "family", "clone_flags",
                  "dpdp_pii_flag", "integrity", "kind", "host", "agent", "customer_id", "machine_id"]
+EVENT_COLUMNS_V2 = EVENT_COLUMNS + ["event_uuid", "boot_id", "monotonic_sequence", "proc_start_ns", "parent_start_ns"]
 
 
 class HttpCh:
