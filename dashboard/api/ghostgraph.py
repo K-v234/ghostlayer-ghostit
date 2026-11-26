@@ -224,9 +224,13 @@ def endpoint_profile(ch, tenant_id, endpoint_id, span=3600, bucket=300, drift_sp
     """What one enrolled machine has been doing, from its own telemetry: activity over time, busiest processes, network peers, alerts, and
     processes that are new compared with the preceding hours. Every figure is a count of stored events; nothing is modelled here."""
     base = {"c": tenant_id, "m": endpoint_id}
-    last = ch.rows("SELECT max(received_at) AS t, count() AS n FROM ghost_events WHERE customer_id = {c:String} AND machine_id = {m:String} "
-                   "AND kind = 'raw' AND received_at > {floor:UInt64}", dict(base, floor=0))
-    hi = _I(last[0]["t"]) if last else 0
+    hi = 0
+    for bound in (" AND received_dt > now() - INTERVAL 1 DAY", " AND received_dt > now() - INTERVAL 30 DAY", ""):   # newest event: recent days first, the whole history only for a long-silent machine
+        last = ch.rows("SELECT max(received_at) AS t FROM ghost_events WHERE customer_id = {c:String} AND machine_id = {m:String} "
+                       "AND kind = 'raw' AND received_at > {floor:UInt64}" + bound, dict(base, floor=0))
+        hi = _I(last[0]["t"]) if last else 0
+        if hi:
+            break
     if not hi:
         return {"has_telemetry": False, "span_s": span}
     lo = max(0, hi - span + 1)                                 # inclusive window: the newest event always lands in the last bucket
