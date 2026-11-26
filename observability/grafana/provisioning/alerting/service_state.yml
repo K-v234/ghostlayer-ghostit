@@ -1,0 +1,535 @@
+{
+ "apiVersion": 1,
+ "groups": [
+  {
+   "orgId": 1,
+   "name": "Service State",
+   "folder": "Ghost IT Alerts",
+   "interval": "1m",
+   "rules": [
+    {
+     "uid": "ghostit-telemetry-silent",
+     "title": "No events stored for 10 minutes",
+     "condition": "C",
+     "for": "5m",
+     "noDataState": "Alerting",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical"
+     },
+     "annotations": {
+      "summary": "ClickHouse received no events for 10 minutes: agent, gateway or pipeline is down"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "ghostit_ch_events_last_10m",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "lt",
+           "params": [
+            1
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-endpoint-silent",
+     "title": "Endpoint has not checked in for 5 minutes",
+     "condition": "C",
+     "for": "2m",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "warning"
+     },
+     "annotations": {
+      "summary": "The newest endpoint check-in is older than 5 minutes"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "ghostit_endpoint_newest_seen_age_seconds",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            300
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-command-stuck",
+     "title": "Signed command open for over 10 minutes",
+     "condition": "C",
+     "for": "5m",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "warning"
+     },
+     "annotations": {
+      "summary": "A command has been queued or sent for over 10 minutes without completing"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "ghostit_commands_oldest_open_age_seconds",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            600
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-approval-waiting",
+     "title": "Approval waiting over an hour",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "warning"
+     },
+     "annotations": {
+      "summary": "A two-person approval has waited more than an hour"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "ghostit_approvals_oldest_pending_age_seconds",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            3600
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-canary-hit",
+     "title": "Canary decoy touched",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical"
+     },
+     "annotations": {
+      "summary": "A deception canary recorded a hit in the last hour"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "ghostit_canary_hits_1h",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-gcrf-unhealthy",
+     "title": "GCRF recovery failed or escalated",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical"
+     },
+     "annotations": {
+      "summary": "A GCRF recovery ended in a failed, escalated, rolled-back or isolated state in the last 24 hours"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "sum(ghostit_gcrf_recoveries_24h{state=~\"failed|escalated|rolled_back|isolated|aborted\"})",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-exporter-query-failing",
+     "title": "Exporter query failing",
+     "condition": "C",
+     "for": "5m",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "warning"
+     },
+     "annotations": {
+      "summary": "A query behind a service-state metric is failing"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "min(ghostit_exporter_query_ok)",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "lt",
+           "params": [
+            1
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-ch-rejected-inserts",
+     "title": "ClickHouse rejected inserts",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical"
+     },
+     "annotations": {
+      "summary": "ClickHouse rejected inserts in the last 10 minutes (too many parts or memory)"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "increase(ClickHouseProfileEvents_RejectedInserts[10m])",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-ch-parts",
+     "title": "ClickHouse partition has many parts",
+     "condition": "C",
+     "for": "10m",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "warning"
+     },
+     "annotations": {
+      "summary": "A ClickHouse partition holds more than 200 parts: merges are falling behind"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "ClickHouseAsyncMetrics_MaxPartCountForPartition",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            200
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
