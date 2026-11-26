@@ -5,7 +5,7 @@ import ghostgraph as G
 
 DDL = """CREATE TABLE {db}.ghost_events (id UInt64, ts UInt64, received_at UInt64, pid UInt32, ppid UInt32, uid UInt32, gid UInt32, comm LowCardinality(String), type LowCardinality(String),
  score UInt16, alert Bool, reasons String, file String, args String, flags Int32, daddr String, dport UInt16, family UInt16, clone_flags UInt64, dpdp_pii_flag Bool, integrity Int32,
- kind LowCardinality(String) DEFAULT 'raw', host LowCardinality(String) DEFAULT 'linux', agent LowCardinality(String) DEFAULT '', customer_id LowCardinality(String) DEFAULT '', machine_id String DEFAULT '')
+ kind LowCardinality(String) DEFAULT 'raw', host LowCardinality(String) DEFAULT 'linux', agent LowCardinality(String) DEFAULT '', customer_id LowCardinality(String) DEFAULT '', machine_id String DEFAULT '', event_uuid String DEFAULT '', boot_id String DEFAULT '', monotonic_sequence UInt64 DEFAULT 0, proc_start_ns UInt64 DEFAULT 0, parent_start_ns UInt64 DEFAULT 0)
  ENGINE = MergeTree ORDER BY (customer_id, received_at, id)"""
 
 
@@ -16,11 +16,11 @@ class Local:
     def __init__(self):
         _SEQ[0] += 1; self.db = "g%d" % _SEQ[0]          # chdb shares one engine per process: one database per instance
         self.s = session.Session(); self.s.query("CREATE DATABASE %s" % self.db); self.s.query(DDL.format(db=self.db)); self.n = 0
-    def add(self, pid, ppid, comm, typ="exec", t=1000, cust="acme", mach="m1", score=0, alert=False, reasons="", file="", daddr="", dport=0, kind="raw"):
+    def add(self, pid, ppid, comm, typ="exec", t=1000, cust="acme", mach="m1", score=0, alert=False, reasons="", file="", daddr="", dport=0, kind="raw", uuid="", boot="", start=0, pstart=0):
         self.n += 1
         q = lambda x: "'" + str(x).replace("'", "\\'") + "'"
-        self.s.query("INSERT INTO %s.ghost_events (id, ts, received_at, pid, ppid, comm, type, score, alert, reasons, file, daddr, dport, kind, customer_id, machine_id) VALUES "
-                     "(%d,0,%d,%d,%d,%s,%s,%d,%d,%s,%s,%s,%d,%s,%s,%s)" % (self.db, self.n, t, pid, ppid, q(comm), q(typ), score, alert, q(reasons), q(file), q(daddr), dport, q(kind), q(cust), q(mach)))
+        self.s.query("INSERT INTO %s.ghost_events (id, ts, received_at, pid, ppid, comm, type, score, alert, reasons, file, daddr, dport, kind, customer_id, machine_id, event_uuid, boot_id, proc_start_ns, parent_start_ns) VALUES "
+                     "(%d,0,%d,%d,%d,%s,%s,%d,%d,%s,%s,%s,%d,%s,%s,%s,%s,%s,%d,%d)" % (self.db, self.n, t, pid, ppid, q(comm), q(typ), score, alert, q(reasons), q(file), q(daddr), dport, q(kind), q(cust), q(mach), q(uuid), q(boot), start, pstart))
         return self.n
     def rows(self, sql, params=None):
         import json
