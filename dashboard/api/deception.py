@@ -7,9 +7,9 @@ import os
 
 REGISTRY_PATH = os.environ.get("CANARY_REGISTRY_PATH", "/root/ghostlayer/data/canary_registry.json")
 
-HIT_SQL = ("SELECT id, toString(received_dt) AS at, file, daddr, comm, reasons FROM ghost_events "
+HIT_SQL = ("SELECT min(id) AS id, toString(received_dt) AS at, file, daddr, any(comm) AS comm, any(reasons) AS reasons FROM ghost_events "
            "WHERE received_dt > now() - INTERVAL {d:UInt32} DAY AND type = 'canary_hit' AND customer_id = {t:String} "
-           "ORDER BY received_dt DESC LIMIT 100")
+           "GROUP BY received_dt, file, daddr ORDER BY received_dt DESC LIMIT 100")   # an alert is stored twice (kind raw + kind alert): one row per hit
 
 
 def deploy_tenant():

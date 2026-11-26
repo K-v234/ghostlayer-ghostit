@@ -1,9 +1,20 @@
+# Deception isolation (blueprint 07/13): the canary lives on its own network with no production secrets, no production data
+# and no route to production services. It reaches only the alert broker (connected separately) and keeps its registry and spool.
+networks:
+  deception:
+    name: ghostit-deception
+volumes:
+  ghostit-canary-spool: {}
 services:
   canary:
+    networks: !override
+      - deception
+    env_file: !reset []
     environment:
       GHOST_BROKERS: redpanda:9092
       GHOST_DECEPTION_TENANT: customer-test-001
-      GHOST_ALERT_SPOOL: /data/canary_alert_spool.jsonl
-    volumes:
-      - /home/ubuntu/ghostlayer/data:/root/ghostlayer/data
+      GHOST_ALERT_SPOOL: /spool/canary_alert_spool.jsonl
+    volumes: !override
+      - /home/ubuntu/ghostlayer/data/canary_registry.json:/root/ghostlayer/data/canary_registry.json
       - ./detection/alert_publisher.py:/app/deception/canary/alert_publisher.py:ro
+      - ghostit-canary-spool:/spool
