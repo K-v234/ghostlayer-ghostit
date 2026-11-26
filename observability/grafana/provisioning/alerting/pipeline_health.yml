@@ -29,7 +29,7 @@
        },
        "datasourceUid": "PBFA97CFB590B2093",
        "model": {
-        "expr": "sum by (redpanda_group)(clamp_min(max by (redpanda_topic,redpanda_partition)(redpanda_kafka_max_offset) - on(redpanda_topic,redpanda_partition) group_right redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"ghost.alerts.v1\"}, 0))",
+        "expr": "sum by (redpanda_group)(clamp_min(max by (redpanda_topic,redpanda_partition)(redpanda_kafka_max_offset) - on(redpanda_topic,redpanda_partition) group_right redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"ghost.alerts.v1\"}, 0)) and on(redpanda_group) (max by (redpanda_group)(redpanda_kafka_consumer_group_consumers) > 0)",
         "instant": true,
         "refId": "A"
        }
@@ -87,7 +87,7 @@
        },
        "datasourceUid": "PBFA97CFB590B2093",
        "model": {
-        "expr": "sum by (redpanda_group)(clamp_min(max by (redpanda_topic,redpanda_partition)(redpanda_kafka_max_offset) - on(redpanda_topic,redpanda_partition) group_right redpanda_kafka_consumer_group_committed_offset, 0))",
+        "expr": "sum by (redpanda_group)(clamp_min(max by (redpanda_topic,redpanda_partition)(redpanda_kafka_max_offset) - on(redpanda_topic,redpanda_partition) group_right redpanda_kafka_consumer_group_committed_offset, 0)) and on(redpanda_group) (max by (redpanda_group)(redpanda_kafka_consumer_group_consumers) > 0)",
         "instant": true,
         "refId": "A"
        }
@@ -262,6 +262,64 @@
        "datasourceUid": "PBFA97CFB590B2093",
        "model": {
         "expr": "up",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "lt",
+           "params": [
+            1
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-group-no-members",
+     "title": "Required consumer group has no members",
+     "condition": "C",
+     "for": "3m",
+     "noDataState": "Alerting",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical"
+     },
+     "annotations": {
+      "summary": "A required Redpanda consumer group has no members: its service is down or detached"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "min by (redpanda_group)(redpanda_kafka_consumer_group_consumers{redpanda_group=~\"ghost-(alerts-store-v1|archive-v1-alerts|archive-v1-raw|detection-v1-critical|detection-v1-standard|enrich-v1|store-v1-critical|store-v1-standard)\"})",
         "instant": true,
         "refId": "A"
        }
