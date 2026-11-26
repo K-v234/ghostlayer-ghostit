@@ -1,0 +1,20 @@
+[package]
+name = "ghostit-winsidecar"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "winsidecar"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ghostit-winsidecar"
+path = "src/main.rs"
+
+[dependencies]
+ghostit-sender = { path = "../sender" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
