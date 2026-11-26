@@ -3,7 +3,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from chdb import session
 import ghostgraph as G
 
-DDL = """CREATE TABLE {db}.ghost_events (id UInt64, ts UInt64, received_at UInt64, pid UInt32, ppid UInt32, uid UInt32, gid UInt32, comm LowCardinality(String), type LowCardinality(String),
+DDL = """CREATE TABLE {db}.ghost_events (id UInt64, ts UInt64, received_at UInt64, received_dt DateTime('UTC') MATERIALIZED toDateTime(received_at, 'UTC'), pid UInt32, ppid UInt32, uid UInt32, gid UInt32, comm LowCardinality(String), type LowCardinality(String),
  score UInt16, alert Bool, reasons String, file String, args String, flags Int32, daddr String, dport UInt16, family UInt16, clone_flags UInt64, dpdp_pii_flag Bool, integrity Int32,
  kind LowCardinality(String) DEFAULT 'raw', host LowCardinality(String) DEFAULT 'linux', agent LowCardinality(String) DEFAULT '', customer_id LowCardinality(String) DEFAULT '', machine_id String DEFAULT '', event_uuid String DEFAULT '', boot_id String DEFAULT '', monotonic_sequence UInt64 DEFAULT 0, proc_start_ns UInt64 DEFAULT 0, parent_start_ns UInt64 DEFAULT 0)
  ENGINE = MergeTree ORDER BY (customer_id, received_at, id)"""

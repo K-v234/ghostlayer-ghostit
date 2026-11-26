@@ -58,7 +58,7 @@ def _machine(ch, focus, window):
     if focus["machine_id"]:
         return focus["machine_id"]
     r = ch.rows("SELECT machine_id FROM ghost_events WHERE customer_id = {c:String} AND machine_id != '' AND pid = {p:UInt32} AND ppid = {pp:UInt32} "
-                "AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} GROUP BY machine_id LIMIT 2",
+                "AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} AND received_dt BETWEEN toDateTime({lo:UInt64}) AND toDateTime({hi:UInt64}) GROUP BY machine_id LIMIT 2",
                 {"c": focus["customer_id"], "p": focus["pid"], "pp": focus["ppid"], "lo": max(0, focus["received_at"] - window), "hi": focus["received_at"] + window})
     return r[0]["machine_id"] if len(r) == 1 else ""          # two machines with the same pid and parent: ambiguous, so do not guess
 
@@ -76,7 +76,7 @@ def build_timeline(ch, alert_id, tenant=None, window=120, limit=400):
         return None
     m = _machine(ch, focus, window)
     rows = ch.rows(
-        ("SELECT %s FROM ghost_events WHERE customer_id = {c:String} AND " % EVENT_COLS) + _same_machine(m) + " AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} "
+        ("SELECT %s FROM ghost_events WHERE customer_id = {c:String} AND " % EVENT_COLS) + _same_machine(m) + " AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} AND received_dt BETWEEN toDateTime({lo:UInt64}) AND toDateTime({hi:UInt64}) "
         "AND (pid = {p:UInt32} OR pid = {pp:UInt32} OR ppid = {p:UInt32} OR kind != 'raw') "
         "ORDER BY abs(toInt64(received_at) - toInt64({t:UInt64})), id LIMIT {n:UInt32}",
         {"c": focus["customer_id"], "m": m, "lo": max(0, focus["received_at"] - window), "hi": focus["received_at"] + window,
@@ -107,7 +107,7 @@ def build_graph(ch, alert_id, tenant=None, window=120, max_nodes=150, row_cap=30
         return None
     m = _machine(ch, focus, window)
     base = {"c": focus["customer_id"], "m": m, "lo": max(0, focus["received_at"] - window), "hi": focus["received_at"] + window}
-    where = "customer_id = {c:String} AND " + _same_machine(m) + " AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64}"
+    where = "customer_id = {c:String} AND " + _same_machine(m) + " AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} AND received_dt BETWEEN toDateTime({lo:UInt64}) AND toDateTime({hi:UInt64})"
     # 1. Who spawned whom, one row per process incarnation (boot, pid, start), however many events it produced (a busy machine writes hundreds of
     #    thousands of events a minute, so reading raw rows in time order would never reach the alert). The newest parent seen in the window wins.
     incs, last = {}, {}
@@ -231,17 +231,17 @@ def endpoint_profile(ch, tenant_id, endpoint_id, span=3600, bucket=300, drift_sp
         return {"has_telemetry": False, "span_s": span}
     lo = max(0, hi - span + 1)                                 # inclusive window: the newest event always lands in the last bucket
     w = dict(base, lo=lo, hi=hi, b=bucket)
-    raw = "customer_id = {c:String} AND machine_id = {m:String} AND kind = 'raw' AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64}"
+    raw = "customer_id = {c:String} AND machine_id = {m:String} AND kind = 'raw' AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} AND received_dt BETWEEN toDateTime({lo:UInt64}) AND toDateTime({hi:UInt64})"
     series = ch.rows("SELECT intDiv(received_at - {lo:UInt64}, {b:UInt64}) AS i, count() AS n FROM ghost_events WHERE " + raw + " GROUP BY i ORDER BY i", w)
     procs = ch.rows("SELECT comm, count() AS events, uniqExact(pid) AS pids FROM ghost_events WHERE " + raw + " GROUP BY comm ORDER BY events DESC LIMIT 10", w)
     peers = ch.rows("SELECT daddr, dport, count() AS events FROM ghost_events WHERE " + raw + " AND daddr NOT IN ('', '0.0.0.0', '::') "
                     "GROUP BY daddr, dport ORDER BY events DESC LIMIT 10", w)
     types = ch.rows("SELECT type, count() AS events FROM ghost_events WHERE " + raw + " GROUP BY type ORDER BY events DESC LIMIT 8", w)
-    al = "customer_id = {c:String} AND kind != 'raw' AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64}"
+    al = "customer_id = {c:String} AND kind != 'raw' AND received_at BETWEEN {lo:UInt64} AND {hi:UInt64} AND received_dt BETWEEN toDateTime({lo:UInt64}) AND toDateTime({hi:UInt64})"
     tagged = ch.rows("SELECT count() AS n, max(score) AS top FROM ghost_events WHERE " + al + " AND machine_id = {m:String}", w)
     untagged = ch.rows("SELECT count() AS n, max(score) AS top FROM ghost_events WHERE " + al + " AND machine_id = ''", w)
     seen_before = ch.rows("SELECT comm FROM ghost_events WHERE customer_id = {c:String} AND machine_id = {m:String} AND kind = 'raw' "
-                          "AND received_at BETWEEN {dlo:UInt64} AND {lo:UInt64} GROUP BY comm", dict(w, dlo=max(0, lo - drift_span)))
+                          "AND received_at BETWEEN {dlo:UInt64} AND {lo:UInt64} AND received_dt BETWEEN toDateTime({dlo:UInt64}) AND toDateTime({lo:UInt64}) GROUP BY comm", dict(w, dlo=max(0, lo - drift_span)))
     known = {x["comm"] for x in seen_before}
     new = [] if not known else [{"comm": x["comm"], "events": _I(x["events"])} for x in procs if x["comm"] not in known]
     n = max(1, span // bucket)
