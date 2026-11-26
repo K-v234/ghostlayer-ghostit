@@ -65,7 +65,7 @@ export function Defence() {
           {d?.capsules.length ? (
             <ul className="list">{d.capsules.map((c) => {
               const b = d.breakers.find((x) => x.capsule_id === c.capsule_id);
-              return <li key={`${c.capsule_id}@${c.version}`}><strong>{c.capsule_id}</strong> <span className="muted">v{c.version}</span> {c.revoked && <Tag tone="bad">revoked</Tag>} {b && <Tag tone={b.state === "open" ? "bad" : "ok"}>breaker {b.state}{b.failures ? ` (${b.failures} failures)` : ""}</Tag>}</li>;
+              return <li key={`${c.capsule_id}@${c.version}`}><strong>{c.capsule_id}</strong> <span className="muted">v{c.version}</span> {c.revoked && <Tag tone="bad">revoked</Tag>} <Tag tone={b?.state === "open" ? "bad" : "ok"}>breaker {b?.state ?? "closed"}{b?.failures ? ` (${b.failures} failures)` : ""}</Tag></li>;
             })}</ul>
           ) : <Empty>No capsules published.</Empty>}
         </QueryState>

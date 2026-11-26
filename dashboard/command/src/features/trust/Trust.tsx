@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { ago } from "../../lib/format";
-import type { Breach, ComplianceOverview, Consent, ErasureRec } from "../../lib/types";
+import type { Breach, ComplianceOverview, Consent, ErasureRec, Me } from "../../lib/types";
 import { Empty, Panel, QueryState, Tag } from "../../components/ui";
 
 const consentTone = (s: Consent["state"]) => (s === "active" ? "ok" : "warn") as "ok" | "warn";
@@ -27,10 +27,16 @@ function Stores({ e }: { e: ErasureRec }) {
 }
 
 export function Trust() {
-  const q = useQuery({ queryKey: ["compliance"], queryFn: () => api<ComplianceOverview>("/api/v2/compliance/overview"), staleTime: 30_000, refetchInterval: 60_000 });
+  // Watches the user the shell already loaded; enabled: false means this page never fetches it (and adds no request of its own).
+  const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/v2/me"), enabled: false });
+  const operator = me.data?.role === "operator";
+  const q = useQuery({ queryKey: ["compliance"], queryFn: () => api<ComplianceOverview>("/api/v2/compliance/overview"), staleTime: 30_000, refetchInterval: 60_000, enabled: !operator });
   const d = q.data;
   return (
     <div className="grid">
+      {operator ? (
+        <Panel title="Tenant compliance records"><Empty>Breach, consent and erasure records belong to a customer and are shown to that customer's own users. Operators request and approve erasures in the Operator workspace.</Empty></Panel>
+      ) : (<>
       <Panel title="Breach notifications" aside={<span className="muted">{d ? Object.entries(d.breach_counts).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(" · ") || "none" : ""}</span>}>
         <QueryState q={q}>
           {d?.breaches.length ? (
@@ -60,6 +66,7 @@ export function Trust() {
           {d?.known_gaps.map((g) => <p key={g} className="muted note" role="note">{g}</p>)}
         </QueryState>
       </Panel>
+      </>)}
       <Panel title="Certificates, keys and provenance">
         <p>Not connected yet, so nothing is shown rather than invented data.</p>
         <p className="muted">Needs the agent certificate and key-rotation inventory from the PKI, and signed-model lineage and software provenance records.</p>
