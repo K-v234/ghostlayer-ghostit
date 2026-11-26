@@ -114,6 +114,25 @@ def sign_model(model_path: str) -> str:
     return sig_path
 
 
+def _trust_check(model_path: str) -> None:
+    """Hybrid signature policy (trust/ layer): enforced when GHOST_TRUST_DIR is set, unchanged behaviour otherwise (not yet rolled out)."""
+    tdir = os.environ.get("GHOST_TRUST_DIR")
+    if not tdir:
+        return
+    from trust import pqtrust
+    try:
+        with open(os.path.join(tdir, "root.pub.json")) as f:
+            root = json.load(f)["entry"]
+        with open(os.path.join(tdir, "policy.json")) as f:
+            policy = pqtrust.load_policy(json.load(f), root)
+        with open(model_path + ".trust.sig") as f:
+            bundle = json.load(f)
+        with open(model_path, "rb") as f:
+            pqtrust.verify(f.read(), bundle, policy)
+    except (OSError, ValueError, KeyError, pqtrust.TrustError) as e:
+        raise SecurityError(f"trust policy refused {model_path}: {e}")
+
+
 def verify_model(model_path: str) -> bool:
     """
     Verify ONNX model signature before loading.
@@ -149,6 +168,7 @@ def verify_model(model_path: str) -> bool:
             f"expected {manifest['sha256']}, got {actual_hash}"
         )
 
+    _trust_check(model_path)
     log.info(f"Model verified OK: {model_path}")
     return True
 
