@@ -19,6 +19,8 @@ services:
       - ghostit-data:/data
       - ./lanes/raw_archive_writer.py:/app/lanes/raw_archive_writer.py:ro
       - ./lanes/archive_writer.py:/app/lanes/archive_writer.py:ro
+      - ./db/event_shipper.py:/app/db/event_shipper.py:ro
+      - ./db/events_ch.py:/app/db/events_ch.py:ro
       - ./lanes/ghost_events.py:/app/lanes/ghost_events.py:ro
       - /etc/ghostit/secrets:/etc/ghostit/secrets:ro
     restart: unless-stopped
