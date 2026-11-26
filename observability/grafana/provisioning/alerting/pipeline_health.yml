@@ -1,0 +1,303 @@
+{
+ "apiVersion": 1,
+ "groups": [
+  {
+   "orgId": 1,
+   "name": "Pipeline Health",
+   "folder": "Ghost IT Alerts",
+   "interval": "1m",
+   "rules": [
+    {
+     "uid": "ghostit-lag-alerts",
+     "title": "Alert topic consumer is behind",
+     "condition": "C",
+     "for": "5m",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical"
+     },
+     "annotations": {
+      "summary": "A consumer of ghost.alerts.v1 is more than 100 messages behind for 5 minutes: alerts are not reaching storage or archive"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "sum by (redpanda_group)(clamp_min(max by (redpanda_topic,redpanda_partition)(redpanda_kafka_max_offset) - on(redpanda_topic,redpanda_partition) group_right redpanda_kafka_consumer_group_committed_offset{redpanda_topic=\"ghost.alerts.v1\"}, 0))",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            100
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-lag-events",
+     "title": "Event topic consumer far behind",
+     "condition": "C",
+     "for": "10m",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "warning"
+     },
+     "annotations": {
+      "summary": "A consumer group is more than 1,000,000 messages behind for 10 minutes"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "sum by (redpanda_group)(clamp_min(max by (redpanda_topic,redpanda_partition)(redpanda_kafka_max_offset) - on(redpanda_topic,redpanda_partition) group_right redpanda_kafka_consumer_group_committed_offset, 0))",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            1000000
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-unavailable-partitions",
+     "title": "Redpanda partitions unavailable",
+     "condition": "C",
+     "for": "2m",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical"
+     },
+     "annotations": {
+      "summary": "Redpanda reports unavailable partitions"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "redpanda_cluster_unavailable_partitions",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-redpanda-disk",
+     "title": "Redpanda disk below 15 percent free",
+     "condition": "C",
+     "for": "10m",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "warning"
+     },
+     "annotations": {
+      "summary": "Redpanda data disk is below 15 percent free"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "redpanda_storage_disk_free_bytes / redpanda_storage_disk_total_bytes * 100",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "lt",
+           "params": [
+            15
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-target-down",
+     "title": "Metrics target down",
+     "condition": "C",
+     "for": "3m",
+     "noDataState": "Alerting",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical"
+     },
+     "annotations": {
+      "summary": "A Prometheus scrape target has been down for 3 minutes"
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "up",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "lt",
+           "params": [
+            1
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
