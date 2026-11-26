@@ -3,6 +3,7 @@ import { api } from "../../lib/api";
 import { ago } from "../../lib/format";
 import { Empty, Panel, QueryState, Stat, Tag } from "../../components/ui";
 import { ErasureApprovals } from "./ErasureApprovals";
+import { roundState } from "../../lib/rounds";
 
 interface Customer { customer_id: string; name: string; alert_count_24h: number; critical_alerts: number }
 interface Tenants { total_customers: number; customers: Customer[] }
@@ -13,7 +14,7 @@ interface Healing {
 }
 interface Fl {
   clients: unknown[]; refusals: unknown[];
-  models: { model_version: number }[]; rounds: { round_id: number; state: string; opened_at: string }[];
+  models: { model_version: number }[]; rounds: { round_id: number; state: string; opened_at: string; updates?: number }[];
 }
 
 const opts = { staleTime: 30_000, refetchInterval: 30_000 };
@@ -55,7 +56,7 @@ export function Operator() {
           <div className="stats">
             <Stat label="participants" value={String(f?.clients.length ?? 0)} />
             <Stat label="model versions" value={String(f?.models.length ?? 0)} />
-            <Stat label="latest round" value={latest ? `#${latest.round_id} ${latest.state}` : "–"} />
+            <Stat label="latest round" value={latest ? `#${latest.round_id} ${roundState(latest).label}` : "–"} />
             <Stat label="refused updates" value={String(f?.refusals.length ?? 0)} tone={f?.refusals.length ? "warn" : ""} />
           </div>
         </QueryState>

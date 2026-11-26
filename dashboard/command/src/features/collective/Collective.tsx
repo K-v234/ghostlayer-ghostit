@@ -1,3 +1,4 @@
+import { roundState } from "../../lib/rounds";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { ago } from "../../lib/format";
@@ -19,7 +20,7 @@ export function Collective() {
       <Panel title="Training rounds">
         <QueryState q={q}>
           {d?.rounds.length ? <ul className="list">{d.rounds.map((r) => (
-            <li key={r.round_id}><strong>Round {r.round_id}</strong> <Tag tone={r.state === "closed" ? "ok" : r.state === "failed" ? "bad" : "warn"}>{r.state}</Tag>
+            <li key={r.round_id}><strong>Round {r.round_id}</strong> <Tag tone={roundState(r).tone}>{roundState(r).label}</Tag>
               <span className="muted"> {r.updates} of at least {r.min_clients} updates{r.new_version ? ` → v${r.new_version}` : ""}{r.privacy ? ` · privacy: ${r.privacy}` : ""} · {ago(r.opened_at)}</span>
               {r.reason && <div className="clip muted">{r.reason}</div>}</li>
           ))}</ul> : <Empty>No rounds have run.</Empty>}
