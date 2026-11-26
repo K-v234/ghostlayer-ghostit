@@ -21,6 +21,7 @@ pub struct Config {
     pub cert_pem: Vec<u8>,
     pub key_pem: Vec<u8>,
     pub trust: Trust,
+    pub trust_path: PathBuf,
     pub trust_domain: String,
     pub state_path: PathBuf,
     pub agent_version: String,
@@ -58,6 +59,7 @@ impl Config {
                 cert_pem: read("GHOST_GW_CERT")?,
                 key_pem: read("GHOST_GW_KEY")?,
                 trust,
+                trust_path: PathBuf::from(&trust_path),
                 trust_domain: env("GHOST_CTL_TRUST_DOMAIN").unwrap_or_else(|| "ghostit.local".into()),
                 state_path: PathBuf::from(state_dir).join("executed.log"),
                 agent_version: agent_version.to_string(),
@@ -155,6 +157,12 @@ pub async fn process_clocked(
     if let Some((o, j)) = store.get(&env.command_id) {
         return (*o, j.clone()); // redelivered because our report was lost: report the stored outcome, never run twice
     }
+    // The signing key itself must be usable now (revocation, window), by the agent's clock and by the server estimate.
+    let key_problem = envelope::signer_status(trust, &env.signer, now)
+        .or_else(|| server_now.and_then(|sn| envelope::signer_status(trust, &env.signer, sn)));
+    if let Some(why) = key_problem {
+        return rejected(why); // not recorded: a revoked or expired key's commands must leave no trace that blocks a later valid one
+    }
     if let Some(sn) = server_now {
         if (sn - now).num_seconds().abs() > MAX_CLOCK_SKEW_S {
             return rejected("clock_skew"); // not recorded: it may well run once the clock is right
@@ -182,6 +190,23 @@ pub async fn process_clocked(
         error!(error = %e, "cannot persist execution state");
     }
     result
+}
+
+/// Pick up an edited trust file (new signer, expiry, revocation) without a restart. A file that cannot be read or parsed is
+/// ignored: the previous trust stays in force, so a broken edit can never un-revoke a key.
+fn reload_trust(path: &std::path::Path, trust: &mut Trust, seen: &mut Option<std::time::SystemTime>) {
+    let m = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if m == *seen {
+        return;
+    }
+    *seen = m;
+    match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| envelope::parse_trust(&t)) {
+        Ok(t) => {
+            info!(signers = t.len(), "command trust file reloaded");
+            *trust = t;
+        }
+        Err(e) => warn!(error = %e, "command trust file changed but is unusable: keeping the previous trust"),
+    }
 }
 
 async fn connect(cfg: &Config) -> Result<Channel, String> {
@@ -222,13 +247,16 @@ async fn session(cfg: &Config, me: &Identity, store: &mut Executed, started: Ins
         None => warn!("server sent no time: the agent's own clock decides"),
     }
     info!(tenant = %me.tenant, endpoint = %me.endpoint, poll_s = every.as_secs(), "command channel connected");
+    let mut trust = cfg.trust.clone();
+    let mut trust_seen = std::fs::metadata(&cfg.trust_path).and_then(|m| m.modified()).ok();
     loop {
+        reload_trust(&cfg.trust_path, &mut trust, &mut trust_seen);
         let cmds = client.poll_commands(PollRequest { max: 10 }).await.map_err(|s| format!("poll: {s}"))?.into_inner().commands;
         *backoff = Duration::from_secs(1);
         for c in cmds {
             let now = Utc::now();
             let server_now = server_offset_s.map(|o| now + chrono::Duration::seconds(o));
-            let (outcome, result_json) = process_clocked(&c, &cfg.trust, me, now, server_now, store, &cfg.agent_version, started).await;
+            let (outcome, result_json) = process_clocked(&c, &trust, me, now, server_now, store, &cfg.agent_version, started).await;
             info!(command_id = %c.command_id, outcome, "command processed");
             if let Err(s) = client.report_result(CommandResult { command_id: c.command_id.clone(), outcome, result_json }).await {
                 warn!(command_id = %c.command_id, error = %s, "result not delivered; it will be re-reported when the command is redelivered");
@@ -405,6 +433,53 @@ mod tests {
         assert_eq!(o, Outcome::Failed as i32);
         assert_eq!(v["verification_failed"][0].as_str(), Some("probe_event_seen"));
         assert_eq!(v["verified"]["ack"].as_bool(), Some(true));
+    }
+
+
+    #[tokio::test]
+    async fn a_revoked_or_expired_signer_is_refused_without_recording() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Executed::open(&d.path().join("e.log")).unwrap();
+        let pubhex = hex::encode(key().verifying_key().to_bytes());
+        let mk = |meta: &str| envelope::parse_trust(&format!(r#"{{"k1":{{"ed25519":"{pubhex}"{meta}}}}}"#)).unwrap();
+        let c = cmd("s1", &env_pv("s1", "ping", "2026-01-01T00:15:00Z", 0, "[]"));
+        let revoked = mk(r#","revoked":"true""#);
+        let expired = mk(r#","not_after":"2026-01-01T00:01:00Z""#);
+        for (t, why) in [(&revoked, "signer_revoked"), (&expired, "signer_expired")] {
+            let r = process_clocked(&c, t, &me(), now(), None, &mut s, "1.0", Instant::now()).await;
+            assert_eq!((r.0, reason_of(&r)), (Outcome::Rejected as i32, why.to_string()));
+            assert!(!s.contains("s1")); // not recorded
+        }
+        // the server's clock counts too: inside the window by the agent's clock, past it by the server's
+        let soon = mk(r#","not_after":"2026-01-01T00:05:30Z""#);
+        let r = process_clocked(&c, &soon, &me(), now(), Some(now() + chrono::Duration::seconds(240)), &mut s, "1.0", Instant::now()).await;
+        assert_eq!((r.0, reason_of(&r)), (Outcome::Rejected as i32, "signer_expired".to_string()));
+        let fine = mk(r#","not_after":"2027-01-01T00:00:00Z""#);
+        let r = process_clocked(&c, &fine, &me(), now(), None, &mut s, "1.0", Instant::now()).await;
+        assert_eq!(r.0, Outcome::Succeeded as i32);
+    }
+
+    #[test]
+    fn the_trust_file_is_reloaded_when_it_changes_and_a_bad_edit_keeps_the_old_trust() {
+        use std::time::{Duration as D, SystemTime};
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("trust.json");
+        let write = |text: &str, bump: u64| {
+            std::fs::write(&p, text).unwrap();
+            let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.set_modified(SystemTime::now() + D::from_secs(bump)).unwrap();
+        };
+        let mut trust = Trust::new();
+        let mut seen = None;
+        write(r#"{"a":{"ed25519":"00"}}"#, 1);
+        reload_trust(&p, &mut trust, &mut seen);
+        assert!(trust.contains_key("a"));
+        write(r#"{"a":{"ed25519":"00","revoked":"true"}}"#, 2);
+        reload_trust(&p, &mut trust, &mut seen);
+        assert_eq!(trust["a"].get("revoked").map(String::as_str), Some("true"));
+        write("garbage", 3);
+        reload_trust(&p, &mut trust, &mut seen);
+        assert_eq!(trust["a"].get("revoked").map(String::as_str), Some("true")); // the broken edit changed nothing
     }
 
 }

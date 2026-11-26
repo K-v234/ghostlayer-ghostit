@@ -24,7 +24,7 @@ pub struct Envelope {
     pub signer: String,
 }
 
-/// signer id -> {"ed25519": public key hex}
+/// signer id -> {"ed25519": public key hex, optional "not_before" / "not_after" (RFC 3339), "revoked": "true"}
 pub type Trust = HashMap<String, HashMap<String, String>>;
 
 pub fn parse_trust(json: &str) -> Result<Trust, String> {
@@ -38,13 +38,42 @@ pub fn verify(envelope: &[u8], signature: &[u8], trust: &Trust) -> Option<Envelo
         return None;
     }
     let keys = trust.get(&env.signer)?;
-    if keys.len() != 1 {
-        return None; // a policy asking for any algorithm we cannot check fails closed
+    if keys.keys().any(|k| k != "ed25519" && !META.contains(&k.as_str())) {
+        return None; // a policy asking for any algorithm we cannot check fails closed (key metadata is not an algorithm)
     }
     let pk: [u8; 32] = hex::decode(keys.get("ed25519")?).ok()?.try_into().ok()?;
     let sig: [u8; 64] = signature.try_into().ok()?;
     VerifyingKey::from_bytes(&pk).ok()?.verify_strict(envelope, &Signature::from_bytes(&sig)).ok()?;
     Some(env)
+}
+
+const META: [&str; 3] = ["not_after", "not_before", "revoked"];
+
+/// None if the signer's key may be used at `now`; otherwise the reason it must not be. Entries without metadata are unchanged.
+/// Revocation is immediate; a window that cannot be parsed fails closed.
+pub fn signer_status(trust: &Trust, signer: &str, now: DateTime<Utc>) -> Option<&'static str> {
+    let keys = match trust.get(signer) {
+        Some(k) => k,
+        None => return Some("unknown_signer"),
+    };
+    if keys.get("revoked").map(|v| v.eq_ignore_ascii_case("true")).unwrap_or(false) {
+        return Some("signer_revoked");
+    }
+    if let Some(t) = keys.get("not_before") {
+        match parse_time(t) {
+            Some(x) if now < x => return Some("signer_not_yet_valid"),
+            None => return Some("signer_bad_window"),
+            _ => {}
+        }
+    }
+    if let Some(t) = keys.get("not_after") {
+        match parse_time(t) {
+            Some(x) if now > x => return Some("signer_expired"),
+            None => return Some("signer_bad_window"),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn parse_time(s: &str) -> Option<DateTime<Utc>> {
@@ -148,4 +177,31 @@ mod tests {
         assert_eq!(chk(&env, "2025-12-31T23:59:30Z", false, &ok), None); // inside the 60 s skew
         assert_eq!(chk(&env, "2026-01-01T00:05:00Z", false, &["report_status"]), Some("unsupported_action"));
     }
+
+    fn trust_with(meta: &str) -> Trust {
+        parse_trust(&format!(r#"{{"vec-key":{{"ed25519":"{PUB}"{meta}}}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn key_metadata_is_allowed_and_enforced() {
+        let sig = hex::decode(SIG).unwrap();
+        let t = trust_with(r#","not_after":"2026-06-01T00:00:00Z""#);
+        assert!(verify(ENV.as_bytes(), &sig, &t).is_some()); // metadata does not stop verification
+        assert_eq!(signer_status(&t, "vec-key", at("2026-05-31T23:59:59Z")), None);
+        assert_eq!(signer_status(&t, "vec-key", at("2026-06-01T00:00:01Z")), Some("signer_expired"));
+        let t = trust_with(r#","not_before":"2026-06-01T00:00:00Z""#);
+        assert_eq!(signer_status(&t, "vec-key", at("2026-05-31T00:00:00Z")), Some("signer_not_yet_valid"));
+        let t = trust_with(r#","revoked":"true""#);
+        assert_eq!(signer_status(&t, "vec-key", at("2026-01-01T00:00:00Z")), Some("signer_revoked"));
+        let t = trust_with(r#","revoked":"false""#);
+        assert_eq!(signer_status(&t, "vec-key", at("2026-01-01T00:00:00Z")), None);
+        let t = trust_with(r#","not_after":"soon""#);
+        assert_eq!(signer_status(&t, "vec-key", at("2026-01-01T00:00:00Z")), Some("signer_bad_window"));
+        assert_eq!(signer_status(&trust(), "vec-key", at("2030-01-01T00:00:00Z")), None); // no metadata: unchanged
+        assert_eq!(signer_status(&trust(), "nobody", at("2026-01-01T00:00:00Z")), Some("unknown_signer"));
+        // an unknown ALGORITHM is still refused (only the metadata names are allowed beside ed25519)
+        let two = parse_trust(&format!(r#"{{"vec-key":{{"ed25519":"{PUB}","ml-dsa-65":"00","revoked":"false"}}}}"#)).unwrap();
+        assert!(verify(ENV.as_bytes(), &sig, &two).is_none());
+    }
+
 }

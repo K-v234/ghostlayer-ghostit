@@ -95,7 +95,8 @@ def verify(envelope_bytes, signature_hex, trusted):
     try:
         env = json.loads(bytes(envelope_bytes).decode("utf-8"))
         keys = trusted.get(env.get("signer"))
-        if not isinstance(keys, dict) or set(keys) != {"ed25519"}:
+        if not isinstance(keys, dict) or set(keys) - {"not_after", "not_before", "revoked"} != {"ed25519"} \
+                or str(keys.get("revoked", "")).lower() == "true":
             return None
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(keys["ed25519"])).verify(
             bytes.fromhex(signature_hex), bytes(envelope_bytes))
