@@ -125,9 +125,9 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
         priority: if is_critical(v) { Priority::Critical } else { Priority::Standard } as i32,
         process: Some(ProcessIdentity {
             pid: first_u64(v, &["pid"]).unwrap_or(0) as u32,
-            start_time_ns: 0,
+            start_time_ns: first_u64(v, &["start_time_ns"]).unwrap_or(0),
             ppid: first_u64(v, &["ppid"]).unwrap_or(0) as u32,
-            parent_start_time_ns: 0,
+            parent_start_time_ns: first_u64(v, &["parent_start_time_ns"]).unwrap_or(0),
             comm: clip(first_str(v, &["comm", "process"]).unwrap_or("").to_string(), MAX_COMM),
             exe_path: clip(first_str(v, &["exe", "exe_path"]).unwrap_or("").to_string(), MAX_EXE),
             cmdline: clip(first_str(v, &["cmdline"]).unwrap_or("").to_string(), MAX_CMDLINE),

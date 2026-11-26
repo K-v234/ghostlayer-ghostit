@@ -140,6 +140,8 @@ pub struct GhostEvent {
     pub path:       Option<String>,
     pub flags:      u16,
     pub score:      u8,
+    pub start_time_ns:        u64, // ns since boot (0 = unknown); with boot_id it identifies a process across PID reuse
+    pub parent_start_time_ns: u64,
 }
 
 /// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
@@ -302,12 +304,22 @@ impl GhostEvent {
             }
             return None;
         }
+        let (pid32, ppid64) = (raw.pid, raw.parent_pid);
+        if matches!(et, EventType::Exec | EventType::Clone | EventType::Fork | EventType::Vfork | EventType::Exit) {
+            crate::proc_start::forget(pid32);
+        }
+        let start_time_ns = crate::proc_start::lookup(pid32);
+        let parent_start_time_ns = crate::proc_start::lookup(ppid64 as u32);
+        if matches!(et, EventType::Exit) {
+            crate::proc_start::forget(pid32);
+        }
         Some(GhostEvent {
             ts: raw.timestamp_ns, pid: raw.pid, ppid: raw.parent_pid,
             uid: raw.uid, gid: raw.gid, comm,
             event_type: et.as_str().to_string(),
             priority: raw.priority,
             path, flags: raw.flags, score,
+            start_time_ns, parent_start_time_ns,
         })
     }
 }

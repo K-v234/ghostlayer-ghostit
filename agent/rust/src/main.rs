@@ -15,6 +15,7 @@ mod config;
 mod events;
 mod grpc_transport;
 mod pipeline;
+mod proc_start;
 mod protection;
 mod updater;
 
