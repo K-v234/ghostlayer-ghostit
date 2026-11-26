@@ -18,4 +18,11 @@
     <session_log remove="1"/>
     <opentelemetry_span_log remove="1"/>
     <processors_profile_log remove="1"/>
+    <prometheus>
+        <endpoint>/metrics</endpoint>
+        <port>9363</port>
+        <metrics>true</metrics>
+        <events>true</events>
+        <asynchronous_metrics>true</asynchronous_metrics>
+    </prometheus>
 </clickhouse>
