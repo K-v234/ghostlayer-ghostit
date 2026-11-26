@@ -1,0 +1,4 @@
+services:
+  canary:
+    volumes:
+      - /home/ubuntu/ghostlayer/data:/root/ghostlayer/data

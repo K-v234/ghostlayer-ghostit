@@ -278,4 +278,6 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
             raise HTTPException(409, "this repair is no longer awaiting approval")
         return {"recovery_id": rid, "state": "approved" if body.decision == "approve" else "aborted", "decided_by": who}
 
+    import deception
+    deception.register(r, verify_session, ch)
     return r

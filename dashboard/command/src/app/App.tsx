@@ -12,6 +12,7 @@ const lazyNamed = <T extends Record<string, React.ComponentType<any>>>(f: () => 
 const CommandCentre = lazyNamed(() => import("../features/command/CommandCentre"), "CommandCentre");
 const Investigation = lazyNamed(() => import("../features/investigation/Investigation"), "Investigation");
 const Endpoints = lazyNamed(() => import("../features/endpoints/Endpoints"), "Endpoints");
+const Deception = lazyNamed(() => import("../features/deception/Deception"), "Deception");
 const Defence = lazyNamed(() => import("../features/defence/Defence"), "Defence");
 const Trust = lazyNamed(() => import("../features/trust/Trust"), "Trust");
 const Collective = lazyNamed(() => import("../features/collective/Collective"), "Collective");
@@ -35,7 +36,7 @@ export const routes = [{
     { path: "endpoints", element: wrap(<Endpoints />) },
     { path: "defence", element: wrap(<Defence />) },
     { path: "collective", element: wrap(<Collective />) },
-    { path: "deception", element: <Pending title="Deception Operations" needs={["Canary and honeypot lifecycle API from the deception service", "Decoy interaction history in PostgreSQL"]} /> },
+    { path: "deception", element: wrap(<Deception />) },
     { path: "neuromorphic", element: <Pending title="Neuromorphic Intelligence" needs={["SNN shadow runtime (not built yet)", "Per-version latency, drift and comparison results"]} /> },
     { path: "trust", element: wrap(<Trust />) },
   ],
