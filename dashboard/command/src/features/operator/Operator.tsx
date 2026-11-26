@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { ago } from "../../lib/format";
 import { Empty, Panel, QueryState, Stat, Tag } from "../../components/ui";
+import { ErasureApprovals } from "./ErasureApprovals";
 
 interface Customer { customer_id: string; name: string; alert_count_24h: number; critical_alerts: number }
 interface Tenants { total_customers: number; customers: Customer[] }
@@ -59,6 +60,7 @@ export function Operator() {
           </div>
         </QueryState>
       </Panel>
+      <ErasureApprovals customers={tenants.data?.customers.map((c) => c.customer_id) ?? []} />
     </div>
   );
 }
