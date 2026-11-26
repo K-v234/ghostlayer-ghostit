@@ -226,6 +226,46 @@ class Enqueue(Base):
             self.assertEqual(commands.claim(c, "t1", "e1"), [])
 
 
+# ---- delivery-time re-check -------------------------------------------------------------------------------
+class ClaimRecheck(Base):
+    def _status(self, cid):
+        return sql("SELECT status FROM commands WHERE command_id = %s", cid)[0]["status"]
+
+    def test_policy_tightened_after_enqueue_withholds_the_command_and_audits_it(self):
+        register()
+        with G.connect(DSN) as c:
+            commands.set_policy(c, "t1", ["ping", "restart_collector"], "admin")
+        cid = enq("restart_collector")
+        with G.connect(DSN) as c:
+            commands.set_policy(c, "t1", ["ping"], "admin")
+        with G.connect(DSN) as c:
+            self.assertEqual(commands.claim(c, "t1", "e1"), [])
+        self.assertEqual(self._status(cid), "cancelled")
+        self.assertIn("withheld", [r["event"] for r in sql("SELECT event FROM command_audit WHERE command_id = %s", cid)])
+
+    def test_a_command_that_is_still_allowed_is_delivered_after_an_unrelated_policy_change(self):
+        register()
+        cid = enq("ping")
+        with G.connect(DSN) as c:
+            commands.set_policy(c, "t1", ["ping", "restart_collector"], "admin")
+        with G.connect(DSN) as c:
+            got = commands.claim(c, "t1", "e1")
+        self.assertEqual([str(r["command_id"]) for r in got], [cid])
+
+    def test_isolating_the_endpoint_after_enqueue_keeps_only_release_isolation(self):
+        register()
+        with G.connect(DSN) as c:
+            commands.set_policy(c, "t1", ["ping", "release_isolation"], "admin")
+        ping = enq("ping")
+        rel = enq("release_isolation")
+        with G.connect(DSN) as c:
+            c.execute("UPDATE endpoints SET status = 'isolated' WHERE tenant_id = 't1' AND endpoint_id = 'e1'")
+        with G.connect(DSN) as c:
+            got = commands.claim(c, "t1", "e1")
+        self.assertEqual([str(r["command_id"]) for r in got], [rel])
+        self.assertEqual(self._status(ping), "cancelled")
+
+
 # ---- the mTLS service --------------------------------------------------------------------------------------
 class Service(Base):
     @classmethod

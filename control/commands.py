@@ -112,6 +112,21 @@ def enqueue(conn, signer, tenant, endpoint, action, parameters=None, actor="", t
 def claim(conn, tenant, endpoint, limit=10, redeliver_after_s=REDELIVER_AFTER_S):
     """Due, unexpired, signed commands for one endpoint. A command delivered but never reported is delivered again
     after redeliver_after_s: the agent de-duplicates by command_id and every action is idempotent."""
+    # Policy and endpoint state are checked again at delivery time: a command queued before the tenant tightened its
+    # policy, or before the endpoint was isolated, must not be delivered under the old decision.
+    allowed, policy_version = effective_policy(conn, tenant)
+    ep = conn.execute("SELECT status FROM endpoints WHERE tenant_id = %s AND endpoint_id = %s", (tenant, endpoint)).fetchone()
+    isolated = bool(ep) and ep["status"] == "isolated"
+    permitted = sorted(a for a in allowed if not isolated or a == "release_isolation")
+    gone = conn.execute(
+        "UPDATE commands SET status = 'cancelled', completed_at = now(), result = %s "
+        "WHERE tenant_id = %s AND endpoint_id = %s AND envelope IS NOT NULL AND expires_at > now() "
+        "AND (status = 'queued' OR (status = 'sent' AND sent_at < now() - make_interval(secs => %s))) "
+        "AND NOT (kind = ANY(%s)) RETURNING command_id, kind",
+        (Jsonb({"reason": "no longer allowed by policy or endpoint state"}), tenant, endpoint, float(redeliver_after_s), permitted)).fetchall()
+    for r in gone:
+        audit(conn, r["command_id"], tenant, endpoint, "withheld", "control",
+              {"action": r["kind"], "policy_version": policy_version, "endpoint_isolated": isolated})
     rows = conn.execute(
         """WITH c AS (
                UPDATE commands SET status = 'sent', sent_at = now()
