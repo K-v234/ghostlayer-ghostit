@@ -1366,12 +1366,34 @@ def rollback(affected_paths: str):
         from ransomware_rollback import rollback_from_ransomware
     paths = affected_paths.split(",")
     return JSONResponse(rollback_from_ransomware(paths))
+_DNA_CHECK_CACHE = {}
+_DNA_CHECK_TTL = float(os.environ.get("GHOST_DNA_CHECK_TTL", "60"))
+_DNA_CHECK_LOCK = __import__("threading").Lock()
+
+
+def _dna_check_cached(comm, parent_comm, event_type, path):
+    """check_masquerade depends only on (comm, parent_comm) and scans the whole profile table
+    (~15M rows: ~40-160 ms CPU each), so identical pairs are answered from a short cache."""
+    key = (comm, parent_comm)
+    now = time.monotonic()
+    hit = _DNA_CHECK_CACHE.get(key)
+    if hit is not None and now - hit[0] < _DNA_CHECK_TTL:
+        return hit[1]
+    result = _behavioral_dna().check_masquerade(comm, parent_comm, event_type, path)
+    with _DNA_CHECK_LOCK:
+        if len(_DNA_CHECK_CACHE) > 20000:
+            _DNA_CHECK_CACHE.clear()
+        _DNA_CHECK_CACHE[key] = (now, result)
+    return result
+
+
+
 @app.get("/behavioral-dna/check")
 def dna_check(comm: str, parent_comm: str, event_type: str = "", path: str = ""):
     """Check if this process instance's behavior (esp. parent lineage)
     is consistent with comm's established trusted profile -- detects
     masquerading regardless of how convincing the filename is."""
-    return JSONResponse(_behavioral_dna().check_masquerade(comm, parent_comm, event_type, path))
+    return JSONResponse(_dna_check_cached(comm, parent_comm, event_type, path))
 @app.post("/active-deception/inject")
 def deception_inject(entity_id: str, context_hint: str, cortex_score: float):
     """Generate fresh, contextually-relevant fake data for a
@@ -1563,6 +1585,123 @@ def temporal_memory_recurring(min_count: int = Query(2, ge=1), limit: int = Quer
     return JSONResponse({"recurring_patterns": tm.get_recurring(min_count, limit)})
 
 
+_RT_ACC = {}
+_RT_LOCK = __import__("threading").Lock()
+
+
+def _rt_record(path, dt):
+    with _RT_LOCK:
+        a = _RT_ACC.get(path)
+        if a is None:
+            if len(_RT_ACC) >= 200:
+                path = "(other)"
+            a = _RT_ACC.setdefault(path, [0, 0.0])
+        a[0] += 1
+        a[1] += dt
+
+
+class _RouteTimer:
+    """Log-only: counts requests and busy seconds per path (raw ASGI, no body buffering)."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            return await self.app(scope, receive, send)
+        t0 = time.perf_counter()
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _rt_record(scope.get("path", "?"), time.perf_counter() - t0)
+
+
+def _rt_report_loop():
+    while True:
+        time.sleep(30)
+        with _RT_LOCK:
+            snap = {k: tuple(v) for k, v in _RT_ACC.items()}
+            _RT_ACC.clear()
+        rows = sorted(snap.items(), key=lambda kv: -kv[1][1])[:16]
+        if rows:
+            log.info("[routes] last 30s busy-seconds -> " + "; ".join(
+                f"{p} {n} req {t:.1f}s ({1000 * t / n:.0f} ms avg)" for p, (n, t) in rows))
+
+
+if os.environ.get("GHOST_ROUTE_STATS", "1") == "1":
+    app.add_middleware(_RouteTimer)
+    __import__("threading").Thread(target=_rt_report_loop, daemon=True, name="route-stats").start()
+
+
+def _rt_wrap(f, label):
+    def w(*a, **k):
+        t0 = time.perf_counter()
+        try:
+            return f(*a, **k)
+        finally:
+            _rt_record(label, time.perf_counter() - t0)
+    w._rt_wrapped = True
+    return w
+
+
+def _instrument_stages():
+    """Log-only: busy time of each /cortex/contribute stage, shown in the [routes] line as stage:*."""
+    if os.environ.get("GHOST_ROUTE_STATS", "1") != "1":
+        return
+    import importlib
+    classes = (("world_model", "WorldModel", ("__init__", "observe", "what_breaks_if_isolated")),
+               ("autonomous_response", "AutonomousResponseEngine", ("__init__", "decide")),
+               ("active_deception", "ActiveDeception", ("__init__", "generate_injection")),
+               ("threat_mesh", "ThreatMesh", ("__init__", "broadcast_immunity")),
+               ("cortex", "Cortex", ("contribute", "get_score")))
+    funcs = (("correlation", ("check_curiosity", "observe_world_model")),
+             ("decision", ("decide_and_act", "_run_safety_governor", "_run_contradiction_check",
+                           "_broadcast_threat_mesh", "_inject_active_deception")))
+    for mod, cls, names in classes:
+        try:
+            owner = getattr(importlib.import_module(mod), cls)
+        except Exception:
+            continue
+        for nm in names:
+            f = getattr(owner, nm, None)
+            if f is not None and not getattr(f, "_rt_wrapped", False):
+                setattr(owner, nm, _rt_wrap(f, f"stage:{cls}.{nm}"))
+    for mod, names in funcs:
+        try:
+            owner = importlib.import_module(mod)
+        except Exception:
+            continue
+        for nm in names:
+            f = getattr(owner, nm, None)
+            if f is not None and not getattr(f, "_rt_wrapped", False):
+                setattr(owner, nm, _rt_wrap(f, f"stage:{nm}"))
+
+
+_DUCK_KEEPERS = {}
+_DUCK_KEEP_LOCK = __import__("threading").Lock()
+
+
+def _duck_keep_open(orig):
+    """Keep one idle connection per DuckDB file so the shared database instance stays open: the per-call
+    objects (WorldModel, ActiveDeception, AutonomousResponseEngine ...) otherwise reopen and shut down the
+    database on every request (31 ms vs 2 ms measured). Connections with options, :memory: and URLs are untouched."""
+    def connect(database=":memory:", *args, **kwargs):
+        if (isinstance(database, str) and database and database != ":memory:"
+                and not database.startswith((":", "md:")) and "://" not in database
+                and not args and not kwargs and database not in _DUCK_KEEPERS):
+            with _DUCK_KEEP_LOCK:
+                if database not in _DUCK_KEEPERS and len(_DUCK_KEEPERS) < 64:
+                    _DUCK_KEEPERS[database] = orig(database)
+        return orig(database, *args, **kwargs)
+    connect._keeps_open = True
+    return connect
+
+
+if os.environ.get("GHOST_DUCK_KEEPERS", "1") == "1":
+    import duckdb as _duckdb
+    if not getattr(_duckdb.connect, "_keeps_open", False):
+        _duckdb.connect = _duck_keep_open(_duckdb.connect)
+
+
 import gc as _gc
 _GC_T = {"start": 0.0}
 _GC_ACC = {0: [0, 0.0], 1: [0, 0.0], 2: [0, 0.0]}
@@ -1614,6 +1753,7 @@ def _cortex_singleton():
                     _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
                     from cortex import Cortex
                 _CORTEX_SINGLETON = Cortex()
+                _instrument_stages()
     return _CORTEX_SINGLETON
 
 
