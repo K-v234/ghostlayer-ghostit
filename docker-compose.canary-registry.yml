@@ -1,4 +1,9 @@
 services:
   canary:
+    environment:
+      GHOST_BROKERS: redpanda:9092
+      GHOST_DECEPTION_TENANT: customer-test-001
+      GHOST_ALERT_SPOOL: /data/canary_alert_spool.jsonl
     volumes:
       - /home/ubuntu/ghostlayer/data:/root/ghostlayer/data
+      - ./detection/alert_publisher.py:/app/deception/canary/alert_publisher.py:ro

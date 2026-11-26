@@ -4,7 +4,7 @@ WORKDIR /app
 COPY deception/canary/ ./deception/canary/
 COPY deception/mtd/ ./deception/mtd/
 COPY causal-engine/ ./causal-engine/
-RUN pip install --no-cache-dir duckdb
+RUN pip install --no-cache-dir duckdb confluent-kafka
 ENV CORTEX_DB_PATH=/data/cortex.duckdb
 ENV TEMPORAL_DB_PATH=/data/temporal_memory.duckdb
 ENV THRESHOLDS_DB_PATH=/data/adaptive_thresholds.duckdb
