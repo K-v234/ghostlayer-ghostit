@@ -2,6 +2,11 @@
 //! Mirrors control/signing.py (`verify`, `check`).
 use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, VerifyingKey};
+use pqcrypto_mldsa::mldsa65;
+use pqcrypto_traits::sign::{DetachedSignature, PublicKey as PqPublicKey};
+
+const MLDSA_ALG: &str = "ml-dsa-65";
+const ED_SIG_LEN: usize = 64;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -38,12 +43,29 @@ pub fn verify(envelope: &[u8], signature: &[u8], trust: &Trust) -> Option<Envelo
         return None;
     }
     let keys = trust.get(&env.signer)?;
-    if keys.keys().any(|k| k != "ed25519" && !META.contains(&k.as_str())) {
+    if keys.keys().any(|k| k != "ed25519" && k != MLDSA_ALG && !META.contains(&k.as_str())) {
         return None; // a policy asking for any algorithm we cannot check fails closed (key metadata is not an algorithm)
     }
     let pk: [u8; 32] = hex::decode(keys.get("ed25519")?).ok()?.try_into().ok()?;
-    let sig: [u8; 64] = signature.try_into().ok()?;
+    // A signer with an ml-dsa-65 key is a hybrid signer: signature = Ed25519 (64) || ML-DSA-65, BOTH must verify.
+    // An Ed25519-only signature for such a signer is a downgrade and is refused; other signers stay exactly 64 bytes.
+    let (ed_part, pq): (&[u8], Option<(&String, &[u8])>) = match keys.get(MLDSA_ALG) {
+        None => (signature, None),
+        Some(pq_hex) => {
+            if signature.len() <= ED_SIG_LEN {
+                return None;
+            }
+            let (a, b) = signature.split_at(ED_SIG_LEN);
+            (a, Some((pq_hex, b)))
+        }
+    };
+    let sig: [u8; 64] = ed_part.try_into().ok()?;
     VerifyingKey::from_bytes(&pk).ok()?.verify_strict(envelope, &Signature::from_bytes(&sig)).ok()?;
+    if let Some((pq_hex, pq_sig)) = pq {
+        let pq_pk = mldsa65::PublicKey::from_bytes(&hex::decode(pq_hex).ok()?).ok()?;
+        let s = mldsa65::DetachedSignature::from_bytes(pq_sig).ok()?;
+        mldsa65::verify_detached_signature(&s, envelope, &pq_pk).ok()?;
+    }
     Some(env)
 }
 
@@ -204,4 +226,46 @@ mod tests {
         assert!(verify(ENV.as_bytes(), &sig, &two).is_none());
     }
 
+}
+
+#[cfg(test)]
+mod hybrid_tests {
+    use super::*;
+    // Produced by control/signing.py (Python dilithium_py ML-DSA-65 + cryptography Ed25519): interoperability vector.
+    const VEC: &str = include_str!("../testdata/hybrid_vector.json");
+    struct V { env: String, sig: Vec<u8>, trust: Trust, ed_only: Trust }
+    fn load() -> V {
+        let j: serde_json::Value = serde_json::from_str(VEC).unwrap();
+        let s = |k: &str| j[k].as_str().unwrap().to_string();
+        let trust = parse_trust(&format!(r#"{{"{}":{{"ed25519":"{}","ml-dsa-65":"{}"}}}}"#, s("signer"), s("ed25519"), s("mldsa65"))).unwrap();
+        let ed_only = parse_trust(&format!(r#"{{"{}":{{"ed25519":"{}"}}}}"#, s("signer"), s("ed25519"))).unwrap();
+        V { env: s("envelope"), sig: hex::decode(s("signature_hex")).unwrap(), trust, ed_only }
+    }
+    #[test]
+    fn python_hybrid_signature_verifies_in_rust() {
+        let v = load();
+        assert_eq!(v.sig.len(), 64 + 3309);
+        assert!(verify(v.env.as_bytes(), &v.sig, &v.trust).is_some(), "Python-signed hybrid envelope must verify");
+    }
+    #[test]
+    fn any_flipped_byte_is_refused() {
+        let v = load();
+        for idx in [0usize, 63, 64, 1000, 3372] {
+            let mut s = v.sig.clone();
+            s[idx] ^= 1;
+            assert!(verify(v.env.as_bytes(), &s, &v.trust).is_none(), "flip at byte {idx} must be refused");
+        }
+        let mut e = v.env.clone().into_bytes();
+        let n = e.len() / 2;
+        e[n] ^= 1;
+        assert!(verify(&e, &v.sig, &v.trust).is_none());
+    }
+    #[test]
+    fn downgrade_and_mismatch_are_refused() {
+        let v = load();
+        assert!(verify(v.env.as_bytes(), &v.sig[..64], &v.trust).is_none(), "ed25519-only for a hybrid signer is a downgrade");
+        assert!(verify(v.env.as_bytes(), &v.sig, &v.ed_only).is_none(), "hybrid-length signature for an ed25519-only signer");
+        assert!(verify(v.env.as_bytes(), &v.sig[..64], &v.ed_only).is_some(), "plain ed25519 signer still works");
+        assert!(verify(v.env.as_bytes(), &v.sig[..3000], &v.trust).is_none(), "truncated ML-DSA part");
+    }
 }

@@ -15,7 +15,7 @@ from . import commands, signing
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="control")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    k = sub.add_parser("keygen"); k.add_argument("--signer", required=True); k.add_argument("--key-out", required=True); k.add_argument("--trust", required=True)
+    k = sub.add_parser("keygen"); k.add_argument("--signer", required=True); k.add_argument("--key-out", required=True); k.add_argument("--trust", required=True); k.add_argument("--hybrid", action="store_true")
     p = sub.add_parser("policy"); p.add_argument("tenant"); p.add_argument("actions"); p.add_argument("--actor", default="cli")
     e = sub.add_parser("enqueue"); e.add_argument("tenant"); e.add_argument("endpoint"); e.add_argument("action")
     e.add_argument("--key", required=True); e.add_argument("--signer", required=True); e.add_argument("--params", default="{}")
@@ -34,6 +34,11 @@ def main(argv=None):
             f.write(priv + "\n")
         trust = json.load(open(args.trust)) if os.path.exists(args.trust) else {}
         trust[args.signer] = {"ed25519": pub}
+        if args.hybrid:
+            pq_sk, pq_pk = signing.generate_mldsa_keypair()
+            with os.fdopen(os.open(args.key_out + ".mldsa", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                f.write(pq_sk + "\n")
+            trust[args.signer]["ml-dsa-65"] = pq_pk
         json.dump(trust, open(args.trust, "w"), indent=2, sort_keys=True)
         print("command key written to %s (keep it off the control service); public key added to %s for signer %r" % (args.key_out, args.trust, args.signer))
         return

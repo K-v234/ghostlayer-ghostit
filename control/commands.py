@@ -29,11 +29,11 @@ class CommandError(ValueError):
 
 
 class Signer:
-    def __init__(self, signer_id, private_hex):
-        self.id, self._priv = signer_id, private_hex
+    def __init__(self, signer_id, private_hex, mldsa_sk_hex=None):
+        self.id, self._priv, self._pq = signer_id, private_hex, mldsa_sk_hex
 
     def sign(self, text):
-        return signing.sign(text, self._priv)
+        return signing.sign(text, self._priv, self._pq)
 
 
 def audit(conn, command_id, tenant, endpoint, event, actor="", detail=None):

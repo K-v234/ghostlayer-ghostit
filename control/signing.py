@@ -17,6 +17,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 ENVELOPE_VERSION = 1
+MLDSA = "ml-dsa-65"          # optional second algorithm of a signer entry; when present BOTH signatures are required
+ED_SIG_LEN, MLDSA_SIG_LEN = 64, 3309
 NAME = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 FIELDS = ("v", "command_id", "tenant_id", "endpoint_id", "action_class", "parameters", "created_at", "not_before",
           "expires_at", "policy_version", "actor", "idempotency_key", "verification", "signer")
@@ -85,8 +87,23 @@ def generate_keypair():
     return priv.hex(), pub.hex()
 
 
-def sign(envelope_text, private_hex):
-    return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private_hex)).sign(envelope_text.encode("utf-8")).hex()
+def _mldsa():
+    from dilithium_py.ml_dsa import ML_DSA_65          # FIPS 204; imported only when a hybrid key is used
+    return ML_DSA_65
+
+
+def generate_mldsa_keypair():
+    pk, sk = _mldsa().keygen()
+    return sk.hex(), pk.hex()
+
+
+def sign(envelope_text, private_hex, mldsa_sk_hex=None):
+    """Hex signature. Ed25519 alone, or Ed25519 (64 bytes) followed by ML-DSA-65 (3,309 bytes) over the same bytes."""
+    data = envelope_text.encode("utf-8")
+    sig = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private_hex)).sign(data)
+    if mldsa_sk_hex:
+        sig += _mldsa().sign(bytes.fromhex(mldsa_sk_hex), data)
+    return sig.hex()
 
 
 def verify(envelope_bytes, signature_hex, trusted):
@@ -95,11 +112,25 @@ def verify(envelope_bytes, signature_hex, trusted):
     try:
         env = json.loads(bytes(envelope_bytes).decode("utf-8"))
         keys = trusted.get(env.get("signer"))
-        if not isinstance(keys, dict) or set(keys) - {"not_after", "not_before", "revoked"} != {"ed25519"} \
+        if not isinstance(keys, dict) or set(keys) - {"not_after", "not_before", "revoked", "ml-dsa-65"} != {"ed25519"} \
                 or str(keys.get("revoked", "")).lower() == "true":
             return None
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(keys["ed25519"])).verify(
-            bytes.fromhex(signature_hex), bytes(envelope_bytes))
+        sig = bytes.fromhex(signature_hex)
+        pq_pub = keys.get(MLDSA)
+        if pq_pub is None:
+            ed_sig, pq_sig = sig, None
+        else:                                  # hybrid signer: both halves are required (no downgrade)
+            if len(sig) != ED_SIG_LEN + MLDSA_SIG_LEN:
+                return None
+            ed_sig, pq_sig = sig[:ED_SIG_LEN], sig[ED_SIG_LEN:]
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(keys["ed25519"])).verify(ed_sig, bytes(envelope_bytes))
+        if pq_sig is not None:
+            try:
+                ok = _mldsa().verify(bytes.fromhex(pq_pub), bytes(envelope_bytes), pq_sig)
+            except Exception:
+                ok = False
+            if not ok:
+                return None
         return env if env.get("v") == ENVELOPE_VERSION else None
     except (InvalidSignature, ValueError, TypeError, AttributeError, UnicodeDecodeError):
         return None

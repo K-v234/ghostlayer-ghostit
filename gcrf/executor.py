@@ -34,7 +34,14 @@ class CommandChannel:
             return None                                   # no key: GCRF can observe and diagnose but never act
         with open(path) as f:
             priv = f.read().strip()
-        return cls(commands.Signer(os.environ.get("GCRF_COMMAND_SIGNER", "ghost-command-key-1"), priv))
+        pq = None
+        pq_path = os.environ.get("GCRF_COMMAND_MLDSA_KEY_FILE", "")
+        if pq_path:                                       # hybrid requested: without its key GCRF must not act at all
+            if not os.path.exists(pq_path):
+                return None
+            with open(pq_path) as f:
+                pq = f.read().strip()
+        return cls(commands.Signer(os.environ.get("GCRF_COMMAND_SIGNER", "ghost-command-key-1"), priv, pq))
 
     def send(self, tenant, endpoint, action, parameters=None, key=None, wait_s=30, ttl_s=None, verification=None):
         """Result dict of a command that the agent completed successfully. Raises ActionFailed / ChannelError."""
