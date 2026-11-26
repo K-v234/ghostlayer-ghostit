@@ -146,6 +146,18 @@ def claim(conn, tenant, endpoint, limit=10, redeliver_after_s=REDELIVER_AFTER_S)
 OUTCOME_STATE = {"succeeded": "done", "failed": "failed", "rejected": "rejected"}
 
 
+def unmet_verification(envelope_text, result):
+    """Names in the signed envelope's verification list that the agent's result does not prove (result["verified"][name] is True).
+    [] when the envelope requires nothing."""
+    try:
+        names = json.loads(envelope_text or "{}").get("verification") or []
+    except (ValueError, AttributeError):
+        return []
+    proof = result.get("verified") if isinstance(result, dict) else None
+    proof = proof if isinstance(proof, dict) else {}
+    return [n for n in names if isinstance(n, str) and proof.get(n) is not True]
+
+
 def complete(conn, tenant, endpoint, command_id, outcome, result_json=""):
     """'recorded', 'duplicate' (same outcome already stored) or 'refused' (not this endpoint's command, wrong state, bad id)."""
     if outcome not in OUTCOME_STATE:
@@ -160,6 +172,15 @@ def complete(conn, tenant, endpoint, command_id, outcome, result_json=""):
         result = {"raw": result_json[:512]}
     if len(result_json or "") > MAX_RESULT_BYTES:
         result = {"truncated": True}
+    if outcome == "succeeded":
+        env_row = conn.execute("SELECT envelope FROM commands WHERE command_id = %s AND tenant_id = %s AND endpoint_id = %s",
+                               (cid, tenant, endpoint)).fetchone()
+        unmet = unmet_verification(env_row["envelope"] if env_row else "", result)
+        if unmet:  # the signed contract was not proven: a self-reported success is not enough
+            outcome = "failed"
+            result = dict(result) if isinstance(result, dict) else {}
+            result["verification_failed"] = unmet
+            result["reason"] = "verification contract not met"
     state = OUTCOME_STATE[outcome]
     row = conn.execute(
         "UPDATE commands SET status = %s, completed_at = now(), result = %s WHERE command_id = %s AND tenant_id = %s "

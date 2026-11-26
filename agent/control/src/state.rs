@@ -7,6 +7,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const KEEP: usize = 10_000;
+const POLICY_FLOOR_KEY: &str = "__policy_floor";
 
 pub struct Executed {
     path: PathBuf,
@@ -56,6 +57,20 @@ impl Executed {
 
     pub fn get(&self, id: &str) -> Option<&(i32, String)> {
         self.map.get(id)
+    }
+
+    /// Highest policy version of any command this agent has executed (0 if none). Kept in the same durable log.
+    pub fn policy_floor(&self) -> i64 {
+        self.map.get(POLICY_FLOOR_KEY).map(|(o, _)| *o as i64).unwrap_or(0)
+    }
+
+    /// Raise the floor (never lower it). A command signed under an older policy than one already executed is then refused.
+    pub fn raise_policy_floor(&mut self, v: i64) -> io::Result<()> {
+        if v > self.policy_floor() && v <= i32::MAX as i64 {
+            self.record(POLICY_FLOOR_KEY, v as i32, "{}")
+        } else {
+            Ok(())
+        }
     }
 
     /// Durable before it returns: a crash after this point can never lead to a second execution.
@@ -114,4 +129,19 @@ mod tests {
         assert!(!s.contains("id0") && s.contains(&format!("id{}", 2 * KEEP + 4)));
         assert_eq!(s.map.len(), KEEP);
     }
+
+    #[test]
+    fn the_policy_floor_only_rises_and_survives_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("e.log");
+        {
+            let mut s = Executed::open(&p).unwrap();
+            assert_eq!(s.policy_floor(), 0);
+            s.raise_policy_floor(4).unwrap();
+            s.raise_policy_floor(2).unwrap();
+            assert_eq!(s.policy_floor(), 4);
+        }
+        assert_eq!(Executed::open(&p).unwrap().policy_floor(), 4);
+    }
+
 }

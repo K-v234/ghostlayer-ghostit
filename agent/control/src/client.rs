@@ -12,6 +12,7 @@ use tracing::{error, info, warn};
 use x509_parser::extensions::GeneralName;
 
 const SKEW_S: i64 = 60;
+const MAX_CLOCK_SKEW_S: i64 = 300; // agent clock vs server clock: beyond this no command is run
 
 pub struct Config {
     pub endpoint: String, // https://host:9444
@@ -87,12 +88,58 @@ pub fn identity_from_cert(cert_pem: &[u8], trust_domain: &str) -> Result<Identit
     Err("certificate carries no Ghost IT identity".into())
 }
 
-/// Decide and perform one command. Returns the outcome and result to report. Pure apart from the state file.
+/// Decide and perform one command using only the agent's own clock (callers without a server time).
 pub async fn process(
     cmd: &crate::pb::Command,
     trust: &Trust,
     me: &Identity,
     now: DateTime<Utc>,
+    store: &mut Executed,
+    agent_version: &str,
+    started: Instant,
+) -> (i32, String) {
+    process_clocked(cmd, trust, me, now, None, store, agent_version, started).await
+}
+
+/// Verification contract: every name listed in the signed envelope must be proven by the result. "ack" means the action ran and
+/// succeeded; any other name is proven only by a boolean true field of that name in the result. An unknown name is not proven.
+/// A succeeded command whose contract is not met is reported as failed, with the proof attached.
+fn verified(env: &envelope::Envelope, done: (i32, String)) -> (i32, String) {
+    let (outcome, result_json) = done;
+    if env.verification.is_empty() {
+        return (outcome, result_json);
+    }
+    let mut v: serde_json::Value = serde_json::from_str(&result_json).unwrap_or_else(|_| json!({}));
+    let ok = outcome == Outcome::Succeeded as i32;
+    let mut proof = serde_json::Map::new();
+    let mut missing: Vec<String> = Vec::new();
+    for name in &env.verification {
+        let proven = ok && (name == "ack" || v.get(name.as_str()).and_then(|x| x.as_bool()) == Some(true));
+        proof.insert(name.clone(), json!(proven));
+        if !proven {
+            missing.push(name.clone());
+        }
+    }
+    if let Some(o) = v.as_object_mut() {
+        o.insert("verified".into(), json!(proof));
+        if ok && !missing.is_empty() {
+            o.insert("verification_failed".into(), json!(missing));
+        }
+    }
+    let out = if ok && !missing.is_empty() { Outcome::Failed as i32 } else { outcome };
+    (out, v.to_string())
+}
+
+/// `server_now` is the agent's estimate of server time (its own clock plus the offset measured at check-in). When it is known, a
+/// command must be valid under BOTH clocks, and a disagreement beyond MAX_CLOCK_SKEW_S refuses everything (clock_skew, not recorded).
+/// So neither a lying server nor a wrong local clock can make an expired command run. A command signed under an older policy version
+/// than one already executed is refused (stale_policy).
+pub async fn process_clocked(
+    cmd: &crate::pb::Command,
+    trust: &Trust,
+    me: &Identity,
+    now: DateTime<Utc>,
+    server_now: Option<DateTime<Utc>>,
     store: &mut Executed,
     agent_version: &str,
     started: Instant,
@@ -108,9 +155,28 @@ pub async fn process(
     if let Some((o, j)) = store.get(&env.command_id) {
         return (*o, j.clone()); // redelivered because our report was lost: report the stored outcome, never run twice
     }
-    let result = match envelope::check(&env, &me.tenant, &me.endpoint, now, &|id| store.contains(id), exec::SUPPORTED, SKEW_S) {
+    if let Some(sn) = server_now {
+        if (sn - now).num_seconds().abs() > MAX_CLOCK_SKEW_S {
+            return rejected("clock_skew"); // not recorded: it may well run once the clock is right
+        }
+    }
+    let mut verdict = envelope::check(&env, &me.tenant, &me.endpoint, now, &|id| store.contains(id), exec::SUPPORTED, SKEW_S);
+    if verdict.is_none() {
+        if let Some(sn) = server_now {
+            verdict = envelope::check(&env, &me.tenant, &me.endpoint, sn, &|id| store.contains(id), exec::SUPPORTED, SKEW_S);
+        }
+    }
+    if verdict.is_none() && env.policy_version < store.policy_floor() {
+        verdict = Some("stale_policy");
+    }
+    let result = match verdict {
         Some(reason) => rejected(reason),
-        None => exec::execute(&env, agent_version, started).await,
+        None => {
+            if let Err(e) = store.raise_policy_floor(env.policy_version) {
+                error!(error = %e, "cannot persist policy floor");
+            }
+            verified(&env, exec::execute(&env, agent_version, started).await)
+        }
     };
     if let Err(e) = store.record(&env.command_id, result.0, &result.1) {
         error!(error = %e, "cannot persist execution state");
@@ -146,12 +212,23 @@ async fn session(cfg: &Config, me: &Identity, store: &mut Executed, started: Ins
         return Err(format!("server sees us as {}/{} but our certificate says {}/{}", hello.tenant_id, hello.endpoint_id, me.tenant, me.endpoint));
     }
     let every = Duration::from_secs(hello.poll_interval_s.clamp(1, 60) as u64);
+    let server_offset_s: Option<i64> =
+        if hello.server_time_ns > 0 { Some((hello.server_time_ns / 1_000_000_000) as i64 - Utc::now().timestamp()) } else { None };
+    match server_offset_s {
+        Some(o) if o.abs() > MAX_CLOCK_SKEW_S => {
+            warn!(offset_s = o, "agent clock and server clock disagree beyond the allowed skew: commands will be refused");
+        }
+        Some(_) => {}
+        None => warn!("server sent no time: the agent's own clock decides"),
+    }
     info!(tenant = %me.tenant, endpoint = %me.endpoint, poll_s = every.as_secs(), "command channel connected");
     loop {
         let cmds = client.poll_commands(PollRequest { max: 10 }).await.map_err(|s| format!("poll: {s}"))?.into_inner().commands;
         *backoff = Duration::from_secs(1);
         for c in cmds {
-            let (outcome, result_json) = process(&c, &cfg.trust, me, Utc::now(), store, &cfg.agent_version, started).await;
+            let now = Utc::now();
+            let server_now = server_offset_s.map(|o| now + chrono::Duration::seconds(o));
+            let (outcome, result_json) = process_clocked(&c, &cfg.trust, me, now, server_now, store, &cfg.agent_version, started).await;
             info!(command_id = %c.command_id, outcome, "command processed");
             if let Err(s) = client.report_result(CommandResult { command_id: c.command_id.clone(), outcome, result_json }).await {
                 warn!(command_id = %c.command_id, error = %s, "result not delivered; it will be re-reported when the command is redelivered");
@@ -261,4 +338,73 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
         assert_eq!((v["agent_version"].as_str(), v["platform"].as_str()), (Some("1.0"), Some("linux")));
     }
+
+    fn env_pv(id: &str, action: &str, exp: &str, pv: i64, verification: &str) -> String {
+        format!(r#"{{"action_class":"{action}","actor":"t","command_id":"{id}","created_at":"2026-01-01T00:00:00Z","endpoint_id":"laptop-7","expires_at":"{exp}","idempotency_key":"","not_before":"2026-01-01T00:00:00Z","parameters":{{"echo":"hi"}},"policy_version":{pv},"signer":"k1","tenant_id":"acme","v":1,"verification":{verification}}}"#)
+    }
+    async fn run_at(c: &Command, s: &mut Executed, server_now: Option<DateTime<Utc>>) -> (i32, String) {
+        process_clocked(c, &trust(), &me(), now(), server_now, s, "1.0", Instant::now()).await
+    }
+    fn reason_of(r: &(i32, String)) -> String {
+        serde_json::from_str::<serde_json::Value>(&r.1).unwrap()["reason"].as_str().unwrap_or("").to_string()
+    }
+
+    #[tokio::test]
+    async fn a_command_must_be_valid_under_both_the_agent_clock_and_the_server_clock() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Executed::open(&d.path().join("e.log")).unwrap();
+        let ok = cmd("k1", &env_pv("k1", "ping", "2026-01-01T00:15:00Z", 0, "[]"));
+        assert_eq!(run_at(&ok, &mut s, Some(now() + chrono::Duration::seconds(30))).await.0, Outcome::Succeeded as i32);
+        // valid by the agent's clock but already expired by the server's (4 minutes ahead, inside the skew limit)
+        let late = cmd("k2", &env_pv("k2", "ping", "2026-01-01T00:05:30Z", 0, "[]"));
+        let r = run_at(&late, &mut s, Some(now() + chrono::Duration::seconds(240))).await;
+        assert_eq!((r.0, reason_of(&r)), (Outcome::Rejected as i32, "expired".to_string()));
+        // with no server time the agent's own clock decides, as before
+        let late2 = cmd("k3", &env_pv("k3", "ping", "2026-01-01T00:05:30Z", 0, "[]"));
+        assert_eq!(run_at(&late2, &mut s, None).await.0, Outcome::Succeeded as i32);
+    }
+
+    #[tokio::test]
+    async fn a_large_disagreement_between_the_clocks_refuses_commands_and_records_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Executed::open(&d.path().join("e.log")).unwrap();
+        let c = cmd("k4", &env_pv("k4", "ping", "2026-01-01T00:15:00Z", 0, "[]"));
+        for off in [3600i64, -3600] {
+            let r = run_at(&c, &mut s, Some(now() + chrono::Duration::seconds(off))).await;
+            assert_eq!((r.0, reason_of(&r)), (Outcome::Rejected as i32, "clock_skew".to_string()));
+            assert!(!s.contains("k4")); // may run once the clock is right
+        }
+        assert_eq!(run_at(&c, &mut s, Some(now())).await.0, Outcome::Succeeded as i32);
+    }
+
+    #[tokio::test]
+    async fn a_command_signed_under_an_older_policy_than_one_already_executed_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("e.log");
+        let mut s = Executed::open(&p).unwrap();
+        let mk = |id: &str, pv: i64| cmd(id, &env_pv(id, "ping", "2026-01-01T00:15:00Z", pv, "[]"));
+        assert_eq!(run_at(&mk("p1", 5), &mut s, None).await.0, Outcome::Succeeded as i32);
+        let r = run_at(&mk("p2", 3), &mut s, None).await;
+        assert_eq!((r.0, reason_of(&r)), (Outcome::Rejected as i32, "stale_policy".to_string()));
+        assert_eq!(run_at(&mk("p3", 5), &mut s, None).await.0, Outcome::Succeeded as i32);
+        assert_eq!(run_at(&mk("p4", 6), &mut s, None).await.0, Outcome::Succeeded as i32);
+        let mut reopened = Executed::open(&p).unwrap(); // the floor survives a restart
+        let r = run_at(&mk("p5", 5), &mut reopened, None).await;
+        assert_eq!((r.0, reason_of(&r)), (Outcome::Rejected as i32, "stale_policy".to_string()));
+    }
+
+    #[tokio::test]
+    async fn the_verification_contract_is_proven_or_the_command_is_reported_failed() {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Executed::open(&d.path().join("e.log")).unwrap();
+        let (o, j) = run_at(&cmd("v1", &env_pv("v1", "ping", "2026-01-01T00:15:00Z", 0, r#"["ack"]"#)), &mut s, None).await;
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert_eq!((o, v["verified"]["ack"].as_bool(), v["pong"].as_str()), (Outcome::Succeeded as i32, Some(true), Some("hi")));
+        let (o, j) = run_at(&cmd("v2", &env_pv("v2", "ping", "2026-01-01T00:15:00Z", 0, r#"["ack","probe_event_seen"]"#)), &mut s, None).await;
+        let v: serde_json::Value = serde_json::from_str(&j).unwrap();
+        assert_eq!(o, Outcome::Failed as i32);
+        assert_eq!(v["verification_failed"][0].as_str(), Some("probe_event_seen"));
+        assert_eq!(v["verified"]["ack"].as_bool(), Some(true));
+    }
+
 }
