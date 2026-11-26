@@ -6,3 +6,12 @@ scrape_configs:
     static_configs:
       - targets: ['pipeline:8000']
     metrics_path: '/metrics'
+
+  - job_name: 'redpanda'
+    metrics_path: '/public_metrics'
+    static_configs:
+      - targets: ['redpanda:9644']
+
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']
