@@ -105,6 +105,21 @@ def cmd_verify(d, path):
     return r
 
 
+def cmd_seal_file(src, dst):
+    with open(src, "rb") as f:
+        data = f.read()
+    keystore.save(dst, keystore.seal(data, _pass("GHOST_TRUST_PASS_FILE", "passphrase for %s (12+ chars): " % os.path.basename(dst), True), os.path.basename(dst)))
+    print("sealed %s -> %s" % (src, dst))
+
+
+def cmd_unseal_file(src, dst):
+    data = keystore.unseal(keystore.load(src), _pass("GHOST_TRUST_PASS_FILE", "passphrase for %s: " % os.path.basename(src)))
+    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    print("unsealed %s -> %s (keep it on tmpfs)" % (src, dst))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="trust.cli", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dir", default="/etc/ghostit/trust")
@@ -114,6 +129,8 @@ def main(argv=None):
     sub.add_parser("revoke").add_argument("key_id")
     sub.add_parser("sign").add_argument("file")
     sub.add_parser("verify").add_argument("file")
+    for nm in ("seal-file", "unseal-file"):
+        q = sub.add_parser(nm); q.add_argument("src"); q.add_argument("dst")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "init-root":
@@ -126,6 +143,10 @@ def main(argv=None):
             cmd_revoke(a.dir, a.key_id)
         elif a.cmd == "sign":
             cmd_sign(a.dir, a.file)
+        elif a.cmd == "seal-file":
+            cmd_seal_file(a.src, a.dst)
+        elif a.cmd == "unseal-file":
+            cmd_unseal_file(a.src, a.dst)
         else:
             cmd_verify(a.dir, a.file)
     except (t.TrustError, keystore.SealError) as e:
