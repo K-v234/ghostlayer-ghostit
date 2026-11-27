@@ -167,6 +167,7 @@ services:
       - /home/ubuntu/ghostlayer/data:/root/ghostlayer/data
     environment:
       - PIPELINE_API=http://pipeline:8000
+      - GHOST_ALERT_WEBHOOK_TOKEN=${GHOST_ALERT_WEBHOOK_TOKEN:-}
     depends_on:
       pipeline:
         condition: service_healthy
@@ -225,6 +226,7 @@ services:
       - "3001:3000"
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=ghostit-admin-2026
+      - GHOST_ALERT_WEBHOOK_TOKEN=${GHOST_ALERT_WEBHOOK_TOKEN:-}
     volumes:
       - ghostit-grafana-data:/var/lib/grafana
       - ./observability/grafana/provisioning:/etc/grafana/provisioning

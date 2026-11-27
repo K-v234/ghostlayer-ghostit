@@ -57,6 +57,34 @@ def health_check():
     return {"status": "ok"}
 
 
+ALERT_TOKEN = os.environ.get("GHOST_ALERT_WEBHOOK_TOKEN", "")
+ALERT_LOG = os.environ.get("GHOST_ALERT_LOG", "/data/grafana_alerts.jsonl")
+
+
+@app.post("/api/alerts/grafana")
+async def grafana_alert_webhook(request: Request):
+    """Receives Grafana webhook notifications. Authenticated by a shared bearer token (not a user session)."""
+    import hmac
+    if not ALERT_TOKEN:
+        raise HTTPException(503, "alert webhook not configured")
+    sent = request.headers.get("authorization", "")
+    if not hmac.compare_digest(sent.encode(), ("Bearer " + ALERT_TOKEN).encode()):
+        raise HTTPException(401, "bad token")
+    body = await request.json()
+    alerts = body.get("alerts", []) if isinstance(body, dict) else []
+    for a in alerts:
+        lab = a.get("labels", {}) or {}
+        rec = {"received": datetime.now(timezone.utc).isoformat(), "status": a.get("status"), "alert": lab.get("alertname"),
+               "severity": lab.get("severity"), "summary": (a.get("annotations") or {}).get("summary"), "starts_at": a.get("startsAt")}
+        log.warning("grafana alert %s", json.dumps(rec))
+        try:
+            with open(ALERT_LOG, "a") as f:
+                f.write(json.dumps(rec) + "\n")
+        except OSError as e:
+            log.error("alert log write failed: %s", e)
+    return {"received": len(alerts)}
+
+
 _build = os.path.expanduser("~/ghostlayer/dashboard/frontend/build")
 if os.path.isdir(_build):
     app.mount("/app", StaticFiles(directory=_build, html=True), name="frontend")
