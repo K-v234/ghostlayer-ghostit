@@ -25,3 +25,8 @@ scrape_configs:
     metrics_path: '/metrics'
     static_configs:
       - targets: ['ghostit-exporter:9110']
+
+  - job_name: 'ghostit-gateway'
+    metrics_path: '/metrics'
+    static_configs:
+      - targets: ['ghostit-gateway:9445']

@@ -1,0 +1,15 @@
+# Read-only metrics exporter for Ghost IT service state (Prometheus scrapes ghostit-exporter:9110).
+# Use with: docker compose -f docker-compose.yml -f docker-compose.observability.yml up -d --no-deps exporter
+services:
+  exporter:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.dashboard-api
+    container_name: ghostit-exporter
+    entrypoint: ["python"]
+    command: ["/exporter/exporter.py"]
+    env_file:
+      - /etc/ghostit/exporter.env
+    volumes:
+      - ./observability/exporter/exporter.py:/exporter/exporter.py:ro
+    restart: unless-stopped
