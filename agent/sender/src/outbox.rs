@@ -10,7 +10,7 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,16 +36,21 @@ struct Stored {
 }
 
 struct Inner {
-    recs: VecDeque<Stored>,
+    recs: VecDeque<Stored>,   // in-memory window: the OLDEST queued records
+    sizes: VecDeque<usize>,   // parallel to recs
+    mem_bytes: usize,         // bytes held by the window
+    mem_max: usize,           // window budget (GHOST_OUTBOX_MEM_MB)
+    spilled: usize,           // queued records that exist only in the log, newer than the window
+    cursor: u64,              // log offset just after the last record that is in the window
+    file_len: u64,
     next_seq: u64,
     file: File,
     acked_hw: HashMap<String, u64>, // highest acked sequence per boot
     dead_lines: usize,              // acked records + marker lines still in the file
     compact_min: usize,
     max_live: usize,
-    max_bytes: usize,
-    live_bytes: usize,
-    sizes: VecDeque<usize>,
+    max_bytes: usize,               // cap on the whole queue (window + spilled), GHOST_OUTBOX_MAX_MB
+    live_bytes: usize,              // whole queue
 }
 
 pub struct Outbox {
@@ -77,9 +82,19 @@ pub fn linux_boot_id() -> String {
 
 fn stored_size(r: &Stored) -> usize { r.event_json.len() + r.boot_id.len() + 96 }
 
-/// Memory budget for queued standard events (GHOST_OUTBOX_MAX_MB, default 64).
+fn live(acked: &HashMap<String, u64>, r: &Stored) -> bool {
+    acked.get(&*r.boot_id).map_or(true, |hw| r.seq > *hw)
+}
+
+/// Total queue size cap in MB (GHOST_OUTBOX_MAX_MB, default 512): standard events beyond it are dropped and
+/// counted, critical events never. Most of the queue lives in the log on disk, not in memory.
 fn max_bytes_from_env() -> usize {
-    std::env::var("GHOST_OUTBOX_MAX_MB").ok().and_then(|v| v.parse::<usize>().ok()).filter(|v| *v > 0).unwrap_or(64) * 1024 * 1024
+    std::env::var("GHOST_OUTBOX_MAX_MB").ok().and_then(|v| v.parse::<usize>().ok()).filter(|v| *v > 0).unwrap_or(512) * 1024 * 1024
+}
+
+/// In-memory window in MB (GHOST_OUTBOX_MEM_MB, default 8): only the oldest queued events are held in memory.
+fn mem_max_from_env() -> usize {
+    std::env::var("GHOST_OUTBOX_MEM_MB").ok().and_then(|v| v.parse::<usize>().ok()).filter(|v| *v > 0).unwrap_or(8) * 1024 * 1024
 }
 
 fn jstr(s: &str) -> String {
@@ -123,30 +138,69 @@ impl Outbox {
     /// state directory was lost without a reboot (the gateway would otherwise treat
     /// reused numbers as replays and silently skip those events).
     pub fn open_with_floor(dir: &Path, boot_id: &str, floor: u64) -> std::io::Result<Outbox> {
+        Self::open_inner(dir, boot_id, floor, mem_max_from_env())
+    }
+
+    /// Like `open`, with an explicit in-memory window in bytes.
+    pub fn open_with_mem(dir: &Path, boot_id: &str, mem_max: usize) -> std::io::Result<Outbox> {
+        Self::open_inner(dir, boot_id, 1, mem_max)
+    }
+
+    fn open_inner(dir: &Path, boot_id: &str, floor: u64, mem_max: usize) -> std::io::Result<Outbox> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join("outbox.log");
-        let mut recs: VecDeque<Stored> = VecDeque::new();
         let mut acked_hw: HashMap<String, u64> = HashMap::new();
         let mut lines = 0usize;
+        let mut file_len = 0u64;
+        let mut recs: VecDeque<Stored> = VecDeque::new();
+        let mut sizes: VecDeque<usize> = VecDeque::new();
+        let (mut mem_bytes, mut spilled, mut live_bytes, mut cursor, mut live_max) = (0usize, 0usize, 0usize, 0u64, 0u64);
         if path.exists() {
-            for line in BufReader::new(File::open(&path)?).lines() {
-                // a torn last line (crash mid-write) is skipped
-                match from_line(&line?) {
-                    Some(Line::Rec(r)) => { recs.push_back(r); lines += 1; }
-                    Some(Line::Ack(b, s)) => {
+            // pass 1: ack markers and line count (a torn last line is skipped)
+            let mut rd = BufReader::new(File::open(&path)?);
+            let mut buf = String::new();
+            loop {
+                buf.clear();
+                let n = rd.read_line(&mut buf)?;
+                if n == 0 { break; }
+                file_len += n as u64;
+                let l = buf.trim_end();
+                if l.starts_with("{\"ack\"") {
+                    if let Some(Line::Ack(b, s)) = from_line(l) {
                         let e = acked_hw.entry(b).or_insert(0);
                         *e = (*e).max(s);
                         lines += 1;
                     }
-                    None => {}
+                } else if l.ends_with('}') {
+                    lines += 1;
+                }
+            }
+            // pass 2: the oldest live records fill the window, the rest are only counted
+            let mut rd = BufReader::new(File::open(&path)?);
+            let mut pos = 0u64;
+            loop {
+                buf.clear();
+                let n = rd.read_line(&mut buf)?;
+                if n == 0 { break; }
+                pos += n as u64;
+                if let Some(Line::Rec(r)) = from_line(buf.trim_end()) {
+                    if live(&acked_hw, &r) {
+                        let sz = stored_size(&r);
+                        live_bytes += sz;
+                        if &*r.boot_id == boot_id { live_max = live_max.max(r.seq); }
+                        if spilled == 0 && mem_bytes < mem_max {
+                            mem_bytes += sz;
+                            sizes.push_back(sz);
+                            recs.push_back(r);
+                            cursor = pos;
+                        } else {
+                            spilled += 1;
+                        }
+                    }
                 }
             }
         }
-        recs.retain(|r| acked_hw.get(&*r.boot_id).map_or(true, |hw| r.seq > *hw));
-        let dead_lines = lines - recs.len();
-        let sizes: VecDeque<usize> = recs.iter().map(stored_size).collect();
-        let live_bytes: usize = sizes.iter().sum();
-        let live_max = recs.iter().filter(|r| &*r.boot_id == boot_id).map(|r| r.seq).max().unwrap_or(0);
+        let dead_lines = lines.saturating_sub(recs.len() + spilled);
         let next_seq = (live_max.max(acked_hw.get(boot_id).copied().unwrap_or(0)) + 1).max(floor);
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
         Ok(Outbox {
@@ -155,9 +209,9 @@ impl Outbox {
             boot_id: boot_id.to_string(),
             boot: Arc::from(boot_id),
             inner: Mutex::new(Inner {
-                recs, next_seq, file, acked_hw, dead_lines,
-                compact_min: 20_000, max_live: 500_000,
-                max_bytes: max_bytes_from_env(), live_bytes, sizes,
+                recs, sizes, mem_bytes, mem_max, spilled, cursor, file_len, next_seq, file, acked_hw, dead_lines,
+                compact_min: 20_000, max_live: 5_000_000,
+                max_bytes: max_bytes_from_env(), live_bytes,
             }),
             dropped: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
@@ -166,7 +220,8 @@ impl Outbox {
     }
 
     pub fn boot_id(&self) -> &str { &self.boot_id }
-    pub fn len(&self) -> usize { self.inner.lock().unwrap().recs.len() }
+    /// Records queued in total (memory window + spilled to the log).
+    pub fn len(&self) -> usize { let g = self.inner.lock().unwrap(); g.recs.len() + g.spilled }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     /// Standard events dropped because the outbox hit its size cap.
     pub fn dropped(&self) -> u64 { self.dropped.load(Ordering::Relaxed) }
@@ -175,7 +230,11 @@ impl Outbox {
     pub fn set_compact_threshold(&self, n: usize) { self.inner.lock().unwrap().compact_min = n; }
     pub fn set_max_live(&self, n: usize) { self.inner.lock().unwrap().max_live = n; }
     pub fn set_max_bytes(&self, n: usize) { self.inner.lock().unwrap().max_bytes = n; }
+    pub fn set_mem_bytes(&self, n: usize) { self.inner.lock().unwrap().mem_max = n; }
+    /// Size of the whole queue (window + spilled).
     pub fn live_bytes(&self) -> usize { self.inner.lock().unwrap().live_bytes }
+    /// Bytes held in memory by the window.
+    pub fn mem_bytes(&self) -> usize { self.inner.lock().unwrap().mem_bytes }
 
     /// Durably stores the event (fsync before returning), returns its sequence number.
     pub fn push(&self, event: Value) -> std::io::Result<u64> {
@@ -184,10 +243,10 @@ impl Outbox {
 
     /// `durable=true` (critical): fsync before returning and never dropped.
     /// `durable=false` (standard): group commit - in the OS page cache until the next
-    /// `sync()` - and dropped (counted, returns Ok(0)) when the outbox is at its cap.
+    /// `sync()` - and dropped (counted, returns Ok(0)) when the whole queue is at its cap.
     pub fn push_with(&self, event: Value, durable: bool) -> std::io::Result<u64> {
         let mut g = self.inner.lock().unwrap();
-        if !durable && (g.recs.len() >= g.max_live || g.live_bytes >= g.max_bytes) {
+        if !durable && (g.recs.len() + g.spilled >= g.max_live || g.live_bytes >= g.max_bytes) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return Ok(0);
         }
@@ -199,7 +258,10 @@ impl Outbox {
             event_json: event.to_string(),
         };
         drop(event);
-        writeln!(g.file, "{}", to_line(&rec))?;
+        let mut line = to_line(&rec);
+        line.push('\n');
+        g.file.write_all(line.as_bytes())?;
+        g.file_len += line.len() as u64;
         if durable {
             g.file.sync_data()?;
         }
@@ -207,8 +269,14 @@ impl Outbox {
         let seq = rec.seq;
         let sz = stored_size(&rec);
         g.live_bytes += sz;
-        g.sizes.push_back(sz);
-        g.recs.push_back(rec);
+        if g.spilled == 0 && g.mem_bytes < g.mem_max {
+            g.mem_bytes += sz;
+            g.sizes.push_back(sz);
+            g.recs.push_back(rec);
+            g.cursor = g.file_len;
+        } else {
+            g.spilled += 1; // only in the log; read back in order when the window drains
+        }
         drop(g);
         self.notify.notify_one();
         Ok(seq)
@@ -219,9 +287,47 @@ impl Outbox {
         self.inner.lock().unwrap().file.sync_data()
     }
 
+    /// Moves spilled records from the log into the window while there is room. Order is preserved.
+    fn refill(&self, g: &mut Inner) -> std::io::Result<()> {
+        if g.spilled == 0 || g.mem_bytes >= g.mem_max {
+            return Ok(());
+        }
+        let mut rd = BufReader::new(File::open(&self.path)?);
+        rd.seek(SeekFrom::Start(g.cursor))?;
+        let mut buf = String::new();
+        let mut pos = g.cursor;
+        while g.spilled > 0 && g.mem_bytes < g.mem_max {
+            buf.clear();
+            let n = rd.read_line(&mut buf)?;
+            if n == 0 {
+                g.spilled = 0; // the log has nothing more: heal a wrong count instead of retrying forever
+                break;
+            }
+            pos += n as u64;
+            if let Some(Line::Rec(r)) = from_line(buf.trim_end()) {
+                g.spilled -= 1;
+                let sz = stored_size(&r);
+                if live(&g.acked_hw, &r) {
+                    g.mem_bytes += sz;
+                    g.sizes.push_back(sz);
+                    g.recs.push_back(r);
+                } else {
+                    g.live_bytes = g.live_bytes.saturating_sub(sz); // acked while still on disk
+                }
+            }
+            g.cursor = pos;
+        }
+        Ok(())
+    }
+
     /// Oldest records that share one boot_id (a batch must not mix boots). Only these are parsed.
     pub fn peek_batch(&self, max: usize) -> Vec<Record> {
-        let g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock().unwrap();
+        if g.recs.is_empty() {
+            if let Err(e) = self.refill(&mut g) {
+                eprintln!("ghostit-sender: outbox refill failed: {e}");
+            }
+        }
         let Some(first) = g.recs.front() else { return vec![] };
         g.recs
             .iter()
@@ -248,6 +354,7 @@ impl Outbox {
             for (r, sz) in old_r.into_iter().zip(old_s) {
                 if &*r.boot_id == boot_id && r.seq <= through {
                     inner.live_bytes = inner.live_bytes.saturating_sub(sz);
+                    inner.mem_bytes = inner.mem_bytes.saturating_sub(sz);
                 } else {
                     inner.recs.push_back(r);
                     inner.sizes.push_back(sz);
@@ -259,28 +366,71 @@ impl Outbox {
         if through > *hw {
             *hw = through;
         }
-        writeln!(g.file, "{}", json!({"ack": [boot_id, through]}))?;
+        let mut marker = json!({"ack": [boot_id, through]}).to_string();
+        marker.push('\n');
+        g.file.write_all(marker.as_bytes())?;
+        g.file_len += marker.len() as u64;
         g.dead_lines += removed + 1;
-        if g.dead_lines > g.compact_min && g.dead_lines > g.recs.len() {
+        if let Err(e) = self.refill(&mut g) {
+            eprintln!("ghostit-sender: outbox refill failed: {e}");
+        }
+        let total = g.recs.len() + g.spilled;
+        if g.dead_lines > g.compact_min && g.dead_lines > total {
             self.compact(&mut g)?;
         }
         Ok(removed)
     }
 
+    /// Rewrites the log with the ack high-water marks, the window and the still-live spilled tail.
     fn compact(&self, g: &mut Inner) -> std::io::Result<()> {
         let tmp = self.path.with_extension("tmp");
+        let mut new_len = 0u64;
+        let new_cursor;
+        let mut kept = 0usize;
         {
-            let mut f = File::create(&tmp)?;
+            let mut f = BufWriter::new(File::create(&tmp)?);
             for (b, s) in &g.acked_hw {
-                writeln!(f, "{}", json!({"ack": [b, s]}))?; // keeps the sequence high-water mark
+                let mut l = json!({"ack": [b, s]}).to_string(); // keeps the sequence high-water mark
+                l.push('\n');
+                f.write_all(l.as_bytes())?;
+                new_len += l.len() as u64;
             }
             for r in &g.recs {
-                writeln!(f, "{}", to_line(r))?;
+                let mut l = to_line(r);
+                l.push('\n');
+                f.write_all(l.as_bytes())?;
+                new_len += l.len() as u64;
             }
-            f.sync_all()?;
+            new_cursor = new_len;
+            if g.spilled > 0 {
+                let mut rd = BufReader::new(File::open(&self.path)?);
+                rd.seek(SeekFrom::Start(g.cursor))?;
+                let mut buf = String::new();
+                loop {
+                    buf.clear();
+                    let n = rd.read_line(&mut buf)?;
+                    if n == 0 { break; }
+                    if let Some(Line::Rec(r)) = from_line(buf.trim_end()) {
+                        if live(&g.acked_hw, &r) {
+                            let mut l = buf.trim_end().to_string();
+                            l.push('\n');
+                            f.write_all(l.as_bytes())?;
+                            new_len += l.len() as u64;
+                            kept += 1;
+                        } else {
+                            g.live_bytes = g.live_bytes.saturating_sub(stored_size(&r));
+                        }
+                    }
+                }
+            }
+            f.flush()?;
+            f.get_ref().sync_all()?;
         }
         std::fs::rename(&tmp, &self.path)?;
         g.file = OpenOptions::new().append(true).open(&self.path)?;
+        g.file_len = new_len;
+        g.cursor = new_cursor;
+        g.spilled = kept;
         g.dead_lines = g.acked_hw.len();
         Ok(())
     }
@@ -365,5 +515,82 @@ mod compact_memory_tests {
         let growth = after.saturating_sub(before);
         eprintln!("queued text {} MB, RSS growth {} MB", raw >> 20, growth >> 20);
         assert!(growth < raw * 3, "RSS grew {} MB for {} MB of queued text", growth >> 20, raw >> 20);
+    }
+}
+
+#[cfg(test)]
+mod spill_tests {
+    use super::*;
+
+    fn ev(i: u64) -> Value {
+        json!({"type": "exec", "pid": i, "comm": "héllo ☃", "cmdline": "x".repeat(200)})
+    }
+
+    fn drain(ob: &Outbox, boot: &str) -> Vec<u64> {
+        let mut seen = vec![];
+        loop {
+            let b = ob.peek_batch(5);
+            if b.is_empty() { break; }
+            for r in &b { seen.push(r.seq); }
+            ob.ack_through(boot, b.last().unwrap().seq).unwrap();
+        }
+        seen
+    }
+
+    #[test]
+    fn only_a_small_window_is_in_memory_and_order_is_kept_across_refills() {
+        let d = tempfile::tempdir().unwrap();
+        let ob = Outbox::open_with_mem(d.path(), "b1", 2000).unwrap();
+        for i in 0..200u64 { ob.push_with(ev(i), false).unwrap(); }
+        assert_eq!(ob.len(), 200);
+        assert!(ob.peek_batch(1000).len() < 20, "the window must stay small");
+        assert!(ob.mem_bytes() < 4000);
+        let seen = drain(&ob, "b1");
+        assert_eq!(seen.len(), 200);
+        assert!(seen.windows(2).all(|w| w[1] == w[0] + 1));
+        assert_eq!(ob.len(), 0);
+    }
+
+    #[test]
+    fn an_ack_that_covers_spilled_records_skips_them_and_a_restart_resumes() {
+        let d = tempfile::tempdir().unwrap();
+        let ob = Outbox::open_with_mem(d.path(), "b1", 2000).unwrap();
+        for i in 0..100u64 { ob.push_with(ev(i), i % 3 == 0).unwrap(); }
+        ob.sync().unwrap();
+        ob.ack_through("b1", 10).unwrap(); // covers the window and some spilled records
+        assert_eq!(ob.len(), 90);
+        drop(ob);
+        let ob = Outbox::open_with_mem(d.path(), "b1", 2000).unwrap();
+        assert_eq!(ob.len(), 90);
+        let seen = drain(&ob, "b1");
+        assert_eq!(seen.first().copied(), Some(11));
+        assert_eq!(seen.len(), 90);
+        assert!(seen.windows(2).all(|w| w[1] == w[0] + 1));
+    }
+
+    #[test]
+    fn compaction_with_a_spilled_tail_loses_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let ob = Outbox::open_with_mem(d.path(), "b1", 2000).unwrap();
+        ob.set_compact_threshold(10);
+        for i in 0..300u64 { ob.push_with(ev(i), false).unwrap(); }
+        let seen = drain(&ob, "b1");
+        assert_eq!(seen.len(), 300);
+        assert!(seen.windows(2).all(|w| w[1] == w[0] + 1));
+        assert_eq!(ob.len(), 0);
+        let len = std::fs::metadata(d.path().join("outbox.log")).unwrap().len();
+        assert!(len < 2000, "the log must be compacted after a full drain, was {len} bytes");
+    }
+
+    #[test]
+    fn the_total_cap_still_drops_standard_events_but_never_critical() {
+        let d = tempfile::tempdir().unwrap();
+        let ob = Outbox::open_with_mem(d.path(), "b1", 2000).unwrap();
+        ob.set_max_bytes(10_000);
+        for i in 0..100u64 { ob.push_with(ev(i), false).unwrap(); }
+        assert!(ob.dropped() > 0);
+        let before = ob.len();
+        ob.push_with(ev(999), true).unwrap();
+        assert_eq!(ob.len(), before + 1);
     }
 }
