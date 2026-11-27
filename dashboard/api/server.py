@@ -44,6 +44,15 @@ NOISE_COMMS   = {"ghost-agent", "ghostit-agent-l", "ghost-agent-lin", ""}
 NOISE_REASONS = {"file_close_write", "file_modify", "file_close_read"}
 
 app = FastAPI(title="Ghost IT Dashboard API", version="1.0.0")
+try:
+    from tracing import init_tracing
+except ImportError:
+    try:
+        from pipeline.tracing import init_tracing
+    except ImportError:
+        init_tracing = lambda *a, **k: False
+init_tracing(app, "ghostit-dashboard-api")
+
 app.add_middleware(CORSMiddleware,
     allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
     expose_headers=["Last-Event-ID"])

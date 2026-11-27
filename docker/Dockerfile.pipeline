@@ -1,5 +1,6 @@
 FROM python:3.11-slim
 WORKDIR /app
+RUN pip install --no-cache-dir opentelemetry-sdk opentelemetry-exporter-otlp-proto-http opentelemetry-instrumentation-fastapi
 COPY pipeline/ ./pipeline/
 COPY db/ ./db/
 COPY integrations/threat_intel/ ./integrations/threat_intel/

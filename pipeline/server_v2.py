@@ -953,6 +953,15 @@ def run_tcp_server(host, port):
 # FastAPI                                                             #
 # ------------------------------------------------------------------ #
 app = FastAPI(title="Ghost IT Pipeline v2", version="2.0.0")
+try:
+    from tracing import init_tracing
+except ImportError:
+    try:
+        from pipeline.tracing import init_tracing
+    except ImportError:
+        init_tracing = lambda *a, **k: False
+init_tracing(app, "ghostit-pipeline")
+
 app.add_middleware(CORSMiddleware, allow_origins=["*"],
                    allow_methods=["GET"], allow_headers=["*"])
 

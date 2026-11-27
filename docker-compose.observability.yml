@@ -13,3 +13,24 @@ services:
     volumes:
       - ./observability/exporter/exporter.py:/exporter/exporter.py:ro
     restart: unless-stopped
+  tempo:
+    image: grafana/tempo:latest
+    container_name: ghostit-tempo
+    user: "0"
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes:
+      - ./observability/tempo.yaml:/etc/tempo.yaml:ro
+      - ghostit-tempo-data:/var/tempo
+    ports:
+      - "127.0.0.1:3200:3200"
+    restart: unless-stopped
+  dashboard-api:
+    environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://ghostit-tempo:4318
+      - GHOST_OTEL_SAMPLE=1.0
+  pipeline:
+    environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://ghostit-tempo:4318
+      - GHOST_OTEL_SAMPLE=1.0
+volumes:
+  ghostit-tempo-data:
