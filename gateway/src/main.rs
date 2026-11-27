@@ -392,6 +392,48 @@ pub fn tls_config(cert_pem: Vec<u8>, key_pem: Vec<u8>, client_ca_pem: Vec<u8>) -
 // Entry point                                                         //
 // ------------------------------------------------------------------ //
 
+
+/// Prometheus text exposition of the gateway counters (read-only).
+pub fn render_metrics(s: &Stats) -> String {
+    let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
+    let rows: [(&str, &str, u64); 8] = [
+        ("batches_ok", "Batches accepted and published", g(&s.batches_ok)),
+        ("events_accepted", "Events accepted", g(&s.accepted)),
+        ("events_duplicate", "Events dropped as duplicates", g(&s.duplicates)),
+        ("sequence_gaps", "Missing sequence numbers detected", g(&s.sequence_gaps)),
+        ("rejected_identity", "Batches rejected for identity or certificate", g(&s.rejected_identity)),
+        ("rejected_invalid", "Batches rejected as invalid", g(&s.rejected_invalid)),
+        ("publish_errors", "Broker publish failures", g(&s.publish_errors)),
+        ("busy", "Batches refused because the gateway was busy", g(&s.busy)),
+    ];
+    let mut out = String::new();
+    for (n, h, v) in rows {
+        out.push_str(&format!("# HELP ghost_gateway_{n}_total {h}\n# TYPE ghost_gateway_{n}_total counter\nghost_gateway_{n}_total {v}\n"));
+    }
+    out
+}
+
+async fn serve_metrics(listen: SocketAddr, stats: Arc<Stats>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = match tokio::net::TcpListener::bind(listen).await {
+        Ok(l) => l,
+        Err(e) => { log(&format!("metrics listener not started: {e}")); return; }
+    };
+    log(&format!("metrics on http://{listen}/metrics"));
+    loop {
+        let Ok((mut sock, _)) = l.accept().await else { continue };
+        let st = stats.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 1024];
+            let n = tokio::time::timeout(Duration::from_secs(3), sock.read(&mut buf)).await.ok().and_then(|r| r.ok()).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]);
+            let (code, body) = if head.starts_with("GET /metrics ") { ("200 OK", render_metrics(&st)) } else { ("404 Not Found", "not found\n".to_string()) };
+            let resp = format!("HTTP/1.1 {code}\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ = sock.write_all(resp.as_bytes()).await;
+        });
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listen: SocketAddr = env_or("GHOST_GW_LISTEN", "0.0.0.0:9443".to_string()).parse()?;
@@ -431,6 +473,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     );
     let stats = gateway.stats.clone();
+    tokio::spawn(serve_metrics(env_or("GHOST_GW_METRICS_LISTEN", "0.0.0.0:9445".to_string()).parse()?, stats.clone()));
     tokio::spawn(async move {
         let mut last = 0u64;
         loop {
@@ -729,5 +772,18 @@ mod tests {
         let p = partition_for("customer-test-001/laptop-1", 3);
         assert_eq!(p, partition_for("customer-test-001/laptop-1", 3));
         assert!((0..3).contains(&p));
+    }
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+    #[test]
+    fn renders_counters() {
+        let s = Stats::default();
+        s.accepted.fetch_add(7, Ordering::Relaxed);
+        let t = render_metrics(&s);
+        assert!(t.contains("ghost_gateway_events_accepted_total 7"));
+        assert!(t.contains("# TYPE ghost_gateway_busy_total counter"));
     }
 }
