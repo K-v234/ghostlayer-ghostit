@@ -1,0 +1,12 @@
+[Unit]
+Description=Ghost IT deception network egress filter
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/home/keerthivahanan/ghostlayer-ghostit/deception/egress.sh apply
+
+[Install]
+WantedBy=multi-user.target

@@ -18,3 +18,9 @@ services:
       - /home/ubuntu/ghostlayer/data/canary_registry.json:/root/ghostlayer/data/canary_registry.json
       - ./detection/alert_publisher.py:/app/deception/canary/alert_publisher.py:ro
       - ghostit-canary-spool:/spool
+  redpanda:   # keeps the broker on the deception network when it is recreated (the canary reaches only this)
+    networks:
+      default: {}
+      deception:
+        aliases:
+          - redpanda
