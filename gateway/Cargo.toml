@@ -6,12 +6,15 @@ edition = "2021"
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync", "signal"] }
 tokio-stream = { version = "0.1", features = ["net"] }
-tonic = { version = "0.13", default-features = false, features = ["router", "transport", "codegen", "prost", "tls-ring"] }
+tonic = { version = "0.13", default-features = false, features = ["router", "transport", "codegen", "prost", "tls-aws-lc"] }
 prost = "0.13"
 rskafka = { version = "0.6", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 async-trait = "0.1"
 x509-parser = "0.16"
+
+# direct dependency only to switch on the hybrid X25519MLKEM768 key exchange (tonic builds rustls with default features off)
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 
 [build-dependencies]
 tonic-build = "0.13"

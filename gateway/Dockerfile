@@ -1,5 +1,6 @@
 FROM rust:1-slim-bookworm AS build
 WORKDIR /src
+RUN apt-get update && apt-get install -y --no-install-recommends cmake make && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock* build.rs ./
 COPY proto ./proto
 COPY src ./src
