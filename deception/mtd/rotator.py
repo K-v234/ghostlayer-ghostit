@@ -14,6 +14,7 @@ import time
 import hmac
 import random
 import hashlib
+import secrets
 import logging
 import threading
 from dataclasses import dataclass, field
@@ -68,11 +69,12 @@ class MTDRotator:
         self._callbacks: list[Callable] = []
         self._running = False
         self._subnet = "10.0.0"
+        self._secret = bytes.fromhex(os.environ["GHOST_MTD_SECRET"]) if os.environ.get("GHOST_MTD_SECRET") else secrets.token_bytes(32)  # never derived from public names
         log.info("MTD Rotator initialized")
 
     def register_asset(self, asset_id: str, asset_type: str, initial_value: str):
         """Register a deception asset for rotation."""
-        secret = hashlib.sha256(f"{asset_id}:ghostit:mtd".encode()).digest()
+        secret = hashlib.sha256(self._secret + asset_id.encode()).digest()
         asset = DeceptionAsset(
             asset_id=asset_id,
             asset_type=asset_type,
@@ -91,14 +93,14 @@ class MTDRotator:
         """Generate new value for an asset."""
         if asset.asset_type == "honeypot_ip":
             # New IP in same subnet
-            last_octet = random.randint(10, 254)
+            last_octet = 10 + secrets.randbelow(245)
             return f"{self._subnet}.{last_octet}"
 
         elif asset.asset_type == "hostname":
             # New realistic-looking hostname
             prefixes = ["WORKSTATION", "DESKTOP", "PC", "CLIENT", "WS"]
-            suffix = random.randint(100, 999)
-            return f"{random.choice(prefixes)}-{suffix}"
+            suffix = 100 + secrets.randbelow(900)
+            return f"{secrets.choice(prefixes)}-{suffix}"
 
         elif asset.asset_type == "service_banner":
             # Rotate service version strings
@@ -111,7 +113,7 @@ class MTDRotator:
             ]
             current = asset.current
             available = [b for b in banners if b != current]
-            return random.choice(available) if available else banners[0]
+            return secrets.choice(available) if available else banners[0]
 
         return asset.current
 

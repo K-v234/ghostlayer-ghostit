@@ -30,6 +30,9 @@ import time as _time
 from watcher import FileCanaryWatcher
 
 from http.server import HTTPServer, BaseHTTPRequestHandler
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), '..', 'mtd'))
+from decoy_identity import DecoyIdentity
 import json
 
 logging.basicConfig(
@@ -176,6 +179,12 @@ class CanaryServer:
 
         class CanaryHTTPHandler(BaseHTTPRequestHandler):
             def do_GET(self):
+                self._serve(False)
+
+            def do_HEAD(self):
+                self._serve(True)
+
+            def _serve(self, head_only):
                 client_ip = self.client_address[0]
                 server_ref._on_http_hit(self.path, client_ip, self.headers)
 
@@ -187,14 +196,24 @@ class CanaryServer:
                     body = json.dumps({"keys": ["key1", "key2"]}).encode()
                     ctype = "application/json"
                 else:
-                    body = json.dumps({"status": "ok"}).encode()
+                    body = json.dumps({"status": "ok", "host": server_ref.identity.hostname()}).encode()
                     ctype = "application/json"
 
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", len(body))
                 self.end_headers()
-                self.wfile.write(body)
+                if not head_only:
+                    self.wfile.write(body)
+
+            error_message_format = "<html><head><title>%(code)d %(message)s</title></head><body><h1>%(message)s</h1></body></html>"
+            error_content_type = "text/html"
+
+            def version_string(self):
+                return server_ref.identity.banner()
+
+            def date_time_string(self, timestamp=None):
+                return super().date_time_string(timestamp)
 
             def log_message(self, format, *args):
                 pass  # Suppress default HTTP logs — we handle logging
@@ -202,6 +221,9 @@ class CanaryServer:
         return CanaryHTTPHandler
 
     def start(self):
+        self.identity = DecoyIdentity()
+        self.identity.on_rotation(lambda a, o, n: log.info(f"MTD rotation: {a} {o} -> {n}"))
+        self.identity.start()
         self._deploy_file_canaries()
         self._deploy_http_canaries()
         self.watcher.start()

@@ -17,6 +17,11 @@ services:
       - "127.0.0.1:9092:9092"
     volumes:
       - ghostit-redpanda-data:/var/lib/redpanda/data
+    networks:                 # stays on the deception network: the canary reaches only the broker through it
+      default: {}
+      deception:
+        aliases:
+          - redpanda
     restart: unless-stopped
   gateway:
     build:
@@ -63,3 +68,6 @@ services:
 
 volumes:
   ghostit-redpanda-data:
+networks:
+  deception:
+    name: ghostit-deception
