@@ -64,6 +64,12 @@ class GhostIsolationForest:
         log.info(f"Isolation Forest trained on {len(X)} samples")
         self._save()
 
+    def score_primary(self, feature_vector: dict[str, float]) -> float:
+        """Live scoring entry point. GHOST_ONNX_SCORING=1 uses the signed ONNX model (falls back to sklearn); default is sklearn."""
+        if os.environ.get("GHOST_ONNX_SCORING") == "1":
+            return self.score_onnx(feature_vector)
+        return self.score(feature_vector)
+
     def score_onnx(self, feature_vector: dict[str, float]) -> float:
         """Score via ONNX runtime if available — faster, signed model."""
         try:

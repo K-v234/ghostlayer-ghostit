@@ -191,7 +191,7 @@ class BehavioralAIEngine:
 
         # Combined anomaly score
         combined_score = baseline.anomaly_score(fv)
-        iso_score      = self._iso_forest.score(fv)
+        iso_score      = self._iso_forest.score_primary(fv)
 
         # Weighted combination per spec
         if iso_score > 0:

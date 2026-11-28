@@ -1,0 +1,15 @@
+# Signed-model verification for the detection service (hybrid Ed25519 + ML-DSA-65 trust policy enforced).
+# Add to the compose file list for the detection service. Scoring stays sklearn until GHOST_ONNX_SCORING=1 is set here.
+services:
+  detection:
+    environment:
+      GHOST_TRUST_DIR: /etc/ghostit/trust-pub
+      GHOST_MODEL_KEYS_DIR: /etc/ghostit/model-pub
+      GHOST_ONNX_SCORING: "${GHOST_ONNX_SCORING:-0}"
+    volumes:
+      - ./data/models/isolation_forest.onnx:/root/ghostlayer/data/models/isolation_forest.onnx:ro
+      - ./data/models/isolation_forest.onnx.sig:/root/ghostlayer/data/models/isolation_forest.onnx.sig:ro
+      - ./data/models/isolation_forest.onnx.hybrid.sig:/root/ghostlayer/data/models/isolation_forest.onnx.hybrid.sig:ro
+      - ./data/models/isolation_forest.onnx.trust.sig:/root/ghostlayer/data/models/isolation_forest.onnx.trust.sig:ro
+      - /etc/ghostit/trust-pub:/etc/ghostit/trust-pub:ro
+      - /etc/ghostit/model-pub:/etc/ghostit/model-pub:ro
