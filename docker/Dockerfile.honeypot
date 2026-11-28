@@ -1,0 +1,7 @@
+FROM python:3.11-slim
+WORKDIR /app
+RUN pip install --no-cache-dir paramiko confluent-kafka
+COPY deception/honeypots/ssh_honeypot.py ./deception/honeypots/ssh_honeypot.py
+COPY deception/canary/alerts.py ./deception/canary/alerts.py
+ENV PYTHONPATH=/app:/app/deception/canary
+CMD ["python3", "deception/honeypots/ssh_honeypot.py"]
