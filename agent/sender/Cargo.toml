@@ -8,8 +8,10 @@ name = "ghostit_sender"
 path = "src/lib.rs"
 
 [dependencies]
-tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-ring"] }
+tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-aws-lc"] }
 prost = "0.13"
+# switches on the hybrid X25519MLKEM768 key exchange in the client
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
@@ -19,7 +21,7 @@ tonic-build = "0.13"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
-tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-ring", "router"] }
+tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-aws-lc", "router"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 rcgen = "0.13"
