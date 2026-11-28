@@ -70,6 +70,17 @@ class EndpointAdapter(Adapter):
     # ---- stage 2: causal diagnosis -----------------------------------------------------------------
     def diagnose(self, resource, obs):
         sig = {"telemetry_silent"}
+        # a silent collector next to a recent canary/honeypot hit is treated as possible tampering:
+        # never restart it, isolate only (the engine's BAD_CLASSES path)
+        hits_fn = getattr(self.telemetry, "canary_hits", None)
+        if hits_fn is not None:
+            try:
+                hits = int(hits_fn(self.tenant, int(os.environ.get("GCRF_COMPROMISE_WINDOW_S", "1800"))))
+            except (TelemetryError, ValueError, TypeError):
+                hits = 0
+            if hits > 0:
+                sig.add("canary_hit_recent")
+                return Diagnosis("compromise", sig, 0.9, {"canary_hits": hits})
         try:
             r = self.channel.send(self.tenant, self.endpoint, "probe_collector", {}, wait_s=self.wait_s,
                                   key=_key("probe", self.tenant, self.endpoint, int(self.clock() // 120)))

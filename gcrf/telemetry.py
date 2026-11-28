@@ -27,6 +27,16 @@ class ClickHouseTelemetry:
         except Exception as e:
             raise TelemetryError(str(e))
 
+    def canary_hits(self, tenant, since_s):
+        """Number of canary/honeypot hits for this tenant in the last since_s seconds."""
+        since_s = max(1, int(since_s))
+        out = self._scalar("SELECT count() FROM ghost_events WHERE customer_id = {t:String} AND type = 'canary_hit' "
+                           "AND received_dt >= now() - toIntervalSecond({s:UInt32}) FORMAT TabSeparated", t=tenant, s=since_s)
+        try:
+            return int(out or 0)
+        except ValueError:
+            raise TelemetryError("unexpected answer %r" % out[:80])
+
     def last_received(self, tenant, endpoint):
         """Unix seconds of the newest event of this endpoint (0 if it never sent any)."""
         out = self._scalar("SELECT max(received_at) FROM ghost_events WHERE customer_id = {t:String} AND machine_id = {e:String} "

@@ -293,5 +293,20 @@ class ClickHouseProbe(unittest.TestCase):
             ClickHouseTelemetry("http://127.0.0.1:1/", "u", "p", "d", timeout=1).last_received("t", "e")
 
 
+
+class Compromise(Base):
+    def test_silent_collector_with_recent_canary_hit_is_never_restarted(self):
+        self.tel.canary_hits = lambda tenant, since_s: 3
+        ag = self.agent(collector_up=False)
+        res = self.engine().run(T, RES, self.adapter())
+        self.assertNotEqual(res.outcome, "committed")
+        self.assertNotIn("restart_collector", ag.seen)
+
+    def test_without_canary_hits_the_restart_still_happens(self):
+        self.tel.canary_hits = lambda tenant, since_s: 0
+        ag = self.agent(collector_up=False)
+        self.assertEqual(self.engine().run(T, RES, self.adapter()).outcome, "committed")
+        self.assertEqual(ag.seen.count("restart_collector"), 1)
+
 if __name__ == "__main__":
     unittest.main()
