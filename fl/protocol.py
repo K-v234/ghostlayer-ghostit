@@ -26,15 +26,45 @@ def sha(b):
     return hashlib.sha256(b).hexdigest()
 
 
+def generate_hybrid_keypair():
+    """Returns (private, public) in the '<ed25519 hex>.<ML-DSA-65 hex>' form accepted by sign() and verify_sig()."""
+    from cryptography.hazmat.primitives import serialization as ser
+    from dilithium_py.ml_dsa import ML_DSA_65
+    k = Ed25519PrivateKey.generate()
+    ed_priv = k.private_bytes(ser.Encoding.Raw, ser.PrivateFormat.Raw, ser.NoEncryption()).hex()
+    ed_pub = k.public_key().public_bytes(ser.Encoding.Raw, ser.PublicFormat.Raw).hex()
+    pk, sk = ML_DSA_65.keygen()
+    return ed_priv + "." + sk.hex(), ed_pub + "." + pk.hex()
+
+
 def sign(text, private_hex):
-    return Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private_hex)).sign(text.encode("utf-8")).hex()
+    """Ed25519 signature; if the private key is '<ed>.<ml-dsa>' the signature is Ed25519 (64 B) || ML-DSA-65 (3,309 B)."""
+    ed_hex, _, pq_hex = private_hex.partition(".")
+    data = text.encode("utf-8")
+    sig = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(ed_hex)).sign(data)
+    if pq_hex:
+        from dilithium_py.ml_dsa import ML_DSA_65
+        sig += ML_DSA_65.sign(bytes.fromhex(pq_hex), data)
+    return sig.hex()
 
 
 def verify_sig(text, sig_hex, public_hex):
+    """A trusted key with an ML-DSA part requires BOTH signatures (Ed25519-only is a downgrade and is refused);
+    a plain Ed25519 key accepts exactly a 64-byte signature."""
     try:
-        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_hex)).verify(bytes.fromhex(sig_hex), text.encode("utf-8"))
+        ed_hex, _, pq_hex = public_hex.partition(".")
+        sig, data = bytes.fromhex(sig_hex), text.encode("utf-8")
+        if pq_hex:
+            if len(sig) <= 64:
+                return False
+            Ed25519PublicKey.from_public_bytes(bytes.fromhex(ed_hex)).verify(sig[:64], data)
+            from dilithium_py.ml_dsa import ML_DSA_65
+            return bool(ML_DSA_65.verify(bytes.fromhex(pq_hex), data, sig[64:]))
+        if len(sig) != 64:
+            return False
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(ed_hex)).verify(sig, data)
         return True
-    except (InvalidSignature, ValueError, TypeError):
+    except (InvalidSignature, ValueError, TypeError, ImportError):
         return False
 
 

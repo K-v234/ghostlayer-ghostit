@@ -1,7 +1,7 @@
 # Federation service (blueprint C10). Stubs for fl/proto are committed under fl/gen, so no protoc is needed at build time.
 FROM python:3.11-slim
 WORKDIR /app
-RUN for i in 1 2 3 4 5; do pip install --no-cache-dir --default-timeout=60 numpy "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" cryptography "grpcio>=1.62,<2" protobuf && break || sleep 10; done
+RUN for i in 1 2 3 4 5; do pip install --no-cache-dir --default-timeout=60 numpy "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" cryptography "grpcio>=1.62,<2" protobuf "dilithium-py==1.5.1" && break || sleep 10; done
 COPY fl/ ./fl/
 COPY db/ ./db/
 ENV PYTHONPATH=/app:/app/db:/app/fl/gen
