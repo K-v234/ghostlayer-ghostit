@@ -19,6 +19,18 @@ log = logging.getLogger("alert_enricher")
 BASE = os.environ.get("GHOST_PIPELINE_URL", "http://ghostit-pipeline:8000")
 
 
+def _kafka_sasl():
+    """Optional SASL/SCRAM client settings: GHOST_KAFKA_SASL_USER + GHOST_KAFKA_SASL_PASS_FILE (password read from the file).
+    Empty when unset, so behaviour is unchanged until credentials are configured."""
+    user = os.environ.get("GHOST_KAFKA_SASL_USER")
+    if not user:
+        return {}
+    with open(os.environ["GHOST_KAFKA_SASL_PASS_FILE"]) as fh:
+        pw = fh.read().strip()
+    return {"security.protocol": "SASL_PLAINTEXT", "sasl.mechanism": "SCRAM-SHA-256",
+            "sasl.username": user, "sasl.password": pw}
+
+
 def _tactic(alert):
     for r in alert.get("reasons") or []:
         if isinstance(r, str) and r.startswith("tactic:"):
@@ -182,7 +194,7 @@ def main():
         log.info("redrive finished: %d enriched, %d still failing", ok, bad)
         return
     from confluent_kafka import Consumer
-    c = Consumer({"bootstrap.servers": os.environ.get("GHOST_BROKERS", "redpanda:9092"),
+    c = Consumer({**_kafka_sasl(), "bootstrap.servers": os.environ.get("GHOST_BROKERS", "redpanda:9092"),
                   "group.id": os.environ.get("GHOST_ENRICH_GROUP", "ghost-enrich-v1"), "enable.auto.commit": False,
                   "auto.offset.reset": os.environ.get("GHOST_ENRICH_OFFSET_RESET", "latest"), "max.poll.interval.ms": 900000})
     c.subscribe([os.environ.get("GHOST_TOPIC_ALERTS", "ghost.alerts.v1")])

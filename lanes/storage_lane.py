@@ -23,6 +23,18 @@ from topic_source import TopicSource
 log = logging.getLogger("storage_lane")
 
 
+def _kafka_sasl():
+    """Optional SASL/SCRAM client settings: GHOST_KAFKA_SASL_USER + GHOST_KAFKA_SASL_PASS_FILE (password read from the file).
+    Empty when unset, so behaviour is unchanged until credentials are configured."""
+    user = os.environ.get("GHOST_KAFKA_SASL_USER")
+    if not user:
+        return {}
+    with open(os.environ["GHOST_KAFKA_SASL_PASS_FILE"]) as fh:
+        pw = fh.read().strip()
+    return {"security.protocol": "SASL_PLAINTEXT", "sasl.mechanism": "SCRAM-SHA-256",
+            "sasl.username": user, "sasl.password": pw}
+
+
 def load_tenant_keys(path):
     with open(path) as f:
         keys = json.load(f)
@@ -96,7 +108,7 @@ def main():
                     int(os.environ.get("GHOST_BR_PIPELINE_PORT", "9000")),
                     os.environ.get("GHOST_API_KEYS_PATH", "/etc/ghostit/secrets/api_keys.json"))
     from confluent_kafka import Consumer
-    ac = Consumer({"bootstrap.servers": os.environ.get("GHOST_BROKERS", "redpanda:9092"),
+    ac = Consumer({**_kafka_sasl(), "bootstrap.servers": os.environ.get("GHOST_BROKERS", "redpanda:9092"),
                    "group.id": "ghost-alerts-store-v1", "enable.auto.commit": False,
                    "auto.offset.reset": "earliest", "max.poll.interval.ms": 900000})
     ac.subscribe([os.environ.get("GHOST_TOPIC_ALERTS", "ghost.alerts.v1")])

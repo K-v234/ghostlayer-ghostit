@@ -15,6 +15,18 @@ log = logging.getLogger("topic_source")
 PARTITION_EOF = -191
 
 
+def _kafka_sasl():
+    """Optional SASL/SCRAM client settings: GHOST_KAFKA_SASL_USER + GHOST_KAFKA_SASL_PASS_FILE (password read from the file).
+    Empty when unset, so behaviour is unchanged until credentials are configured."""
+    user = os.environ.get("GHOST_KAFKA_SASL_USER")
+    if not user:
+        return {}
+    with open(os.environ["GHOST_KAFKA_SASL_PASS_FILE"]) as fh:
+        pw = fh.read().strip()
+    return {"security.protocol": "SASL_PLAINTEXT", "sasl.mechanism": "SCRAM-SHA-256",
+            "sasl.username": user, "sasl.password": pw}
+
+
 class TopicSource:
     def __init__(self, consumers, max_batch=500, deduper=None, max_lag=0, lag_check_s=10.0):
         self._consumers = consumers          # [(name, consumer)], priority order
@@ -42,7 +54,7 @@ class TopicSource:
         ]
         consumers = []
         for name, topic in topics:
-            c = Consumer({
+            c = Consumer({**_kafka_sasl(), 
                 "bootstrap.servers": brokers,
                 "group.id": "%s-%s" % (os.environ.get("GHOST_TOPIC_GROUP", group), name),
                 "enable.auto.commit": False,

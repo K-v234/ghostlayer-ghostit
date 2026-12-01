@@ -24,6 +24,18 @@ OFFSET_INVALID = -1001
 PII_MARKERS = ("/etc/passwd", "/etc/shadow", "id_rsa", ".ssh", "credential", "password")
 
 
+def _kafka_sasl():
+    """Optional SASL/SCRAM client settings: GHOST_KAFKA_SASL_USER + GHOST_KAFKA_SASL_PASS_FILE (password read from the file).
+    Empty when unset, so behaviour is unchanged until credentials are configured."""
+    user = os.environ.get("GHOST_KAFKA_SASL_USER")
+    if not user:
+        return {}
+    with open(os.environ["GHOST_KAFKA_SASL_PASS_FILE"]) as fh:
+        pw = fh.read().strip()
+    return {"security.protocol": "SASL_PLAINTEXT", "sasl.mechanism": "SCRAM-SHA-256",
+            "sasl.username": user, "sasl.password": pw}
+
+
 def choose_offsets(parts, own, seed):
     """parts: [(topic, partition)]; own/seed: {(topic, partition): offset}. Keep the group's own committed offset;
     otherwise start where the seed group (the old storage lane) stopped; otherwise None (use auto.offset.reset)."""
@@ -164,7 +176,7 @@ def main():
             ps = [TopicPartition(t, p) for (t, p) in tps if t == topic]
             if not ps:
                 continue
-            probe = Consumer({"bootstrap.servers": brokers, "group.id": sg, "enable.auto.commit": False})
+            probe = Consumer({**_kafka_sasl(), "bootstrap.servers": brokers, "group.id": sg, "enable.auto.commit": False})
             try:
                 for t in probe.committed(ps, timeout=10):
                     seed[(t.topic, t.partition)] = t.offset
@@ -179,7 +191,7 @@ def main():
                  {"%s/%d" % k: v for k, v in chosen.items()})
         c.assign(parts)
 
-    c = Consumer({"bootstrap.servers": brokers, "group.id": group, "enable.auto.commit": False,
+    c = Consumer({**_kafka_sasl(), "bootstrap.servers": brokers, "group.id": group, "enable.auto.commit": False,
                   "auto.offset.reset": os.environ.get("GHOST_ARCHIVE_OFFSET_RESET", "latest"),
                   "max.poll.interval.ms": 900000})
     c.subscribe(topics, on_assign=on_assign)

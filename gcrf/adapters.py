@@ -9,6 +9,18 @@ from .engine import Adapter, Diagnosis, Witness
 log = logging.getLogger("gcrf.adapters")
 
 
+def _kafka_sasl():
+    """Optional SASL/SCRAM client settings: GHOST_KAFKA_SASL_USER + GHOST_KAFKA_SASL_PASS_FILE (password read from the file).
+    Empty when unset, so behaviour is unchanged until credentials are configured."""
+    user = os.environ.get("GHOST_KAFKA_SASL_USER")
+    if not user:
+        return {}
+    with open(os.environ["GHOST_KAFKA_SASL_PASS_FILE"]) as fh:
+        pw = fh.read().strip()
+    return {"security.protocol": "SASL_PLAINTEXT", "sasl.mechanism": "SCRAM-SHA-256",
+            "sasl.username": user, "sasl.password": pw}
+
+
 class ProbeError(Exception):
     pass
 
@@ -29,8 +41,8 @@ class RedpandaProbe:
         if self._admin is None:
             from confluent_kafka import Consumer
             from confluent_kafka.admin import AdminClient
-            self._admin = AdminClient({"bootstrap.servers": self.brokers, "socket.timeout.ms": 5000})
-            self._probe = Consumer({"bootstrap.servers": self.brokers, "group.id": "gcrf-probe-readonly",
+            self._admin = AdminClient({**_kafka_sasl(), "bootstrap.servers": self.brokers, "socket.timeout.ms": 5000})
+            self._probe = Consumer({**_kafka_sasl(), "bootstrap.servers": self.brokers, "group.id": "gcrf-probe-readonly",
                                     "enable.auto.commit": False, "session.timeout.ms": 6000})
         return self._admin, self._probe
 

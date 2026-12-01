@@ -13,6 +13,18 @@ import time
 log = logging.getLogger("alert_publisher")
 
 
+def _kafka_sasl():
+    """Optional SASL/SCRAM client settings: GHOST_KAFKA_SASL_USER + GHOST_KAFKA_SASL_PASS_FILE (password read from the file).
+    Empty when unset, so behaviour is unchanged until credentials are configured."""
+    user = os.environ.get("GHOST_KAFKA_SASL_USER")
+    if not user:
+        return {}
+    with open(os.environ["GHOST_KAFKA_SASL_PASS_FILE"]) as fh:
+        pw = fh.read().strip()
+    return {"security.protocol": "SASL_PLAINTEXT", "sasl.mechanism": "SCRAM-SHA-256",
+            "sasl.username": user, "sasl.password": pw}
+
+
 def alert_id(alert):
     raw = "|".join(str(alert.get(k, "")) for k in ("comm", "machine_id", "customer_id", "pid", "source_ts", "file"))
     return hashlib.sha1(raw.encode()).hexdigest()[:20]
@@ -35,7 +47,7 @@ class AlertPublisher:
 
         def factory():
             from confluent_kafka import Producer
-            return Producer({"bootstrap.servers": brokers, "acks": "all", "enable.idempotence": True,
+            return Producer({**_kafka_sasl(), "bootstrap.servers": brokers, "acks": "all", "enable.idempotence": True,
                              "linger.ms": 5, "message.timeout.ms": 30000,
                              "queue.buffering.max.messages": 100000})
         return cls(factory, os.environ.get("GHOST_TOPIC_ALERTS", "ghost.alerts.v1"),

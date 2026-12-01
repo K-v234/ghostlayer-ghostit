@@ -35,6 +35,18 @@ SCHEMA = pa.schema([
 ])
 
 
+def _kafka_sasl():
+    """Optional SASL/SCRAM client settings: GHOST_KAFKA_SASL_USER + GHOST_KAFKA_SASL_PASS_FILE (password read from the file).
+    Empty when unset, so behaviour is unchanged until credentials are configured."""
+    user = os.environ.get("GHOST_KAFKA_SASL_USER")
+    if not user:
+        return {}
+    with open(os.environ["GHOST_KAFKA_SASL_PASS_FILE"]) as fh:
+        pw = fh.read().strip()
+    return {"security.protocol": "SASL_PLAINTEXT", "sasl.mechanism": "SCRAM-SHA-256",
+            "sasl.username": user, "sasl.password": pw}
+
+
 def _i(v):
     """int(v or 0) that never raises: one bad field must not lose a whole batch."""
     try:
@@ -169,7 +181,7 @@ def main():
     sys.path.insert(0, "/app/db")
     import event_sink
     from confluent_kafka import Consumer
-    c = Consumer({"bootstrap.servers": brokers, "group.id": group, "enable.auto.commit": False,
+    c = Consumer({**_kafka_sasl(), "bootstrap.servers": brokers, "group.id": group, "enable.auto.commit": False,
                   "auto.offset.reset": os.environ.get("GHOST_ARCHIVE_OFFSET_RESET", "latest"),
                   "max.poll.interval.ms": 900000})
     c.subscribe([topic], on_assign=lambda _c, parts: log.info("assigned partitions %s", [p.partition for p in parts]))
