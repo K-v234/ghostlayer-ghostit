@@ -33,6 +33,22 @@ use pb::{BatchAck, Event, EventBatch, Priority};
 // Helpers                                                             //
 // ------------------------------------------------------------------ //
 
+/// Optional SASL/SCRAM-SHA-256 settings for the broker connection (user and a file holding the password).
+/// Neither set means no authentication (unchanged behaviour); a user without a readable password file is an error.
+fn sasl_from(user: Option<String>, pass_file: Option<String>) -> Result<Option<rskafka::client::SaslConfig>, String> {
+    let user = match user {
+        Some(u) if !u.is_empty() => u,
+        _ => return Ok(None),
+    };
+    let file = pass_file.ok_or_else(|| "GHOST_GW_SASL_USER is set but GHOST_GW_SASL_PASS_FILE is not".to_string())?;
+    let pw = std::fs::read_to_string(&file).map_err(|e| format!("cannot read the broker password file: {e}"))?;
+    let pw = pw.trim().to_string();
+    if pw.is_empty() {
+        return Err("the broker password file is empty".to_string());
+    }
+    Ok(Some(rskafka::client::SaslConfig::ScramSha256(rskafka::client::Credentials::new(user, pw))))
+}
+
 fn env_or<T: std::str::FromStr>(name: &str, default: T) -> T {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
@@ -84,7 +100,11 @@ impl KafkaPublisher {
         partitions: i32,
     ) -> Result<Self, String> {
         use rskafka::client::{partition::UnknownTopicHandling, ClientBuilder};
-        let client = ClientBuilder::new(brokers).build().await.map_err(|e| e.to_string())?;
+        let mut builder = ClientBuilder::new(brokers);
+        if let Some(sasl) = sasl_from(std::env::var("GHOST_GW_SASL_USER").ok(), std::env::var("GHOST_GW_SASL_PASS_FILE").ok())? {
+            builder = builder.sasl_config(sasl);
+        }
+        let client = builder.build().await.map_err(|e| e.to_string())?;
         let mut critical = Vec::new();
         let mut standard = Vec::new();
         for p in 0..partitions {
@@ -785,5 +805,46 @@ mod metrics_tests {
         let t = render_metrics(&s);
         assert!(t.contains("ghost_gateway_events_accepted_total 7"));
         assert!(t.contains("# TYPE ghost_gateway_busy_total counter"));
+    }
+}
+
+
+#[cfg(test)]
+mod sasl_tests {
+    use super::sasl_from;
+
+    fn pwfile(name: &str, body: &str) -> String {
+        let path = std::env::temp_dir().join(format!("ghost_gw_sasl_{}_{}", std::process::id(), name));
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn unset_means_no_authentication() {
+        assert!(sasl_from(None, None).unwrap().is_none());
+        assert!(sasl_from(Some(String::new()), Some("/nonexistent".into())).unwrap().is_none());
+    }
+
+    #[test]
+    fn user_and_password_file_give_scram() {
+        let f = pwfile("ok", "s3cret\n");
+        let c = sasl_from(Some("svc-gateway".into()), Some(f.clone())).unwrap().unwrap();
+        match c {
+            rskafka::client::SaslConfig::ScramSha256(cr) => {
+                assert_eq!(cr.username, "svc-gateway");
+                assert_eq!(cr.password, "s3cret");
+            }
+            _ => panic!("expected SCRAM-SHA-256"),
+        }
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn misconfiguration_is_an_error_not_a_silent_downgrade() {
+        assert!(sasl_from(Some("svc".into()), None).is_err());
+        assert!(sasl_from(Some("svc".into()), Some("/nonexistent/pw".into())).is_err());
+        let f = pwfile("empty", "  \n");
+        assert!(sasl_from(Some("svc".into()), Some(f.clone())).is_err());
+        let _ = std::fs::remove_file(f);
     }
 }
