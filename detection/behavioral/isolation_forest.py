@@ -40,6 +40,7 @@ class GhostIsolationForest:
 
     def add_sample(self, feature_vector: dict[str, float]):
         """Add a feature vector to training buffer."""
+        self._log_vector(feature_vector)
         vec = [feature_vector.get(f, 0.0) for f in BEHAVIORAL_FEATURES]
         # Cap training buffer at 5000 samples
         if len(self.training_data) < 5000:
@@ -65,6 +66,26 @@ class GhostIsolationForest:
         self.model.fit(X)
         log.info(f"Isolation Forest trained on {len(X)} samples")
         self._save()
+
+    def _log_vector(self, fv):
+        """Opt-in (GHOST_FV_LOG=<file>): append the 17 numeric features of a window, bounded by GHOST_FV_LOG_MAX_MB with one
+        rotation, as training data for an offline-trained signed model. Never raises."""
+        path = os.environ.get("GHOST_FV_LOG")
+        if not path:
+            return
+        try:
+            import json, time
+            cap = int(float(os.environ.get("GHOST_FV_LOG_MAX_MB", "50")) * 1048576)
+            try:
+                if os.path.getsize(path) > cap:
+                    os.replace(path, path + ".1")
+            except OSError:
+                pass
+            rec = {"ts": round(time.time(), 2), "v": [float(fv.get(f, 0.0)) for f in BEHAVIORAL_FEATURES]}
+            with open(path, "a") as fh:
+                fh.write(json.dumps(rec) + "\n")
+        except Exception:
+            pass
 
     def shadow_compare(self, fv, sk_score, combined, threshold):
         """Log-only: score the same vector with the signed ONNX model and record how the two would differ.
