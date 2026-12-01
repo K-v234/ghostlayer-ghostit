@@ -35,6 +35,8 @@ class GhostIsolationForest:
         self.training_data: list[list[float]] = []
         self.min_samples = 50  # Need 50 windows before training
         self._load()
+        self._shadow_on = (os.environ.get("GHOST_ONNX_SHADOW") == "1" and os.environ.get("GHOST_ONNX_SCORING") != "1")
+        self._sh = None
 
     def add_sample(self, feature_vector: dict[str, float]):
         """Add a feature vector to training buffer."""
@@ -63,6 +65,50 @@ class GhostIsolationForest:
         self.model.fit(X)
         log.info(f"Isolation Forest trained on {len(X)} samples")
         self._save()
+
+    def shadow_compare(self, fv, sk_score, combined, threshold):
+        """Log-only: score the same vector with the signed ONNX model and record how the two would differ.
+        Never raises and never changes a score or an alert."""
+        if not self._shadow_on:
+            return
+        try:
+            import time
+            rt = getattr(self, "_onnx_runtime", None)
+            if rt is None:
+                from inference.runtime import GhostONNXRuntime
+                rt = self._onnx_runtime = GhostONNXRuntime("isolation_forest")
+            r = rt.infer([fv.get(f, 0.0) for f in BEHAVIORAL_FEATURES])
+            if self._sh is None:
+                self._sh = {"t0": time.time(), "n": 0, "unavail": 0, "sx": 0.0, "sy": 0.0, "sxx": 0.0, "syy": 0.0,
+                            "sxy": 0.0, "ad": 0.0, "both": 0, "only_sk": 0, "only_on": 0}
+            s = self._sh
+            if not r.get("available"):
+                s["unavail"] += 1
+                return
+            on = float(r["score"])
+            fin_sk = 0.7 * combined + 0.3 * sk_score if sk_score > 0 else combined
+            fin_on = 0.7 * combined + 0.3 * on if on > 0 else combined
+            a_sk, a_on = fin_sk >= threshold, fin_on >= threshold
+            s["n"] += 1
+            s["sx"] += sk_score; s["sy"] += on; s["sxx"] += sk_score * sk_score; s["syy"] += on * on; s["sxy"] += sk_score * on
+            s["ad"] += abs(sk_score - on)
+            if a_sk and a_on: s["both"] += 1
+            elif a_sk: s["only_sk"] += 1
+            elif a_on: s["only_on"] += 1
+            if time.time() - s["t0"] >= 60 and s["n"]:
+                n = s["n"]
+                vx = s["sxx"] / n - (s["sx"] / n) ** 2
+                vy = s["syy"] / n - (s["sy"] / n) ** 2
+                cov = s["sxy"] / n - (s["sx"] / n) * (s["sy"] / n)
+                corr = cov / ((vx * vy) ** 0.5) if vx > 1e-12 and vy > 1e-12 else float("nan")
+                log.info("[onnx-shadow] n=%d mean_sklearn=%.3f mean_onnx=%.3f corr=%.3f mean_abs_diff=%.3f alert_both=%d only_sklearn=%d only_onnx=%d unavailable=%d",
+                         n, s["sx"] / n, s["sy"] / n, corr, s["ad"] / n, s["both"], s["only_sk"], s["only_on"], s["unavail"])
+                self._sh = None
+        except Exception as e:
+            try:
+                log.debug("onnx shadow error: %s", e)
+            except Exception:
+                pass
 
     def score_primary(self, feature_vector: dict[str, float]) -> float:
         """Live scoring entry point. GHOST_ONNX_SCORING=1 uses the signed ONNX model (falls back to sklearn); default is sklearn."""
