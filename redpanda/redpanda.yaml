@@ -1,0 +1,13 @@
+# Redpanda node config: trusted listener (open, authorization off until every client has moved) + SASL listener.
+redpanda:
+  data_directory: /var/lib/redpanda/data
+  node_id: 0
+  rpc_server: {address: 0.0.0.0, port: 33145}
+  advertised_rpc_api: {address: redpanda, port: 33145}
+  admin: [{address: 0.0.0.0, port: 9644}]
+  kafka_api:
+    - {name: internal, address: 0.0.0.0, port: 9092, authentication_method: none}
+    - {name: sasl, address: 0.0.0.0, port: 9093, authentication_method: sasl}
+  advertised_kafka_api:
+    - {name: internal, address: redpanda, port: 9092}
+    - {name: sasl, address: redpanda, port: 9093}

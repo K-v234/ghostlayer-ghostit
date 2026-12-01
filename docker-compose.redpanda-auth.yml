@@ -1,0 +1,10 @@
+# Redpanda with the repo's node config (redpanda/redpanda.yaml): open internal listener :9092 + SASL listener :9093.
+# The base compose `command` is still passed as arguments to `sh -c` and ignored; the listeners come from the yaml.
+services:
+  redpanda:
+    entrypoint:
+      - sh
+      - -c
+      - cp /cfg/redpanda.yaml /etc/redpanda/redpanda.yaml && exec /entrypoint.sh redpanda start --overprovisioned --smp=1 --memory=1G --reserve-memory=0M --node-id=0 --check=false
+    volumes:
+      - ./redpanda/redpanda.yaml:/cfg/redpanda.yaml:ro

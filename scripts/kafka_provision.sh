@@ -1,0 +1,39 @@
+#!/bin/bash
+# Idempotent: creates the broker users (random passwords kept in <passdir>/<user>.pass, mode 600; never printed) and their
+# least-privilege ACLs. Usage: scripts/kafka_provision.sh <broker container> <password dir>
+set -u
+C=${1:?broker container}; PD=${2:?password dir}
+umask 077; mkdir -p "$PD"
+USERS="rpadmin svc-gateway svc-detection svc-storage svc-archive svc-archive-raw svc-enricher svc-gcrf svc-deception"
+for u in $USERS; do [ -s "$PD/$u.pass" ] || openssl rand -hex 16 > "$PD/$u.pass"; done
+for u in $USERS; do
+  tr -d '\n' < "$PD/$u.pass" | docker exec -i -e U="$u" "$C" sh -c 'rpk security user create "$U" -p "$(cat)" --mechanism SCRAM-SHA-256 -X admin.hosts=localhost:9644' >/dev/null 2>&1
+done
+AP=$(cat "$PD/rpadmin.pass")
+ADM() { docker exec -i -e RPK_BROKERS=localhost:9093 -e RPK_USER=rpadmin -e RPK_PASS="$AP" -e RPK_SASL_MECHANISM=SCRAM-SHA-256 "$C" rpk "$@"; }
+E=ghost.events.v2; EC=ghost.events.critical.v2; A=ghost.alerts.v1
+FAILS=0
+acl() { ADM security acl create --allow-principal "User:$1" "${@:2}" >/dev/null 2>&1 || { echo "ACL FAILED: $*"; FAILS=$((FAILS+1)); }; }
+acl svc-gateway    --operation write,describe --topic $E,$EC
+acl svc-detection  --operation read,describe  --topic $E,$EC
+acl svc-detection  --operation read,describe  --group ghost-detection-v1 --resource-pattern-type prefixed
+acl svc-detection  --operation write,describe --topic $A
+acl svc-detection  --operation idempotent_write --cluster
+acl svc-storage    --operation read,describe  --topic $E,$EC,$A
+acl svc-storage    --operation read,describe  --group ghost-store-v1 --resource-pattern-type prefixed
+acl svc-storage    --operation read,describe  --group ghost-alerts-store-v1 --resource-pattern-type prefixed
+acl svc-archive    --operation read,describe  --topic $A
+acl svc-archive    --operation read,describe  --group ghost-archive-v1-alerts
+acl svc-archive-raw --operation read,describe --topic $E,$EC
+acl svc-archive-raw --operation read,describe --group ghost-archive-v1-raw
+acl svc-archive-raw --operation describe      --group ghost-store-v1 --resource-pattern-type prefixed
+acl svc-enricher   --operation read,describe  --topic $A
+acl svc-enricher   --operation read,describe  --group ghost-enrich --resource-pattern-type prefixed
+acl svc-gcrf       --operation describe       --topic ghost. --resource-pattern-type prefixed
+acl svc-gcrf       --operation describe       --group ghost- --resource-pattern-type prefixed
+acl svc-gcrf       --operation read,describe  --group gcrf-probe-readonly
+acl svc-gcrf       --operation describe       --cluster
+acl svc-deception  --operation write,describe --topic $A
+acl svc-deception  --operation idempotent_write --cluster
+echo "provisioned: $(echo $USERS | wc -w) users, ACL failures: $FAILS"
+exit $FAILS
