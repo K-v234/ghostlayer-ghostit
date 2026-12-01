@@ -1,0 +1,9 @@
+# Broker credentials for alert-enricher: its own password file, SASL listener. Applied through the service's compose label list.
+services:
+  alert-enricher:
+    environment:
+      GHOST_BROKERS: redpanda:9093
+      GHOST_KAFKA_SASL_USER: svc-enricher
+      GHOST_KAFKA_SASL_PASS_FILE: /run/secrets/kafka.pass
+    volumes:
+      - /etc/ghostit/kafka/svc-enricher.pass:/run/secrets/kafka.pass:ro

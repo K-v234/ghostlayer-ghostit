@@ -1,0 +1,9 @@
+# Broker credentials for gateway: its own password file, SASL listener. Applied through the service's compose label list.
+services:
+  gateway:
+    environment:
+      GHOST_GW_BROKERS: redpanda:9093
+      GHOST_GW_SASL_USER: svc-gateway
+      GHOST_GW_SASL_PASS_FILE: /run/secrets/kafka.pass
+    volumes:
+      - /etc/ghostit/kafka/svc-gateway.pass:/run/secrets/kafka.pass:ro

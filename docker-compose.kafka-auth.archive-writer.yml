@@ -1,0 +1,9 @@
+# Broker credentials for archive-writer: its own password file, SASL listener. Applied through the service's compose label list.
+services:
+  archive-writer:
+    environment:
+      GHOST_BROKERS: redpanda:9093
+      GHOST_KAFKA_SASL_USER: svc-archive
+      GHOST_KAFKA_SASL_PASS_FILE: /run/secrets/kafka.pass
+    volumes:
+      - /etc/ghostit/kafka/svc-archive.pass:/run/secrets/kafka.pass:ro
