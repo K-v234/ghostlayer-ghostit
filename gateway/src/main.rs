@@ -33,6 +33,39 @@ use pb::{BatchAck, Event, EventBatch, Priority};
 // Helpers                                                             //
 // ------------------------------------------------------------------ //
 
+/// rskafka's TLS feature switches on rustls' ring backend next to aws-lc-rs, so rustls can no longer
+/// choose a default provider on its own. Install aws-lc-rs process-wide (idempotent; a second call is a no-op).
+fn install_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
+/// Optional TLS for the broker connection: a CA file (PEM) the broker certificate must chain to.
+/// Unset means plaintext (unchanged behaviour); an unreadable or empty CA file is an error, not a silent downgrade.
+fn tls_from(ca_file: Option<String>) -> Result<Option<Arc<rustls::ClientConfig>>, String> {
+    use rustls::pki_types::{pem::PemObject, CertificateDer};
+    let path = match ca_file {
+        Some(p) if !p.is_empty() => p,
+        _ => return Ok(None),
+    };
+    let mut roots = rustls::RootCertStore::empty();
+    let mut n = 0usize;
+    for cert in CertificateDer::pem_file_iter(&path).map_err(|e| format!("cannot read the broker CA file: {e}"))? {
+        let cert = cert.map_err(|e| format!("invalid certificate in the broker CA file: {e}"))?;
+        roots.add(cert).map_err(|e| format!("unusable CA certificate: {e}"))?;
+        n += 1;
+    }
+    if n == 0 {
+        return Err("the broker CA file holds no certificate".to_string());
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let cfg = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Some(Arc::new(cfg)))
+}
+
 /// Optional SASL/SCRAM-SHA-256 settings for the broker connection (user and a file holding the password).
 /// Neither set means no authentication (unchanged behaviour); a user without a readable password file is an error.
 fn sasl_from(user: Option<String>, pass_file: Option<String>) -> Result<Option<rskafka::client::SaslConfig>, String> {
@@ -103,6 +136,9 @@ impl KafkaPublisher {
         let mut builder = ClientBuilder::new(brokers);
         if let Some(sasl) = sasl_from(std::env::var("GHOST_GW_SASL_USER").ok(), std::env::var("GHOST_GW_SASL_PASS_FILE").ok())? {
             builder = builder.sasl_config(sasl);
+        }
+        if let Some(tls) = tls_from(std::env::var("GHOST_GW_KAFKA_CA_FILE").ok())? {
+            builder = builder.tls_config(tls);
         }
         let client = builder.build().await.map_err(|e| e.to_string())?;
         let mut critical = Vec::new();
@@ -456,6 +492,7 @@ async fn serve_metrics(listen: SocketAddr, stats: Arc<Stats>) {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    install_crypto_provider();
     let listen: SocketAddr = env_or("GHOST_GW_LISTEN", "0.0.0.0:9443".to_string()).parse()?;
     let brokers: String = env_or("GHOST_GW_BROKERS", "redpanda:9092".to_string());
     let standard_topic: String = env_or("GHOST_GW_TOPIC_STANDARD", "ghost.events.v2".to_string());
@@ -672,6 +709,7 @@ mod tests {
 
     #[tokio::test]
     async fn valid_agent_gets_durable_ack_and_identity_is_stamped_from_certificate() {
+        crate::install_crypto_provider();
         let pki = Pki::new();
         let p = Arc::new(MemPub::default());
         let (port, stats) = start(p.clone(), &pki, 100).await;
@@ -694,6 +732,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_without_certificate_is_refused() {
+        crate::install_crypto_provider();
         let pki = Pki::new();
         let p = Arc::new(MemPub::default());
         let (port, _) = start(p.clone(), &pki, 100).await;
@@ -704,6 +743,7 @@ mod tests {
 
     #[tokio::test]
     async fn certificate_from_another_ca_is_refused() {
+        crate::install_crypto_provider();
         let pki = Pki::new();
         let rogue = Pki::new(); // different CA, same names
         let p = Arc::new(MemPub::default());
@@ -715,6 +755,7 @@ mod tests {
 
     #[tokio::test]
     async fn spoofed_tenant_is_rejected() {
+        crate::install_crypto_provider();
         let pki = Pki::new();
         let p = Arc::new(MemPub::default());
         let (port, stats) = start(p.clone(), &pki, 100).await;
@@ -728,6 +769,7 @@ mod tests {
 
     #[tokio::test]
     async fn replayed_batch_is_acknowledged_but_not_republished() {
+        crate::install_crypto_provider();
         let pki = Pki::new();
         let p = Arc::new(MemPub::default());
         let (port, stats) = start(p.clone(), &pki, 100).await;
@@ -743,6 +785,7 @@ mod tests {
 
     #[tokio::test]
     async fn broker_failure_means_no_ack_and_retry_succeeds_without_loss() {
+        crate::install_crypto_provider();
         let pki = Pki::new();
         let p = Arc::new(MemPub::default());
         let (port, stats) = start(p.clone(), &pki, 100).await;
@@ -758,6 +801,7 @@ mod tests {
 
     #[tokio::test]
     async fn invalid_batches_are_rejected_before_publishing() {
+        crate::install_crypto_provider();
         let pki = Pki::new();
         let p = Arc::new(MemPub::default());
         let (port, _) = start(p.clone(), &pki, 3).await;
@@ -780,6 +824,7 @@ mod tests {
 
     #[test]
     fn identity_parsing_and_partitioning() {
+        crate::install_crypto_provider();
         let pki = Pki::new();
         let out = Command::new("openssl")
             .args(["x509", "-in", pki.agent().0.to_str().unwrap(), "-outform", "DER"])
@@ -800,6 +845,7 @@ mod metrics_tests {
     use super::*;
     #[test]
     fn renders_counters() {
+        crate::install_crypto_provider();
         let s = Stats::default();
         s.accepted.fetch_add(7, Ordering::Relaxed);
         let t = render_metrics(&s);
@@ -821,12 +867,14 @@ mod sasl_tests {
 
     #[test]
     fn unset_means_no_authentication() {
+        crate::install_crypto_provider();
         assert!(sasl_from(None, None).unwrap().is_none());
         assert!(sasl_from(Some(String::new()), Some("/nonexistent".into())).unwrap().is_none());
     }
 
     #[test]
     fn user_and_password_file_give_scram() {
+        crate::install_crypto_provider();
         let f = pwfile("ok", "s3cret\n");
         let c = sasl_from(Some("svc-gateway".into()), Some(f.clone())).unwrap().unwrap();
         match c {
@@ -841,10 +889,55 @@ mod sasl_tests {
 
     #[test]
     fn misconfiguration_is_an_error_not_a_silent_downgrade() {
+        crate::install_crypto_provider();
         assert!(sasl_from(Some("svc".into()), None).is_err());
         assert!(sasl_from(Some("svc".into()), Some("/nonexistent/pw".into())).is_err());
         let f = pwfile("empty", "  \n");
         assert!(sasl_from(Some("svc".into()), Some(f.clone())).is_err());
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+
+#[cfg(test)]
+mod tls_tests {
+    use super::tls_from;
+
+    const TEST_CA: &str = r#"-----BEGIN CERTIFICATE-----
+MIIBeDCCAR+gAwIBAgIUP78LUeTxlsBPy2oTB4Ckzk1Xp1UwCgYIKoZIzj0EAwIw
+EjEQMA4GA1UEAwwHdGVzdC1jYTAeFw0yNjEyMDMxNjQzNThaFw0zNjExMzAxNjQz
+NThaMBIxEDAOBgNVBAMMB3Rlc3QtY2EwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC
+AATej5/FMNWLlmSHDRhk2ruqSdfzTJvm8LavuOivzjPPudJ/0PGpEYrS2d/6t/Xb
+Y82BIgLGnSr+2npEdNTIJvAio1MwUTAdBgNVHQ4EFgQUquGlVMTZqLhqK4/SoCuT
+qrGrsgswHwYDVR0jBBgwFoAUquGlVMTZqLhqK4/SoCuTqrGrsgswDwYDVR0TAQH/
+BAUwAwEB/zAKBggqhkjOPQQDAgNHADBEAiBrMDERdkJ/cK/Yt9UQ/p9ZjePDdfwX
+iH4VPqaqXB6vegIgF+MdGtcieaw6PXoWjhxPWZsFmItloxqQ1fPok3PX5QY=
+-----END CERTIFICATE-----"#;
+
+    fn file(name: &str, body: &str) -> String {
+        let path = std::env::temp_dir().join(format!("ghost_gw_tls_{}_{}", std::process::id(), name));
+        std::fs::write(&path, body).unwrap();
+        path.to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn unset_means_plaintext() {
+        assert!(tls_from(None).unwrap().is_none());
+        assert!(tls_from(Some(String::new())).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_valid_ca_file_gives_a_client_config() {
+        let f = file("ok", TEST_CA);
+        assert!(tls_from(Some(f.clone())).unwrap().is_some());
+        let _ = std::fs::remove_file(f);
+    }
+
+    #[test]
+    fn misconfiguration_is_an_error_not_a_silent_downgrade() {
+        assert!(tls_from(Some("/nonexistent/ca.crt".into())).is_err());
+        let f = file("empty", "not a certificate\n");
+        assert!(tls_from(Some(f.clone())).is_err());
         let _ = std::fs::remove_file(f);
     }
 }
