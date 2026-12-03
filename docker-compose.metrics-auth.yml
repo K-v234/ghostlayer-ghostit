@@ -1,0 +1,5 @@
+# Prometheus authenticates to the Redpanda admin API with its own superuser (svc-metrics); only its password file is mounted.
+services:
+  prometheus:
+    volumes:
+      - /etc/ghostit/kafka/svc-metrics.pass:/run/secrets/redpanda_metrics.pass:ro

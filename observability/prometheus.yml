@@ -8,6 +8,9 @@ scrape_configs:
     metrics_path: '/metrics'
 
   - job_name: 'redpanda'
+    basic_auth:
+      username: svc-metrics
+      password_file: /run/secrets/redpanda_metrics.pass
     metrics_path: '/public_metrics'
     static_configs:
       - targets: ['redpanda:9644']

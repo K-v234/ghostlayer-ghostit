@@ -4,10 +4,10 @@
 set -u
 C=${1:?broker container}; PD=${2:?password dir}
 umask 077; mkdir -p "$PD"
-USERS="rpadmin svc-gateway svc-detection svc-storage svc-archive svc-archive-raw svc-enricher svc-gcrf svc-deception"
+USERS="rpadmin svc-metrics svc-gateway svc-detection svc-storage svc-archive svc-archive-raw svc-enricher svc-gcrf svc-deception"
 for u in $USERS; do [ -s "$PD/$u.pass" ] || openssl rand -hex 16 > "$PD/$u.pass"; done
 for u in $USERS; do
-  tr -d '\n' < "$PD/$u.pass" | docker exec -i -e U="$u" "$C" sh -c 'rpk security user create "$U" -p "$(cat)" --mechanism SCRAM-SHA-256 -X admin.hosts=localhost:9644' >/dev/null 2>&1
+  tr -d '\n' < "$PD/$u.pass" | docker exec -i -e U="$u" -e RPK_USER=rpadmin -e RPK_PASS="$(cat "$PD/rpadmin.pass")" -e RPK_SASL_MECHANISM=SCRAM-SHA-256 "$C" sh -c 'rpk security user create "$U" -p "$(cat)" --mechanism SCRAM-SHA-256 -X admin.hosts=localhost:9644' >/dev/null 2>&1
 done
 AP=$(cat "$PD/rpadmin.pass")
 ADM() { docker exec -i -e RPK_BROKERS=localhost:9093 -e RPK_USER=rpadmin -e RPK_PASS="$AP" -e RPK_SASL_MECHANISM=SCRAM-SHA-256 "$C" rpk "$@"; }
