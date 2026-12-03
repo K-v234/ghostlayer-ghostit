@@ -1,4 +1,5 @@
-# Redpanda node config: trusted listener (open, authorization off until every client has moved) + SASL listener.
+# Redpanda node config: trusted listener (open; useless once authorization is on), SASL listener :9093 (plaintext),
+# SASL over TLS listener :9094 (certificate from the Ghost IT CA, /etc/ghostit/kafka/tls mounted at /etc/redpanda/certs).
 redpanda:
   data_directory: /var/lib/redpanda/data
   node_id: 0
@@ -8,6 +9,15 @@ redpanda:
   kafka_api:
     - {name: internal, address: 0.0.0.0, port: 9092, authentication_method: none}
     - {name: sasl, address: 0.0.0.0, port: 9093, authentication_method: sasl}
+    - {name: tls, address: 0.0.0.0, port: 9094, authentication_method: sasl}
   advertised_kafka_api:
     - {name: internal, address: redpanda, port: 9092}
     - {name: sasl, address: redpanda, port: 9093}
+    - {name: tls, address: redpanda, port: 9094}
+  kafka_api_tls:
+    - name: tls
+      enabled: true
+      require_client_auth: false
+      cert_file: /etc/redpanda/certs/broker.crt
+      key_file: /etc/redpanda/certs/broker.key
+      truststore_file: /etc/redpanda/certs/ca.crt

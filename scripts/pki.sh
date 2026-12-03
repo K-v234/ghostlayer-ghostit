@@ -2,6 +2,7 @@
 # Ghost IT PKI helper (openssl, ECDSA P-256). Keep the output directory OUTSIDE the repo.
 #   pki.sh init    <dir>
 #   pki.sh gateway <dir> <dns-or-ip>...        server certificate (90 days)
+#   pki.sh broker  <dir> <dns-or-ip>...        Kafka broker TLS certificate (365 days); move broker.key out of <dir>
 #   pki.sh agent   <dir> <tenant> <endpoint> [days]   client certificate (default 30 days)
 set -euo pipefail
 cmd="${1:-}"; dir="${2:-}"
@@ -34,6 +35,21 @@ case "$cmd" in
       -extfile <(printf "subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n" "$san") 2>/dev/null
     rm -f "$dir/gateway.csr"
     echo "gateway certificate: $dir/gateway.crt (SAN: $san)"
+    ;;
+  broker)
+    shift 2; [ "$#" -ge 1 ] || usage
+    san=""
+    for n in "$@"; do
+      if [[ "$n" =~ ^[0-9.]+$ || "$n" == *:* ]]; then san+="IP:$n,"; else san+="DNS:$n,"; fi
+    done
+    san="${san%,}"
+    openssl ecparam -name prime256v1 -genkey -noout -out "$dir/broker.key"
+    openssl req -new -key "$dir/broker.key" -subj "/CN=ghost-broker" -out "$dir/broker.csr"
+    openssl x509 -req -in "$dir/broker.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial \
+      -days 365 -sha256 -out "$dir/broker.crt" \
+      -extfile <(printf "subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n" "$san")
+    rm -f "$dir/broker.csr"
+    echo "broker certificate: $dir/broker.crt (SAN: $san, 365 days)"
     ;;
   agent)
     tenant="${3:-}"; endpoint="${4:-}"; days="${5:-30}"
