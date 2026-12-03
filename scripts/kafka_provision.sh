@@ -10,7 +10,7 @@ for u in $USERS; do
   tr -d '\n' < "$PD/$u.pass" | docker exec -i -e U="$u" -e RPK_USER=rpadmin -e RPK_PASS="$(cat "$PD/rpadmin.pass")" -e RPK_SASL_MECHANISM=SCRAM-SHA-256 "$C" sh -c 'rpk security user create "$U" -p "$(cat)" --mechanism SCRAM-SHA-256 -X admin.hosts=localhost:9644' >/dev/null 2>&1
 done
 AP=$(cat "$PD/rpadmin.pass")
-ADM() { docker exec -i -e RPK_BROKERS=localhost:9093 -e RPK_USER=rpadmin -e RPK_PASS="$AP" -e RPK_SASL_MECHANISM=SCRAM-SHA-256 "$C" rpk "$@"; }
+ADM() { docker exec -i -e RPK_BROKERS=redpanda:9094 -e RPK_USER=rpadmin -e RPK_PASS="$AP" -e RPK_SASL_MECHANISM=SCRAM-SHA-256 "$C" rpk -X tls.enabled=true -X tls.ca=/etc/redpanda/certs/ca.crt "$@"; }
 E=ghost.events.v2; EC=ghost.events.critical.v2; A=ghost.alerts.v1
 FAILS=0
 acl() { ADM security acl create --allow-principal "User:$1" "${@:2}" >/dev/null 2>&1 || { echo "ACL FAILED: $*"; FAILS=$((FAILS+1)); }; }

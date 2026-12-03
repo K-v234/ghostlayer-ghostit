@@ -1,4 +1,4 @@
-# Redpanda with the repo's node config (redpanda/redpanda.yaml): open internal listener :9092 + SASL listener :9093.
+# Redpanda with the repo's node config (redpanda/redpanda.yaml): open internal listener :9092 + SASL-over-TLS listener :9094.
 # The base compose `command` is still passed as arguments to `sh -c` and ignored; the listeners come from the yaml.
 services:
   redpanda:
