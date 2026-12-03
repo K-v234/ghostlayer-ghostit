@@ -27,8 +27,12 @@ def _kafka_sasl():
         return {}
     with open(os.environ["GHOST_KAFKA_SASL_PASS_FILE"]) as fh:
         pw = fh.read().strip()
-    return {"security.protocol": "SASL_PLAINTEXT", "sasl.mechanism": "SCRAM-SHA-256",
+    ca = os.environ.get("GHOST_KAFKA_CA_FILE")
+    conf = {"security.protocol": "SASL_SSL" if ca else "SASL_PLAINTEXT", "sasl.mechanism": "SCRAM-SHA-256",
             "sasl.username": user, "sasl.password": pw}
+    if ca:
+        conf["ssl.ca.location"] = ca
+    return conf
 
 
 def _tactic(alert):

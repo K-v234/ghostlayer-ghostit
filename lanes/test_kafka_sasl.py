@@ -19,7 +19,7 @@ def helper(path):
 
 class KafkaSasl(unittest.TestCase):
     def setUp(self):
-        self.old = {k: os.environ.pop(k, None) for k in ("GHOST_KAFKA_SASL_USER", "GHOST_KAFKA_SASL_PASS_FILE")}
+        self.old = {k: os.environ.pop(k, None) for k in ("GHOST_KAFKA_SASL_USER", "GHOST_KAFKA_SASL_PASS_FILE", "GHOST_KAFKA_CA_FILE")}
 
     def tearDown(self):
         for k, v in self.old.items():
@@ -47,6 +47,20 @@ class KafkaSasl(unittest.TestCase):
                 c = helper(path)[0]()
                 self.assertEqual((c["sasl.mechanism"], c["sasl.username"], c["sasl.password"], c["security.protocol"]),
                                  ("SCRAM-SHA-256", "svc-x", "s3cret", "SASL_PLAINTEXT"), path)
+        finally:
+            os.unlink(f.name)
+
+    def test_ca_file_switches_to_tls(self):
+        with tempfile.NamedTemporaryFile("w", delete=False) as f:
+            f.write("s3cret\n")
+        os.environ["GHOST_KAFKA_SASL_USER"] = "svc-x"
+        os.environ["GHOST_KAFKA_SASL_PASS_FILE"] = f.name
+        os.environ["GHOST_KAFKA_CA_FILE"] = "/run/secrets/kafka_ca.crt"
+        try:
+            for path in FILES:
+                c = helper(path)[0]()
+                self.assertEqual((c["security.protocol"], c["ssl.ca.location"], c["sasl.mechanism"]),
+                                 ("SASL_SSL", "/run/secrets/kafka_ca.crt", "SCRAM-SHA-256"), path)
         finally:
             os.unlink(f.name)
 
