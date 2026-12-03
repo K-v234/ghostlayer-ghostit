@@ -33,7 +33,8 @@ services:
       FL_PRIVACY: ${FL_PRIVACY:-central}
       FL_TICK_S: "5"
     volumes:
-      - /etc/ghostit/secrets/pki:/etc/ghostit/secrets/pki:ro
+      # only the files this service reads; ca.key, ca.srl and the agent keys are never mounted
+      - /etc/ghostit/secrets/pki/ca.crt:/etc/ghostit/secrets/pki/ca.crt:ro
       - /etc/ghostit/secrets/fl:/etc/ghostit/secrets/fl:ro
     depends_on:
       postgres:

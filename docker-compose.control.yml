@@ -20,7 +20,10 @@ services:
       GHOST_CTL_PKI_DIR: /etc/ghostit/secrets/pki
       GHOST_CTL_POLL_S: "5"
     volumes:
-      - /etc/ghostit/secrets/pki:/etc/ghostit/secrets/pki:ro
+      # only the files this service reads; ca.key, ca.srl and the agent keys are never mounted
+      - /etc/ghostit/secrets/pki/gateway.crt:/etc/ghostit/secrets/pki/gateway.crt:ro
+      - /etc/ghostit/secrets/pki/gateway.key:/etc/ghostit/secrets/pki/gateway.key:ro
+      - /etc/ghostit/secrets/pki/ca.crt:/etc/ghostit/secrets/pki/ca.crt:ro
     depends_on:
       postgres:
         condition: service_healthy

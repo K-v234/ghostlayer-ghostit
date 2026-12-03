@@ -38,7 +38,10 @@ services:
       - GHOST_GW_PARTITIONS=3
       - GHOST_GW_PKI_DIR=/etc/ghostit/secrets/pki
     volumes:
-      - /etc/ghostit/secrets/pki:/etc/ghostit/secrets/pki:ro
+      # only the files this service reads; ca.key, ca.srl and the agent keys are never mounted
+      - /etc/ghostit/secrets/pki/gateway.crt:/etc/ghostit/secrets/pki/gateway.crt:ro
+      - /etc/ghostit/secrets/pki/gateway.key:/etc/ghostit/secrets/pki/gateway.key:ro
+      - /etc/ghostit/secrets/pki/ca.crt:/etc/ghostit/secrets/pki/ca.crt:ro
     ports:
       - "127.0.0.1:9443:9443"
     restart: unless-stopped
