@@ -1,0 +1,8 @@
+# Redpanda TLS listener (:9094, SASL_SSL). Added on top of docker-compose.kafka-auth.gcrf.yml; drop this file to fall back to :9093.
+services:
+  gcrf:
+    environment:
+      GHOST_BROKERS: redpanda:9094
+      GHOST_KAFKA_CA_FILE: /run/secrets/kafka_ca.crt
+    volumes:
+      - /etc/ghostit/kafka/tls/ca.crt:/run/secrets/kafka_ca.crt:ro
