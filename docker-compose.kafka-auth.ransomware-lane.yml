@@ -1,0 +1,9 @@
+# Broker credentials for ransomware-lane: its own password file, TLS+SASL listener.
+services:
+  ransomware-lane:
+    environment:
+      GHOST_BROKERS: redpanda:9094
+      GHOST_KAFKA_SASL_USER: svc-ransom
+      GHOST_KAFKA_SASL_PASS_FILE: /run/secrets/kafka.pass
+    volumes:
+      - /etc/ghostit/kafka/svc-ransom.pass:/run/secrets/kafka.pass:ro

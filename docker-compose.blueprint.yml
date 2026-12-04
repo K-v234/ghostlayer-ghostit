@@ -64,6 +64,23 @@ services:
       - /etc/ghostit/secrets:/etc/ghostit/secrets:ro
     restart: unless-stopped
 
+
+  ransomware-lane:
+    build:
+      context: .
+      dockerfile: lanes/Dockerfile.ransom
+    container_name: ghostit-ransomware-lane
+    user: "${GHOST_UID}:${GHOST_GID}"
+    depends_on:
+      - redpanda
+    environment:
+      - GHOST_BROKERS=redpanda:9094
+      - GHOST_TOPIC_MAX_LAG=0
+    tmpfs:
+      - /tmp
+    mem_limit: 256m
+    restart: unless-stopped
+
   detection:
     environment:
       - GHOST_BROKERS=redpanda:9092

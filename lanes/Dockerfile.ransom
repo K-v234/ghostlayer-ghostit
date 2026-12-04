@@ -1,0 +1,11 @@
+FROM python:3.12-slim
+WORKDIR /app
+COPY lanes/ ./lanes/
+COPY detectors/ransomware_event_detector.py detection/alert_publisher.py ./lanes/
+COPY gateway/proto/ ./proto/
+RUN pip install --no-cache-dir confluent-kafka==2.5.3 grpcio-tools \
+ && python -m grpc_tools.protoc -I proto --python_out=lanes proto/ingest.proto \
+ && pip uninstall -y grpcio-tools grpcio
+ENV PYTHONPATH=/app/lanes
+USER 65534:65534
+CMD ["python3", "-u", "lanes/ransomware_lane.py"]

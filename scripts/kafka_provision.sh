@@ -4,7 +4,7 @@
 set -u
 C=${1:?broker container}; PD=${2:?password dir}
 umask 077; mkdir -p "$PD"
-USERS="rpadmin svc-metrics svc-gateway svc-detection svc-storage svc-archive svc-archive-raw svc-enricher svc-gcrf svc-deception"
+USERS="rpadmin svc-metrics svc-gateway svc-detection svc-storage svc-archive svc-archive-raw svc-enricher svc-gcrf svc-deception svc-ransom"
 for u in $USERS; do [ -s "$PD/$u.pass" ] || openssl rand -hex 16 > "$PD/$u.pass"; done
 for u in $USERS; do
   tr -d '\n' < "$PD/$u.pass" | docker exec -i -e U="$u" -e RPK_USER=rpadmin -e RPK_PASS="$(cat "$PD/rpadmin.pass")" -e RPK_SASL_MECHANISM=SCRAM-SHA-256 "$C" sh -c 'rpk security user create "$U" -p "$(cat)" --mechanism SCRAM-SHA-256 -X admin.hosts=localhost:9644' >/dev/null 2>&1
@@ -19,6 +19,10 @@ acl svc-detection  --operation read,describe  --topic $E,$EC
 acl svc-detection  --operation read,describe  --group ghost-detection-v1 --resource-pattern-type prefixed
 acl svc-detection  --operation write,describe --topic $A
 acl svc-detection  --operation idempotent_write --cluster
+acl svc-ransom     --operation read,describe  --topic $E,$EC
+acl svc-ransom     --operation read,describe  --group ghost-ransom-v1 --resource-pattern-type prefixed
+acl svc-ransom     --operation write,describe --topic $A
+acl svc-ransom     --operation idempotent_write --cluster
 acl svc-storage    --operation read,describe  --topic $E,$EC,$A
 acl svc-storage    --operation read,describe  --group ghost-store-v1 --resource-pattern-type prefixed
 acl svc-storage    --operation read,describe  --group ghost-alerts-store-v1 --resource-pattern-type prefixed
