@@ -1,0 +1,12 @@
+# Offline-trained, signed Isolation Forest (isolation_forest_v2) for the detection service.
+# Add to the detection compose list (with docker-compose.models.yml and docker-compose.onnx-shadow.yml).
+# Shadow comparison only: scoring stays sklearn until GHOST_ONNX_SCORING=1.
+services:
+  detection:
+    environment:
+      GHOST_ONNX_MODEL: isolation_forest_v2
+    volumes:
+      - ./data/models/isolation_forest_v2.onnx:/root/ghostlayer/data/models/isolation_forest_v2.onnx:ro
+      - ./data/models/isolation_forest_v2.onnx.sig:/root/ghostlayer/data/models/isolation_forest_v2.onnx.sig:ro
+      - ./data/models/isolation_forest_v2.onnx.hybrid.sig:/root/ghostlayer/data/models/isolation_forest_v2.onnx.hybrid.sig:ro
+      - ./data/models/isolation_forest_v2.onnx.trust.sig:/root/ghostlayer/data/models/isolation_forest_v2.onnx.trust.sig:ro

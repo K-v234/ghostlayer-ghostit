@@ -97,7 +97,7 @@ class GhostIsolationForest:
             rt = getattr(self, "_onnx_runtime", None)
             if rt is None:
                 from inference.runtime import GhostONNXRuntime
-                rt = self._onnx_runtime = GhostONNXRuntime("isolation_forest")
+                rt = self._onnx_runtime = GhostONNXRuntime(os.environ.get("GHOST_ONNX_MODEL", "isolation_forest"))
             r = rt.infer([fv.get(f, 0.0) for f in BEHAVIORAL_FEATURES])
             if self._sh is None:
                 self._sh = {"t0": time.time(), "n": 0, "unavail": 0, "sx": 0.0, "sy": 0.0, "sxx": 0.0, "syy": 0.0,
@@ -144,7 +144,7 @@ class GhostIsolationForest:
             sys.path.insert(0, '/home/keerthivahanan/ghostlayer')
             from inference.runtime import GhostONNXRuntime
             if not hasattr(self, '_onnx_runtime'):
-                self._onnx_runtime = GhostONNXRuntime("isolation_forest")
+                self._onnx_runtime = GhostONNXRuntime(os.environ.get("GHOST_ONNX_MODEL", "isolation_forest"))
             vec = [feature_vector.get(f, 0.0) for f in __import__(
                 'detection.behavioral.features',
                 fromlist=['BEHAVIORAL_FEATURES']
