@@ -1,22 +1,17 @@
 """
-Ghost IT — C20: Insider Threat / Bulk Exfiltration Detector
-Detects mass file access patterns indicating data staging or
-exfiltration -- an authorized user (or a compromised account) rapidly
-touching a large number of distinct files, especially sensitive
-ones, is a genuine, real indicator of data theft in progress, whether
-by a malicious insider or an external attacker who has already
-gained legitimate-looking access.
+Ghost IT - C20: Insider Threat / Bulk Exfiltration Detector
+Detects mass file access: one process rapidly touching many DISTINCT files (or several sensitive ones).
+Repeated access to the same file does not count (a log tailer looks nothing like a bulk copy).
+Ghost Layer Technologies - CONFIDENTIAL
 
-Real, deliberate design choice: this tracks DISTINCT FILE COUNT per
-process within a sliding time window, not total event volume -- a
-process that reads the same file repeatedly (normal, e.g. a log
-tailer) looks nothing like one rapidly touching hundreds of distinct
-files (abnormal, matches real bulk-copy/staging behavior).
-Ghost Layer Technologies — CONFIDENTIAL
+State per (machine, pid) is an ordered map path -> last-seen time, pruned from the front, so each event is
+amortised O(1) and memory is bounded (MAX_PIDS x MAX_PATHS_PER_PID). The agent's file event types are
+open/read/write; the older file_open/file_read/file_write names are still accepted.
 """
 from __future__ import annotations
-import time
 import logging
+import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Optional
 
@@ -25,24 +20,22 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class ExfiltrationAlert:
-    severity:      str
+    severity:       str
     distinct_files: int
-    window_sec:    int
-    comm:          str
-    pid:           int
-    sample_files:  list[str]
+    window_sec:     int
+    comm:           str
+    pid:            int
+    sample_files:   list
 
 
-# Real, tuned thresholds -- deliberately conservative to avoid
-# flagging genuinely normal bulk operations (backups, builds,
-# indexing) while still catching real, rapid mass access.
 WINDOW_SEC = 60
-DISTINCT_FILE_THRESHOLD = 50          # normal bulk access
-SENSITIVE_FILE_THRESHOLD = 5          # sensitive files specifically
+DISTINCT_FILE_THRESHOLD = 50
+SENSITIVE_FILE_THRESHOLD = 5
+MAX_PIDS = 2048
+MAX_PATHS_PER_PID = 2048
 
-# Real, common sensitive-data path markers -- reuses the same real
-# judgment as R015 (credential file detection), extended to general
-# sensitive business data locations.
+FILE_TYPES = frozenset({"open", "read", "write", "file_open", "file_read", "file_write"})
+
 SENSITIVE_MARKERS = [
     "/etc/shadow", ".env", "id_rsa", "id_ed25519", ".pem",
     "passwords", "credentials", "/finance/", "/hr/", "/legal/",
@@ -50,58 +43,66 @@ SENSITIVE_MARKERS = [
 ]
 
 
+def _prune(od, cutoff):
+    while od:
+        first = next(iter(od))
+        if od[first] < cutoff:
+            del od[first]
+        else:
+            break
+
+
+def _touch(od, path, now, cutoff):
+    od[path] = now
+    od.move_to_end(path)
+    _prune(od, cutoff)
+    while len(od) > MAX_PATHS_PER_PID:
+        od.popitem(last=False)
+
+
 class ExfiltrationDetector:
     def __init__(self):
-        # Real, per-PID sliding window state: pid -> list of (ts, path)
-        self._history: dict[int, list[tuple[float, str]]] = {}
-        self._last_alert: dict[int, float] = {}
+        # (machine, pid) -> [all paths, sensitive paths, last alert time]
+        self._state: "OrderedDict[tuple, list]" = OrderedDict()
 
     def _is_sensitive(self, path: str) -> bool:
         p = (path or "").lower()
         return any(marker in p for marker in SENSITIVE_MARKERS)
 
-    def check_event(self, event: dict) -> Optional[ExfiltrationAlert]:
+    def check_event(self, event: dict, now: Optional[float] = None) -> Optional[ExfiltrationAlert]:
         etype = event.get("type") or event.get("event_type") or ""
-        if etype not in ("file_open", "file_read", "file_write"):
+        if etype not in FILE_TYPES:
             return None
-
         path = event.get("file") or event.get("path") or ""
         if not path:
             return None
         pid = event.get("pid", 0)
         comm = event.get("comm", "")
-        now = time.time()
-
-        hist = self._history.setdefault(pid, [])
-        hist.append((now, path))
-        # Real, deliberate prune -- keep the window genuinely sliding,
-        # not just growing, so long-lived processes don't accumulate
-        # unbounded history.
+        key = (event.get("machine_id") or event.get("host") or event.get("agent") or "", pid)
+        now = time.time() if now is None else now
         cutoff = now - WINDOW_SEC
-        hist[:] = [(t, p) for (t, p) in hist if t >= cutoff]
 
-        distinct_files = {p for (_, p) in hist}
-        distinct_count = len(distinct_files)
-        sensitive_count = sum(1 for p in distinct_files if self._is_sensitive(p))
+        st = self._state.get(key)
+        if st is None:
+            if len(self._state) >= MAX_PIDS:
+                self._state.popitem(last=False)
+            st = [OrderedDict(), OrderedDict(), float("-inf")]
+            self._state[key] = st
+        else:
+            self._state.move_to_end(key)
+        allp, sens, _last = st
+        _touch(allp, path, now, cutoff)
+        if self._is_sensitive(path):
+            _touch(sens, path, now, cutoff)
+        else:
+            _prune(sens, cutoff)
 
-        # Real rate limiting -- one alert per PID per window, not one
-        # per event once the threshold is already crossed.
-        last = self._last_alert.get(pid, 0)
-        if now - last < WINDOW_SEC:
+        if now - st[2] < WINDOW_SEC:
             return None
-
-        if sensitive_count >= SENSITIVE_FILE_THRESHOLD:
-            self._last_alert[pid] = now
-            return ExfiltrationAlert(
-                severity="critical", distinct_files=distinct_count,
-                window_sec=WINDOW_SEC, comm=comm, pid=pid,
-                sample_files=list(distinct_files)[:10],
-            )
-        if distinct_count >= DISTINCT_FILE_THRESHOLD:
-            self._last_alert[pid] = now
-            return ExfiltrationAlert(
-                severity="high", distinct_files=distinct_count,
-                window_sec=WINDOW_SEC, comm=comm, pid=pid,
-                sample_files=list(distinct_files)[:10],
-            )
+        if len(sens) >= SENSITIVE_FILE_THRESHOLD:
+            st[2] = now
+            return ExfiltrationAlert("critical", len(allp), WINDOW_SEC, comm, pid, list(sens)[:10])
+        if len(allp) >= DISTINCT_FILE_THRESHOLD:
+            st[2] = now
+            return ExfiltrationAlert("high", len(allp), WINDOW_SEC, comm, pid, list(allp)[-10:])
         return None
