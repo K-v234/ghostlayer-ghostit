@@ -6,7 +6,10 @@ def seg(n): return ast.get_source_segment(SRC, n)
 class T(unittest.TestCase):
     def test_dna_check_uses_singleton(self):
         s = seg(fn("dna_check"))
-        self.assertIn("_behavioral_dna()", s)
+        if "_dna_check_cached(" in s:
+            self.assertIn("_behavioral_dna()", seg(fn("_dna_check_cached")))
+        else:
+            self.assertIn("_behavioral_dna()", s)
         self.assertNotIn("BehavioralDNA(", s)
         self.assertNotIn("sys.path.insert", s)
     def test_cortex_contribute_keeps_all_stages_without_per_call_cortex(self):

@@ -50,3 +50,4 @@ dashboard/command/node_modules/
 # secrets never belong in git
 api_keys.json
 secrets/
+gateway/target/
