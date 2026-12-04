@@ -1159,18 +1159,28 @@ def _ttl_cached(key, ttl, fn):
     return value
 
 
+_LEGACY_LOCK = threading.Lock()
+
+
 def _legacy_total():
+    # A COUNT(*) over every Parquet file costs ~4-6 s: cache it (GHOST_COUNT_TTL, default 300 s)
+    # and let only one caller recompute at a time.
+    ttl = float(os.environ.get("GHOST_COUNT_TTL", "300"))
     now = time.monotonic()
-    if _LEGACY_TOTAL["v"] is not None and now - _LEGACY_TOTAL["t"] < 60:
+    if _LEGACY_TOTAL["v"] is not None and now - _LEGACY_TOTAL["t"] < ttl:
         return _LEGACY_TOTAL["v"]
-    try:
-        conn = get_duckdb()
-        v = conn.execute("SELECT COUNT(*) FROM events_all").fetchone()[0]
-        conn.close()
-    except Exception:
-        return None
-    _LEGACY_TOTAL["t"], _LEGACY_TOTAL["v"] = now, v
-    return v
+    with _LEGACY_LOCK:
+        now = time.monotonic()
+        if _LEGACY_TOTAL["v"] is not None and now - _LEGACY_TOTAL["t"] < ttl:
+            return _LEGACY_TOTAL["v"]
+        try:
+            conn = get_duckdb()
+            v = conn.execute("SELECT COUNT(*) FROM events_all").fetchone()[0]
+            conn.close()
+        except Exception:
+            return _LEGACY_TOTAL["v"]
+        _LEGACY_TOTAL["t"], _LEGACY_TOTAL["v"] = now, v
+        return v
 
 
 @app.get("/stats")

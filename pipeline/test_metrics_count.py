@@ -15,5 +15,7 @@ class T(unittest.TestCase):
         s = ast.get_source_segment(SRC, fn("_legacy_total"))
         self.assertIn("_LEGACY_TOTAL", s)
         self.assertIn("monotonic", s)
+        self.assertIn("_LEGACY_LOCK", s)
+        self.assertIn("GHOST_COUNT_TTL", s)
 if __name__ == "__main__":
     unittest.main()
