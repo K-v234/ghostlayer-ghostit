@@ -243,6 +243,7 @@ from detection.ransomware.file_entropy_monitor import FileEntropyMonitor
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), '..'))
 from detectors.lolbin_detector import LOLBinDetector
 from detectors.exfiltration_detector import ExfiltrationDetector
+from detectors.ransomware_event_detector import EventRansomwareDetector
 from detectors.identity_detector import IdentityDetector
 from detectors.mitre_gap_detectors import (
     check_t1027_obfuscated_execution, check_t1070_indicator_removal,
@@ -455,6 +456,7 @@ class DetectionEngine:
         self._ransomware = RansomwareEMADetector()
         self._lolbin     = LOLBinDetector()
         self._exfil      = ExfiltrationDetector()
+        self._ransom_events = EventRansomwareDetector()
         self._identity   = IdentityDetector()
         self._memory_exploit = MemoryExploitDetector()
         self._doh = DoHBehavioralAnalyzer()
@@ -1241,6 +1243,22 @@ class DetectionEngine:
                     _observe_threshold("C20_exfiltration", 90 if xf.severity == "critical" else 75)
                 else:
                     _observe_threshold("C20_exfiltration", 0)
+                # C15 (event-based): mass write-then-rename-with-new-extension from endpoint file events
+                try:
+                    rw = self._ransom_events.check_event(e)
+                except Exception as _ex_rw:
+                    log.error(f"Event ransomware detector crashed: {_ex_rw}")
+                    rw = None
+                if rw:
+                    detections.append(Detection(
+                        rule_id     = "C15_EVT_RANSOMWARE",
+                        severity    = rw.severity,
+                        title       = f"Ransomware pattern: {rw.files} files renamed with a new extension in {rw.window_sec}s",
+                        description = f"Process {rw.comm} (pid {rw.pid}) wrote and renamed {rw.files} files (known ransom extension: {rw.known_extension}, appended extension: {rw.appended_extension}) -- mass encryption pattern, e.g. {rw.sample_files[0] if rw.sample_files else ''}",
+                        confidence  = 95,
+                        evidence    = [e],
+                    ))
+                    _feed_cortex(e_pid, "C15_event_ransomware", f"mass_rename:{rw.files}_files")
                 if d:
                     _observe_threshold(f"rule_{d.rule_id}", d.confidence)
                 # C19: LKRG kernel integrity violations
