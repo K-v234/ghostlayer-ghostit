@@ -105,6 +105,10 @@ def main():
             log.info("ransomware lane: events=%d alerts=%d", seen, hits)
             last = time.time()
     log.info("ransomware lane stopping")
+    try:
+        source.close()   # leave the consumer groups cleanly so a restart does not wait for the stale member
+    except Exception:
+        log.exception("closing consumers failed")
 
 
 if __name__ == "__main__":
