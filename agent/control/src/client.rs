@@ -22,6 +22,7 @@ pub struct Config {
     pub key_pem: Vec<u8>,
     pub trust: Trust,
     pub trust_path: PathBuf,
+    pub anchor: Option<envelope::Anchor>,
     pub trust_domain: String,
     pub state_path: PathBuf,
     pub agent_version: String,
@@ -49,7 +50,13 @@ impl Config {
         let endpoint = env("GHOST_CONTROL_URL")?;
         Some((|| {
             let trust_path = env("GHOST_COMMAND_TRUST").ok_or("GHOST_COMMAND_TRUST is not set (public command-signing keys)")?;
-            let trust = envelope::parse_trust(&std::fs::read_to_string(&trust_path).map_err(|e| format!("cannot read {trust_path}: {e}"))?)?;
+            // GHOST_COMMAND_TRUST_ANCHOR (optional): public keys of the only signer allowed to sign the trust file; when set, the
+            // trust file must carry a valid <file>.trust.sig from that signer or the command channel does not start.
+            let anchor = match env("GHOST_COMMAND_TRUST_ANCHOR") {
+                Some(p) => Some(envelope::parse_anchor(&std::fs::read_to_string(&p).map_err(|e| format!("cannot read GHOST_COMMAND_TRUST_ANCHOR={p}: {e}"))?)?),
+                None => None,
+            };
+            let trust = load_trust(std::path::Path::new(&trust_path), anchor.as_ref())?;
             let state_dir = env("GHOST_CONTROL_STATE_DIR")
                 .or_else(|| env("GHOST_OUTBOX_DIR").map(|d| format!("{d}/control")))
                 .unwrap_or_else(|| "/var/lib/ghostit/control".to_string());
@@ -60,6 +67,7 @@ impl Config {
                 key_pem: read("GHOST_GW_KEY")?,
                 trust,
                 trust_path: PathBuf::from(&trust_path),
+                anchor,
                 trust_domain: env("GHOST_CTL_TRUST_DOMAIN").unwrap_or_else(|| "ghostit.local".into()),
                 state_path: PathBuf::from(state_dir).join("executed.log"),
                 agent_version: agent_version.to_string(),
@@ -192,15 +200,33 @@ pub async fn process_clocked(
     result
 }
 
+/// Read the trust file; with an anchor it must carry a valid hybrid signature (<file>.trust.sig) from the anchored signer.
+fn load_trust(path: &std::path::Path, anchor: Option<&envelope::Anchor>) -> Result<Trust, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    if let Some(a) = anchor {
+        let sig_path = format!("{}.trust.sig", path.display());
+        let sig = std::fs::read_to_string(&sig_path).map_err(|e| format!("cannot read {sig_path}: {e}"))?;
+        envelope::verify_trust_file(&bytes, &sig, a).map_err(|e| format!("trust file refused: {e}"))?;
+    }
+    envelope::parse_trust(&String::from_utf8(bytes).map_err(|e| format!("trust file is not UTF-8: {e}"))?)
+}
+
 /// Pick up an edited trust file (new signer, expiry, revocation) without a restart. A file that cannot be read or parsed is
 /// ignored: the previous trust stays in force, so a broken edit can never un-revoke a key.
-fn reload_trust(path: &std::path::Path, trust: &mut Trust, seen: &mut Option<std::time::SystemTime>) {
-    let m = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+fn reload_trust(path: &std::path::Path, trust: &mut Trust, seen: &mut Option<std::time::SystemTime>, anchor: Option<&envelope::Anchor>) {
+    let mut m = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    if anchor.is_some() {
+        // the signature is a separate file: a re-sign after the edit must be noticed too
+        let ms = std::fs::metadata(format!("{}.trust.sig", path.display())).and_then(|m| m.modified()).ok();
+        if ms > m {
+            m = ms;
+        }
+    }
     if m == *seen {
         return;
     }
     *seen = m;
-    match std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| envelope::parse_trust(&t)) {
+    match load_trust(path, anchor) {
         Ok(t) => {
             info!(signers = t.len(), "command trust file reloaded");
             *trust = t;
@@ -250,7 +276,7 @@ async fn session(cfg: &Config, me: &Identity, store: &mut Executed, started: Ins
     let mut trust = cfg.trust.clone();
     let mut trust_seen = std::fs::metadata(&cfg.trust_path).and_then(|m| m.modified()).ok();
     loop {
-        reload_trust(&cfg.trust_path, &mut trust, &mut trust_seen);
+        reload_trust(&cfg.trust_path, &mut trust, &mut trust_seen, cfg.anchor.as_ref());
         let cmds = client.poll_commands(PollRequest { max: 10 }).await.map_err(|s| format!("poll: {s}"))?.into_inner().commands;
         *backoff = Duration::from_secs(1);
         for c in cmds {
@@ -472,14 +498,92 @@ mod tests {
         let mut trust = Trust::new();
         let mut seen = None;
         write(r#"{"a":{"ed25519":"00"}}"#, 1);
-        reload_trust(&p, &mut trust, &mut seen);
+        reload_trust(&p, &mut trust, &mut seen, None);
         assert!(trust.contains_key("a"));
         write(r#"{"a":{"ed25519":"00","revoked":"true"}}"#, 2);
-        reload_trust(&p, &mut trust, &mut seen);
+        reload_trust(&p, &mut trust, &mut seen, None);
         assert_eq!(trust["a"].get("revoked").map(String::as_str), Some("true"));
         write("garbage", 3);
-        reload_trust(&p, &mut trust, &mut seen);
+        reload_trust(&p, &mut trust, &mut seen, None);
         assert_eq!(trust["a"].get("revoked").map(String::as_str), Some("true")); // the broken edit changed nothing
     }
 
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::path::{Path, PathBuf};
+
+    fn vector() -> Value {
+        serde_json::from_str(include_str!("../testdata/trust_file_vector.json")).unwrap()
+    }
+    fn anchor(v: &Value) -> envelope::Anchor {
+        envelope::parse_anchor(&v["anchor"].to_string()).unwrap()
+    }
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ghost_anchor_{}_{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+    fn put(p: &Path, data: &str, sig: Option<&str>) {
+        std::fs::write(p, data).unwrap();
+        let sp = format!("{}.trust.sig", p.display());
+        match sig {
+            Some(s) => std::fs::write(sp, s).unwrap(),
+            None => {
+                let _ = std::fs::remove_file(sp);
+            }
+        }
+    }
+
+    #[test]
+    fn a_signed_file_loads_with_the_anchor() {
+        let v = vector();
+        let p = dir("ok").join("command_trust.json");
+        put(&p, v["data"].as_str().unwrap(), Some(&v["bundle"].to_string()));
+        assert!(load_trust(&p, Some(&anchor(&v))).is_ok());
+    }
+
+    #[test]
+    fn an_unsigned_or_altered_file_is_refused_with_the_anchor() {
+        let v = vector();
+        let p = dir("bad").join("command_trust.json");
+        put(&p, v["data"].as_str().unwrap(), None);
+        assert!(load_trust(&p, Some(&anchor(&v))).is_err());
+        put(&p, r#"{"k1":{"ed25519":"11"}}"#, Some(&v["bundle"].to_string()));
+        assert!(load_trust(&p, Some(&anchor(&v))).is_err());
+    }
+
+    #[test]
+    fn without_an_anchor_nothing_changes() {
+        let v = vector();
+        let p = dir("noanchor").join("command_trust.json");
+        put(&p, v["data"].as_str().unwrap(), None);
+        assert!(load_trust(&p, None).is_ok());
+    }
+
+    #[test]
+    fn an_unsigned_edit_keeps_the_previous_trust_and_a_later_signature_is_picked_up() {
+        let v = vector();
+        let a = anchor(&v);
+        let p = dir("reload").join("command_trust.json");
+        put(&p, v["data"].as_str().unwrap(), Some(&v["bundle"].to_string()));
+        let mut trust = load_trust(&p, Some(&a)).unwrap();
+        let mut seen = None;
+        reload_trust(&p, &mut trust, &mut seen, Some(&a));
+        assert!(trust.contains_key("k1"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // an attacker edits the file and cannot sign it: the old trust (with k1) stays
+        put(&p, r#"{"evil":{"ed25519":"11"}}"#, Some(&v["bundle"].to_string()));
+        reload_trust(&p, &mut trust, &mut seen, Some(&a));
+        assert!(trust.contains_key("k1") && !trust.contains_key("evil"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        // the original, validly signed content is restored: accepted again
+        put(&p, v["data"].as_str().unwrap(), Some(&v["bundle"].to_string()));
+        reload_trust(&p, &mut trust, &mut seen, Some(&a));
+        assert!(trust.contains_key("k1"));
+    }
 }

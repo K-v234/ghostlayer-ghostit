@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use ed25519_dalek::{Signature, VerifyingKey};
 use pqcrypto_mldsa::mldsa65;
 use pqcrypto_traits::sign::{DetachedSignature, PublicKey as PqPublicKey};
+use sha2::{Digest, Sha256};
 
 const MLDSA_ALG: &str = "ml-dsa-65";
 const ED_SIG_LEN: usize = 64;
@@ -67,6 +68,68 @@ pub fn verify(envelope: &[u8], signature: &[u8], trust: &Trust) -> Option<Envelo
         mldsa65::verify_detached_signature(&s, envelope, &pq_pk).ok()?;
     }
     Some(env)
+}
+
+/// Public keys of the one signer allowed to sign the trust file, given to the agent out of band (GHOST_COMMAND_TRUST_ANCHOR).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Anchor {
+    pub key_id: String,
+    ed25519: [u8; 32],
+    mldsa65: Vec<u8>,
+}
+
+/// {"ed25519": hex, "mldsa65": hex}. The key id is derived (sha256(ed25519 || mldsa65)[..16]) exactly as trust/pqtrust.py does.
+pub fn parse_anchor(json: &str) -> Result<Anchor, String> {
+    let v: Value = serde_json::from_str(json).map_err(|e| format!("bad trust anchor: {e}"))?;
+    let ed_hex = v.get("ed25519").and_then(|x| x.as_str()).ok_or("trust anchor has no ed25519 key")?;
+    let pq_hex = v.get("mldsa65").and_then(|x| x.as_str()).ok_or("trust anchor has no mldsa65 key")?;
+    let ed: [u8; 32] = hex::decode(ed_hex)
+        .map_err(|e| format!("bad ed25519 key: {e}"))?
+        .try_into()
+        .map_err(|_| "ed25519 key must be 32 bytes".to_string())?;
+    let pq = hex::decode(pq_hex).map_err(|e| format!("bad mldsa65 key: {e}"))?;
+    VerifyingKey::from_bytes(&ed).map_err(|e| format!("bad ed25519 key: {e}"))?;
+    mldsa65::PublicKey::from_bytes(&pq).map_err(|_| "mldsa65 key is not a valid ML-DSA-65 public key".to_string())?;
+    let mut h = Sha256::new();
+    h.update(ed);
+    h.update(&pq);
+    let key_id = hex::encode(h.finalize())[..16].to_string();
+    Ok(Anchor { key_id, ed25519: ed, mldsa65: pq })
+}
+
+/// Check a v2 hybrid bundle (Ed25519 + ML-DSA-65 over the SHA-256 digest of `data`, as trust/pqtrust.py signs) against the anchor.
+/// Every check must pass; an Ed25519-only bundle is a downgrade and is refused.
+pub fn verify_trust_file(data: &[u8], bundle_json: &str, anchor: &Anchor) -> Result<(), String> {
+    let b: Value = serde_json::from_str(bundle_json).map_err(|e| format!("bad trust signature: {e}"))?;
+    let s = |k: &str| b.get(k).and_then(|x| x.as_str());
+    if b.get("v").and_then(|x| x.as_u64()) != Some(2) {
+        return Err("trust signature is not a v2 bundle".into());
+    }
+    if s("alg") != Some("Ed25519+ML-DSA-65") {
+        return Err("trust signature is not hybrid Ed25519+ML-DSA-65".into());
+    }
+    if s("key_id") != Some(anchor.key_id.as_str()) {
+        return Err("trust file was signed by a different key than the anchor".into());
+    }
+    let digest = Sha256::digest(data);
+    let d: &[u8] = digest.as_slice();
+    let want = hex::encode(d);
+    if s("sha256") != Some(want.as_str()) {
+        return Err("trust file does not match the signed digest".into());
+    }
+    let ed_sig: [u8; 64] = hex::decode(s("ed25519").ok_or("trust signature has no ed25519 part")?)
+        .map_err(|e| format!("bad ed25519 signature: {e}"))?
+        .try_into()
+        .map_err(|_| "ed25519 signature must be 64 bytes".to_string())?;
+    VerifyingKey::from_bytes(&anchor.ed25519)
+        .map_err(|e| format!("bad anchor key: {e}"))?
+        .verify_strict(d, &Signature::from_bytes(&ed_sig))
+        .map_err(|_| "Ed25519 signature on the trust file does not verify".to_string())?;
+    let pq_sig = hex::decode(s("mldsa65").ok_or("trust signature has no mldsa65 part")?).map_err(|e| format!("bad ML-DSA signature: {e}"))?;
+    let ds = mldsa65::DetachedSignature::from_bytes(&pq_sig).map_err(|_| "ML-DSA signature has the wrong shape".to_string())?;
+    let pk = mldsa65::PublicKey::from_bytes(&anchor.mldsa65).map_err(|_| "bad anchor ML-DSA key".to_string())?;
+    mldsa65::verify_detached_signature(&ds, d, &pk).map_err(|_| "ML-DSA signature on the trust file does not verify".to_string())?;
+    Ok(())
 }
 
 const META: [&str; 3] = ["not_after", "not_before", "revoked"];
@@ -267,5 +330,97 @@ mod hybrid_tests {
         assert!(verify(v.env.as_bytes(), &v.sig, &v.ed_only).is_none(), "hybrid-length signature for an ed25519-only signer");
         assert!(verify(v.env.as_bytes(), &v.sig[..64], &v.ed_only).is_some(), "plain ed25519 signer still works");
         assert!(verify(v.env.as_bytes(), &v.sig[..3000], &v.trust).is_none(), "truncated ML-DSA part");
+    }
+}
+
+#[cfg(test)]
+mod trust_file_tests {
+    use super::*;
+
+    fn vector() -> Value {
+        serde_json::from_str(include_str!("../testdata/trust_file_vector.json")).unwrap()
+    }
+    fn anchor_of(v: &Value, k: &str) -> Anchor {
+        parse_anchor(&v[k].to_string()).unwrap()
+    }
+    fn data(v: &Value) -> Vec<u8> {
+        v["data"].as_str().unwrap().as_bytes().to_vec()
+    }
+    fn flip(h: &str) -> String {
+        let mut b = hex::decode(h).unwrap();
+        b[0] ^= 1;
+        hex::encode(b)
+    }
+
+    #[test]
+    fn a_valid_signature_verifies() {
+        let v = vector();
+        assert_eq!(verify_trust_file(&data(&v), &v["bundle"].to_string(), &anchor_of(&v, "anchor")), Ok(()));
+    }
+
+    #[test]
+    fn changed_data_is_refused() {
+        let v = vector();
+        let mut d = data(&v);
+        d.push(b' ');
+        assert!(verify_trust_file(&d, &v["bundle"].to_string(), &anchor_of(&v, "anchor")).is_err());
+    }
+
+    #[test]
+    fn a_flipped_ed25519_byte_is_refused() {
+        let v = vector();
+        let mut b = v["bundle"].clone();
+        b["ed25519"] = Value::String(flip(b["ed25519"].as_str().unwrap()));
+        assert!(verify_trust_file(&data(&v), &b.to_string(), &anchor_of(&v, "anchor")).is_err());
+    }
+
+    #[test]
+    fn a_flipped_mldsa_byte_is_refused() {
+        let v = vector();
+        let mut b = v["bundle"].clone();
+        b["mldsa65"] = Value::String(flip(b["mldsa65"].as_str().unwrap()));
+        assert!(verify_trust_file(&data(&v), &b.to_string(), &anchor_of(&v, "anchor")).is_err());
+    }
+
+    #[test]
+    fn another_signers_key_is_refused() {
+        let v = vector();
+        assert!(verify_trust_file(&data(&v), &v["bundle"].to_string(), &anchor_of(&v, "other_anchor")).is_err());
+    }
+
+    #[test]
+    fn an_ed25519_only_bundle_is_a_downgrade_and_is_refused() {
+        let v = vector();
+        let mut b = v["bundle"].clone();
+        b["alg"] = Value::String("Ed25519".into());
+        b.as_object_mut().unwrap().remove("mldsa65");
+        assert!(verify_trust_file(&data(&v), &b.to_string(), &anchor_of(&v, "anchor")).is_err());
+    }
+
+    #[test]
+    fn the_digest_field_and_version_must_match() {
+        let v = vector();
+        let mut b = v["bundle"].clone();
+        b["sha256"] = Value::String("00".repeat(32));
+        assert!(verify_trust_file(&data(&v), &b.to_string(), &anchor_of(&v, "anchor")).is_err());
+        let mut b = v["bundle"].clone();
+        b["v"] = Value::from(1);
+        assert!(verify_trust_file(&data(&v), &b.to_string(), &anchor_of(&v, "anchor")).is_err());
+    }
+
+    #[test]
+    fn a_bad_anchor_is_refused() {
+        assert!(parse_anchor("not json").is_err());
+        assert!(parse_anchor(r#"{"ed25519":"00"}"#).is_err());
+        assert!(parse_anchor(r#"{"ed25519":"zz","mldsa65":"00"}"#).is_err());
+    }
+
+    #[test]
+    fn the_repo_trust_file_verifies_against_the_repo_anchor() {
+        // Fails when control/trust/command_trust.json is edited without re-signing it with the trust CLI.
+        let a = parse_anchor(include_str!("../../../control/trust/command_trust.anchor.json")).unwrap();
+        let file = include_str!("../../../control/trust/command_trust.json");
+        let sig = include_str!("../../../control/trust/command_trust.json.trust.sig");
+        assert_eq!(verify_trust_file(file.as_bytes(), sig, &a), Ok(()));
     }
 }
