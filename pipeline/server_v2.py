@@ -1002,13 +1002,8 @@ def metrics_endpoint():
     """
     with HOT_LOCK:
         hot = list(HOT_BUFFER)
-    try:
-        conn = get_duckdb()
-        row = conn.execute("SELECT COUNT(*) FROM events_all").fetchone()
-        total = row[0] + len(hot)
-        conn.close()
-    except Exception:
-        total = len(hot)
+    _lt = _legacy_total()          # cached 60 s: a COUNT(*) over every Parquet file costs ~4 s
+    total = (_lt + len(hot)) if _lt is not None else len(hot)
 
     alert_count = sum(1 for e in hot if e.get("alert"))
     unique_pids = len(set(e.get("pid") for e in hot))
