@@ -1,15 +1,20 @@
 """
 Ghost IT - C20: Insider Threat / Bulk Exfiltration Detector
-Detects mass file access: one process rapidly touching many DISTINCT files (or several sensitive ones).
-Repeated access to the same file does not count (a log tailer looks nothing like a bulk copy).
 Ghost Layer Technologies - CONFIDENTIAL
 
-State per (machine, pid) is an ordered map path -> last-seen time, pruned from the front, so each event is
-amortised O(1) and memory is bounded (MAX_PIDS x MAX_PATHS_PER_PID). The agent's file event types are
-open/read/write; the older file_open/file_read/file_write names are still accepted.
+Two signals from agent file events (open/read/write; file_* names also accepted):
+  * SENSITIVE: a process touching several distinct sensitive files (keys, credentials, .env, shadow...)
+    inside the window -> critical alert. Always on.
+  * BULK: a process touching many distinct non-system files inside the window. File events alone cannot
+    tell a backup, build or find/tar run from data staging, so this is OFF unless GHOST_EXFIL_BULK=1 and
+    its threshold is high (GHOST_EXFIL_MIN_FILES, default 300).
+System paths and infrastructure processes (docker, systemd...) are excluded; alerts are rate-limited per
+process AND per (machine, process name) so a tool that forks many workers raises one alert, not one each.
+State per (machine, pid) is an ordered map with amortised O(1) pruning and fixed caps.
 """
 from __future__ import annotations
 import logging
+import os
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -29,8 +34,8 @@ class ExfiltrationAlert:
 
 
 WINDOW_SEC = 60
-DISTINCT_FILE_THRESHOLD = 50
 SENSITIVE_FILE_THRESHOLD = 5
+DEFAULT_MIN_FILES = 300
 MAX_PIDS = 2048
 MAX_PATHS_PER_PID = 2048
 
@@ -41,6 +46,12 @@ SENSITIVE_MARKERS = [
     "passwords", "credentials", "/finance/", "/hr/", "/legal/",
     "customer", "confidential", ".sql", ".bak", ".pst", ".ost",
 ]
+SYSTEM_PREFIXES = ("/proc/", "/sys/", "/dev/", "/run/", "/usr/", "/lib/", "/lib64/", "/bin/", "/sbin/",
+                   "/etc/", "/boot/", "/snap/", "/var/lib/docker/", "/var/lib/containerd/",
+                   "/var/lib/dpkg/", "/var/cache/")
+INFRA_COMMS = frozenset({"dockerd", "containerd", "containerd-shim", "runc", "systemd", "systemd-journal",
+                         "systemd-udevd", "snapd", "dbus-daemon", "redpanda", "clickhouse-serv", "postgres",
+                         "prometheus", "grafana"})
 
 
 def _prune(od, cutoff):
@@ -61,12 +72,24 @@ def _touch(od, path, now, cutoff):
 
 
 class ExfiltrationDetector:
-    def __init__(self):
-        # (machine, pid) -> [all paths, sensitive paths, last alert time]
-        self._state: "OrderedDict[tuple, list]" = OrderedDict()
+    def __init__(self, bulk_alert: Optional[bool] = None, min_files: Optional[int] = None, ignore_comms=None):
+        self._bulk = (os.environ.get("GHOST_EXFIL_BULK", "0") == "1") if bulk_alert is None else bulk_alert
+        self._min_files = int(os.environ.get("GHOST_EXFIL_MIN_FILES", str(DEFAULT_MIN_FILES))) if min_files is None else min_files
+        extra = {c.strip() for c in os.environ.get("GHOST_EXFIL_IGNORE_COMM", "").split(",") if c.strip()}
+        self._ignore = set(INFRA_COMMS) | extra | set(ignore_comms or ())
+        self._state: "OrderedDict[tuple, list]" = OrderedDict()   # (machine, pid) -> [paths, sensitive, last alert]
+        self._comm_last: "OrderedDict[tuple, float]" = OrderedDict()
+
+    @staticmethod
+    def _is_system(path: str) -> bool:
+        return path.startswith(SYSTEM_PREFIXES)
 
     def _is_sensitive(self, path: str) -> bool:
-        p = (path or "").lower()
+        if path.startswith("/etc/shadow"):
+            return True
+        if self._is_system(path):
+            return False
+        p = path.lower()
         return any(marker in p for marker in SENSITIVE_MARKERS)
 
     def check_event(self, event: dict, now: Optional[float] = None) -> Optional[ExfiltrationAlert]:
@@ -74,11 +97,12 @@ class ExfiltrationDetector:
         if etype not in FILE_TYPES:
             return None
         path = event.get("file") or event.get("path") or ""
-        if not path:
+        comm = event.get("comm", "")
+        if not path or comm in self._ignore:
             return None
         pid = event.get("pid", 0)
-        comm = event.get("comm", "")
-        key = (event.get("machine_id") or event.get("host") or event.get("agent") or "", pid)
+        machine = event.get("machine_id") or event.get("host") or event.get("agent") or ""
+        key = (machine, pid)
         now = time.time() if now is None else now
         cutoff = now - WINDOW_SEC
 
@@ -90,19 +114,28 @@ class ExfiltrationDetector:
             self._state[key] = st
         else:
             self._state.move_to_end(key)
-        allp, sens, _last = st
-        _touch(allp, path, now, cutoff)
+        allp, sens, _ = st
+        if self._is_system(path):
+            _prune(allp, cutoff)
+        else:
+            _touch(allp, path, now, cutoff)
         if self._is_sensitive(path):
             _touch(sens, path, now, cutoff)
         else:
             _prune(sens, cutoff)
 
-        if now - st[2] < WINDOW_SEC:
+        critical = len(sens) >= SENSITIVE_FILE_THRESHOLD
+        bulk = self._bulk and len(allp) >= self._min_files
+        if not (critical or bulk):
             return None
-        if len(sens) >= SENSITIVE_FILE_THRESHOLD:
-            st[2] = now
+        ckey = (machine, comm)
+        if now - st[2] < WINDOW_SEC or now - self._comm_last.get(ckey, float("-inf")) < WINDOW_SEC:
+            return None
+        st[2] = now
+        self._comm_last[ckey] = now
+        self._comm_last.move_to_end(ckey)
+        while len(self._comm_last) > MAX_PIDS:
+            self._comm_last.popitem(last=False)
+        if critical:
             return ExfiltrationAlert("critical", len(allp), WINDOW_SEC, comm, pid, list(sens)[:10])
-        if len(allp) >= DISTINCT_FILE_THRESHOLD:
-            st[2] = now
-            return ExfiltrationAlert("high", len(allp), WINDOW_SEC, comm, pid, list(allp)[-10:])
-        return None
+        return ExfiltrationAlert("high", len(allp), WINDOW_SEC, comm, pid, list(allp)[-10:])
