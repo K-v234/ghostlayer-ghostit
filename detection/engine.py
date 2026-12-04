@@ -456,7 +456,8 @@ class DetectionEngine:
         self._ransomware = RansomwareEMADetector()
         self._lolbin     = LOLBinDetector()
         self._exfil      = ExfiltrationDetector()
-        self._ransom_events = EventRansomwareDetector()
+        # the dedicated ransomware lane runs this detector without load shedding; set GHOST_RANSOM_IN_ENGINE=0 to avoid duplicate alerts
+        self._ransom_events = EventRansomwareDetector() if os.environ.get("GHOST_RANSOM_IN_ENGINE", "1") != "0" else None
         self._identity   = IdentityDetector()
         self._memory_exploit = MemoryExploitDetector()
         self._doh = DoHBehavioralAnalyzer()
@@ -1245,7 +1246,7 @@ class DetectionEngine:
                     _observe_threshold("C20_exfiltration", 0)
                 # C15 (event-based): mass write-then-rename-with-new-extension from endpoint file events
                 try:
-                    rw = self._ransom_events.check_event(e)
+                    rw = self._ransom_events.check_event(e) if self._ransom_events is not None else None
                 except Exception as _ex_rw:
                     log.error(f"Event ransomware detector crashed: {_ex_rw}")
                     rw = None
