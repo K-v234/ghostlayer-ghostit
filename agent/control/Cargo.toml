@@ -14,7 +14,7 @@ name = "ghostit-controld"
 path = "src/main.rs"
 
 [dependencies]
-tonic = { version = "0.12", features = ["tls"] }
+tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-aws-lc"] }
 prost = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 serde = { version = "1", features = ["derive"] }
@@ -28,11 +28,12 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 x509-parser = "0.16"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 
 [build-dependencies]
-tonic-build = "0.12"
+tonic-build = "0.13"
 protoc-bin-vendored = "3"
 
 [dev-dependencies]
+tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-aws-lc", "router"] }
 tempfile = "3"
