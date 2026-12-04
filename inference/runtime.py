@@ -36,6 +36,8 @@ class GhostONNXRuntime:
         self.model_path   = os.path.join(MODELS_DIR, f"{model_name}.onnx")
         self.session: Optional[ort.InferenceSession] = None
         self._fallback:   Optional[ort.InferenceSession] = None
+        self._offset:          Optional[float] = None   # model's own offset_ (ghost_offset in its signed metadata)
+        self._fallback_offset: Optional[float] = None
         self._load()
 
     def _load(self):
@@ -50,10 +52,14 @@ class GhostONNXRuntime:
                 self.model_path,
                 providers=["CPUExecutionProvider"],
             )
+            meta = new_session.get_modelmeta().custom_metadata_map or {}
+            new_offset = float(meta["ghost_offset"]) if "ghost_offset" in meta else None
             # Keep current as fallback before replacing
             if self.session:
                 self._fallback = self.session
+                self._fallback_offset = self._offset
             self.session = new_session
+            self._offset = new_offset
             log.info(f"Model loaded: {self.model_name}")
 
         except SecurityError as ex:
@@ -61,6 +67,7 @@ class GhostONNXRuntime:
             if self._fallback:
                 log.warning("Falling back to previous verified model")
                 self.session = self._fallback
+                self._offset = self._fallback_offset
             else:
                 log.critical("No fallback model available — inference disabled")
                 self.session = None
@@ -90,6 +97,11 @@ class GhostONNXRuntime:
         else:
             raw_score = float(outputs[0].flat[0])
 
+        # The converted Isolation Forest outputs decision_function (= score_samples - offset_). A model that carries its own
+        # offset (ghost_offset, inside the signed ONNX bytes) is mapped back to score_samples first, so its scale equals the
+        # sklearn path; a model without it keeps the legacy formula (its scale is then only approximate).
+        if self._offset is not None:
+            raw_score = raw_score + self._offset
         # Normalize to 0-1
         score = float(max(0.0, min(1.0, 1.0 - (raw_score + 0.5))))
 
