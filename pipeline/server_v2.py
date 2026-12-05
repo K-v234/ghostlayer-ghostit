@@ -977,6 +977,29 @@ if not INTERNAL_SECRET:
 
 PUBLIC_PATHS = {"/health", "/metrics"}
 
+# --- side-store split (blueprint 02/14): the DuckDB side stores (Cortex, Behavioral DNA, adaptive thresholds, temporal memory,
+# world model, attack replay, autonomous response, threat mesh, deception, evolution) are single-writer files. A second instance
+# of this file with GHOST_PIPELINE_ROLE=sidestores owns them (no ingestion); this (main) instance forwards those routes to
+# GHOST_SIDESTORES_URL. pipeline/test_sidestores_routes.py fails if a store route is not covered by FORWARD_PREFIXES.
+ROLE = os.environ.get("GHOST_PIPELINE_ROLE", "main")
+SIDESTORES_URL = os.environ.get("GHOST_SIDESTORES_URL", "").rstrip("/")
+FORWARD_PREFIXES = ("/threat-mesh/", "/behavioral-dna/", "/identity-risk", "/active-deception/", "/explain/", "/autonomous-response/",
+                    "/adaptive-thresholds/", "/temporal-memory/", "/cortex", "/worldmodel/", "/governor/", "/replay/", "/evolution/")
+
+
+def forwarded_to_sidestores(path):
+    return ROLE == "main" and bool(SIDESTORES_URL) and path.startswith(FORWARD_PREFIXES)
+
+
+def _forward_sync(method, url, body, headers):
+    import urllib.request, urllib.error
+    req = urllib.request.Request(url, data=body if method in ("POST", "PUT") else None, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=float(os.environ.get("GHOST_SIDESTORES_TIMEOUT", "15"))) as r:
+            return r.status, r.read(), r.headers.get("Content-Type", "application/json")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), e.headers.get("Content-Type", "application/json")
+
 
 
 @app.middleware("http")
@@ -989,6 +1012,19 @@ async def require_internal_auth(request, call_next):
 
             return JSONResponse(status_code=401, content={"error": "unauthorized"})
 
+    if forwarded_to_sidestores(request.url.path):
+        import asyncio as _aio
+        _q = request.url.query
+        _url = SIDESTORES_URL + request.url.path + ("?" + _q if _q else "")
+        _h = {"X-Internal-Auth": request.headers.get("X-Internal-Auth", "")}
+        if request.headers.get("content-type"):
+            _h["Content-Type"] = request.headers["content-type"]
+        _body = await request.body()
+        try:
+            _st, _data, _ct = await _aio.get_running_loop().run_in_executor(None, _forward_sync, request.method, _url, _body, _h)
+        except Exception as _ex:
+            return JSONResponse(status_code=502, content={"error": "side stores unavailable", "detail": type(_ex).__name__})
+        return Response(content=_data, status_code=_st, media_type=_ct)
     return await call_next(request)
 
 
@@ -2580,6 +2616,10 @@ def main():
     ap.add_argument("--legacy-db",   default=os.path.expanduser("~/ghostlayer/data/events.db"))
     ap.add_argument("--db-path",     default=None)
     args = ap.parse_args()
+    if ROLE == "sidestores":
+        log.info(f"Ghost IT side stores (no ingestion) - HTTP {args.http_host}:{args.http_port}")
+        uvicorn.run(app, host=args.http_host, port=args.http_port, log_level="warning")
+        return
     PARQUET_DIR = args.parquet_dir
     LEGACY_DB = args.legacy_db if os.path.exists(args.legacy_db) else None
     os.makedirs(PARQUET_DIR, exist_ok=True)

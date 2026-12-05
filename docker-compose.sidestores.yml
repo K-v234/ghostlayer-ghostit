@@ -1,0 +1,28 @@
+# The DuckDB side stores (Cortex, Behavioral DNA, adaptive thresholds, temporal memory, world model, replay, response,
+# threat mesh, deception, evolution) live in THIS container: a second instance of pipeline/server_v2.py without ingestion.
+# The main pipeline forwards those routes here (GHOST_SIDESTORES_URL). MUST be in every compose command that recreates
+# `pipeline` (otherwise the main pipeline opens the same files again and DuckDB fails on the lock).
+services:
+  sidestores:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.pipeline
+    container_name: ghostit-sidestores
+    env_file:
+      - /etc/ghostit/.env
+    environment:
+      GHOST_PIPELINE_ROLE: sidestores
+    volumes:
+      - ghostit-data:/data
+      - ./pipeline/server_v2.py:/app/pipeline/server_v2.py:ro
+      - /etc/ghostit/secrets:/etc/ghostit/secrets:ro
+    mem_limit: 1536m
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  pipeline:
+    environment:
+      GHOST_SIDESTORES_URL: http://ghostit-sidestores:8000
