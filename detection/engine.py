@@ -54,7 +54,7 @@ def _obs_worker():
                 break
         try:
             req = urllib.request.Request(
-                "http://ghostit-pipeline:8000/adaptive-thresholds/observe-batch",
+                _SIDESTORES_BASE + "/adaptive-thresholds/observe-batch",
                 data=_json.dumps({"observations": batch}).encode(), method="POST",
                 headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=10).read()
@@ -109,7 +109,7 @@ def _feed_cortex(pid: int, pillar: str, reason: str):
         return
     try:
         import urllib.parse
-        url = (f"http://ghostit-pipeline:8000/cortex/contribute?"
+        url = (f"{_SIDESTORES_BASE}/cortex/contribute?"
                f"pid={pid}&pillar={urllib.parse.quote(pillar)}&reason={urllib.parse.quote(reason[:200])}")
         _post_async(url)
     except Exception as ex:
@@ -125,7 +125,7 @@ def _feed_cortex_host(host: str, pillar: str, reason: str):
         return
     try:
         import urllib.parse
-        url = (f"http://ghostit-pipeline:8000/cortex/contribute?"
+        url = (f"{_SIDESTORES_BASE}/cortex/contribute?"
                f"pid=host_{urllib.parse.quote(host)}&pillar={urllib.parse.quote(pillar)}"
                f"&reason={urllib.parse.quote(reason[:200])}")
         _post_async(url)
@@ -161,7 +161,7 @@ def _feed_temporal_memory(host: str, comm: str, resource: str, pillar: str, reas
             "host": host, "comm": comm, "resource": resource[:200],
             "pillar": pillar, "reason": reason[:200],
         })
-        url = f"http://ghostit-pipeline:8000/temporal-memory/sighting?{params}"
+        url = f"{_SIDESTORES_BASE}/temporal-memory/sighting?{params}"
         _post_async(url)
     except Exception as ex:
         log.debug(f"Temporal memory feed error: {ex}")
@@ -186,7 +186,7 @@ def _dna_worker():
             agg[k] = agg.get(k, 0) + 1
         try:
             req = urllib.request.Request(
-                "http://ghostit-pipeline:8000/behavioral-dna/observe-batch",
+                _SIDESTORES_BASE + "/behavioral-dna/observe-batch",
                 data=_json.dumps({"observations": [list(k) + [n] for k, n in agg.items()]}).encode(),
                 method="POST", headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=15).read()
@@ -208,7 +208,7 @@ def _dna_worker():
                 qs = urllib.parse.urlencode({"comm": comm, "parent_comm": parent_comm,
                                              "event_type": event_type, "path": path})
                 with urllib.request.urlopen(
-                        f"http://ghostit-pipeline:8000/behavioral-dna/check?{qs}", timeout=3) as r:
+                        f"{_SIDESTORES_BASE}/behavioral-dna/check?{qs}", timeout=3) as r:
                     result = _json.loads(r.read())
                 if result.get("masquerade_suspected"):
                     log.warning(
@@ -243,6 +243,10 @@ from detection.ransomware.file_entropy_monitor import FileEntropyMonitor
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), '..'))
 from detectors.lolbin_detector import LOLBinDetector
 from detectors.exfiltration_detector import ExfiltrationDetector
+
+# The side-store routes (Cortex, Behavioral DNA, adaptive thresholds, temporal memory) are served by ghostit-sidestores;
+# without GHOST_SIDESTORES_URL the old address (the main pipeline, which forwards them) is used.
+_SIDESTORES_BASE = os.environ.get("GHOST_SIDESTORES_URL", "http://ghostit-pipeline:8000").rstrip("/")
 from detectors.ransomware_event_detector import EventRansomwareDetector
 from detectors.identity_detector import IdentityDetector
 from detectors.mitre_gap_detectors import (

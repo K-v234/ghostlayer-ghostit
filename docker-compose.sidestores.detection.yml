@@ -1,0 +1,6 @@
+# The detection engine calls the side-store routes (Cortex, Behavioral DNA, adaptive thresholds, temporal memory) on the
+# side-stores container directly. MUST be in every compose command that recreates `detection`.
+services:
+  detection:
+    environment:
+      GHOST_SIDESTORES_URL: http://ghostit-sidestores:8000
