@@ -14,6 +14,11 @@ try:
 except ImportError:  # flat layout inside the lane image
     from ransomware_event_detector import EventRansomwareDetector
 
+try:
+    from detectors.exfiltration_detector import ExfiltrationDetector, FILE_TYPES as EXFIL_TYPES
+except ImportError:  # flat layout inside the lane image
+    from exfiltration_detector import ExfiltrationDetector, FILE_TYPES as EXFIL_TYPES
+
 log = logging.getLogger("ransomware_lane")
 
 WRITE_TYPES = {"write", "file_write", "rename", "file_rename"}
@@ -51,6 +56,41 @@ def handle(e, det, publish, now=None):
     return a
 
 
+EXFIL_RULE = "C20_EXFILTRATION"
+
+
+def build_exfil_alert(xf, e, now=None):
+    """C20 alert in the same shape and wording the detection engine used for it."""
+    now = time.time() if now is None else now
+    title = "Bulk file access: %d distinct files in %ss" % (xf.distinct_files, xf.window_sec)
+    sample = ", ".join(str(x) for x in list(xf.sample_files or [])[:5])
+    detail = "%s (pid %s) accessed %d distinct files rapidly -- possible data staging/exfiltration. Samples: %s" % (
+        xf.comm, xf.pid, xf.distinct_files, sample or "-")
+    critical = xf.severity == "critical"
+    return {
+        "ts": int(now * 1e9), "pid": int(xf.pid) if xf.pid is not None else -1, "ppid": -1, "uid": -1, "gid": -1,
+        "source_ts": e.get("ts"),
+        "machine_id": e.get("machine_id") or e.get("host") or "",
+        "customer_id": e.get("customer_id") or "",
+        "comm": "detection:" + EXFIL_RULE, "type": "detection", "score": 100 if critical else 80, "alert": True,
+        "reasons": [EXFIL_RULE, title, "confidence:%d" % (90 if critical else 75), "severity:%s" % xf.severity,
+                    "detection_method:deterministic_rule"],
+        "file": detail, "daddr": None, "dport": None,
+    }
+
+
+def handle_exfil(e, det, publish, now=None):
+    """One event in; returns the alert dict if a C20 alert was published."""
+    if (e.get("type") or e.get("event_type") or "") not in EXFIL_TYPES:
+        return None
+    xf = det.check_event(e, now=now)
+    if xf is None:
+        return None
+    a = build_exfil_alert(xf, e, now)
+    publish(a)
+    return a
+
+
 def _imp():
     try:
         from lanes.topic_source import TopicSource
@@ -73,10 +113,11 @@ def main():
     source = TopicSource.from_env(group="ghost-ransom-v1", offset_reset="latest")
     pub = AlertPublisher.from_env()
     det = EventRansomwareDetector()
+    xdet = ExfiltrationDetector()
     stop = {"v": False}
     for sg in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sg, lambda *_: stop.__setitem__("v", True))
-    seen = hits = 0
+    seen = hits = xhits = 0
     last = time.time()
     log.info("ransomware lane started")
     while not stop["v"]:
@@ -95,6 +136,8 @@ def main():
                 seen += 1
                 if handle(d, det, pub.publish):
                     hits += 1
+                if handle_exfil(d, xdet, pub.publish):
+                    xhits += 1
             except Exception:
                 log.exception("event handling failed")
         try:
@@ -102,7 +145,7 @@ def main():
         except Exception:
             log.exception("alert publisher service failed")
         if time.time() - last >= 60:
-            log.info("ransomware lane: events=%d alerts=%d", seen, hits)
+            log.info("ransomware lane: events=%d alerts=%d exfil_alerts=%d", seen, hits, xhits)
             last = time.time()
     log.info("ransomware lane stopping")
     try:

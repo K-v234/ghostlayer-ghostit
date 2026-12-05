@@ -1,0 +1,6 @@
+# C20 (exfiltration / sensitive-file access) runs in the non-shedding lane (ransomware-lane container);
+# the engine's own copy is switched off so one hit alerts once. Remove this file to run both.
+services:
+  detection:
+    environment:
+      GHOST_EXFIL_IN_ENGINE: "0"

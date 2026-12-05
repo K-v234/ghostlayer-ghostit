@@ -455,7 +455,7 @@ class DetectionEngine:
         self.start_time  = time.time()
         self._ransomware = RansomwareEMADetector()
         self._lolbin     = LOLBinDetector()
-        self._exfil      = ExfiltrationDetector()
+        self._exfil = ExfiltrationDetector() if os.environ.get("GHOST_EXFIL_IN_ENGINE", "1") != "0" else None
         # the dedicated ransomware lane runs this detector without load shedding; set GHOST_RANSOM_IN_ENGINE=0 to avoid duplicate alerts
         self._ransom_events = EventRansomwareDetector() if os.environ.get("GHOST_RANSOM_IN_ENGINE", "1") != "0" else None
         self._identity   = IdentityDetector()
@@ -1230,7 +1230,7 @@ class DetectionEngine:
                 else:
                     _observe_threshold("C14_lolbin", 0)
                 # C20: Insider Threat / Bulk Exfiltration
-                xf = self._exfil.check_event(e)
+                xf = self._exfil.check_event(e) if self._exfil is not None else None
                 if xf:
                     detections.append(Detection(
                         rule_id     = "C20_EXFILTRATION",
