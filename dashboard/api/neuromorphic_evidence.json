@@ -1,0 +1,108 @@
+{
+ "caveats": [
+  "Few runs, one machine: the result says 'no evidence of benefit', not 'the SNN is worse in general'.",
+  "Labels come from our own synthetic workloads (ransomware, reconnaissance, scanning) and benign controls (cpu, find, network, tar).",
+  "At the calibrated threshold (99.5th percentile of normal behaviour) no method detected the ransomware or reconnaissance runs.",
+  "Features are host-wide counts per 10 seconds, not per process; the model learned the benign behaviour of one machine (23-25 Nov 2026)."
+ ],
+ "cost": {
+  "firing_rate": 0.468,
+  "ms_per_bucket": 0.2497,
+  "peak_rss_mb": 142.5
+ },
+ "dataset": {
+  "adversarial_buckets": 32,
+  "benign_control_buckets": 44,
+  "calibration_buckets": 1322,
+  "fit_buckets": 5285,
+  "heldout_buckets": 1240,
+  "ordinary_buckets": 1100,
+  "train_buckets": 6607
+ },
+ "decision": {
+  "promote": false,
+  "reasons": [
+   "auroc_vs_ordinary: SNN 0.960 vs best baseline mahalanobis 0.988 (needs +0.03)"
+  ],
+  "rule": "Set before the run: promote the SNN only if it beats the best baseline by at least 0.03 AUROC on both comparisons, with no worse false-positive rate."
+ },
+ "methods": [
+  {
+   "auroc_vs_benign_controls": 0.802,
+   "auroc_vs_ordinary": 0.96,
+   "fpr_benign_controls": 0.0,
+   "fpr_ordinary": 0.0,
+   "key": "snn",
+   "ms_per_bucket": 0.2497,
+   "name": "Spiking reservoir (SNN)",
+   "runs_detected": 0
+  },
+  {
+   "auroc_vs_benign_controls": 0.513,
+   "auroc_vs_ordinary": 0.925,
+   "fpr_benign_controls": 0.0,
+   "fpr_ordinary": 0.0,
+   "key": "rate_zscore",
+   "ms_per_bucket": 0.0004,
+   "name": "Event-rate z-score",
+   "runs_detected": 0
+  },
+  {
+   "auroc_vs_benign_controls": 0.741,
+   "auroc_vs_ordinary": 0.988,
+   "fpr_benign_controls": 0.0,
+   "fpr_ordinary": 0.0,
+   "key": "mahalanobis",
+   "ms_per_bucket": 0.002,
+   "name": "Mahalanobis distance",
+   "runs_detected": 2
+  },
+  {
+   "auroc_vs_benign_controls": 0.696,
+   "auroc_vs_ordinary": 0.955,
+   "fpr_benign_controls": 0.0,
+   "fpr_ordinary": 0.0,
+   "key": "ewma_mahalanobis",
+   "ms_per_bucket": 0.0044,
+   "name": "EWMA Mahalanobis",
+   "runs_detected": 1
+  }
+ ],
+ "model": {
+  "input_features": 23,
+  "promoted": false,
+  "reservoir_neurons": 256,
+  "sha256": "c5653e0cc29cf38d43aeb6f391869e05b2939bbe6afe397816fddce5b22846ab",
+  "version": "snn-1"
+ },
+ "other_models": {
+  "note": "0.5 is chance: neither Isolation Forest separates these workloads. Live scoring still uses the first one.",
+  "rows": [
+   {
+    "auroc_vs_benign_controls": 0.408,
+    "auroc_vs_ordinary": 0.483,
+    "name": "Isolation Forest (live, trained online)",
+    "runs_detected": 0
+   },
+   {
+    "auroc_vs_benign_controls": 0.416,
+    "auroc_vs_ordinary": 0.522,
+    "name": "Isolation Forest v2 (signed, trained offline)",
+    "runs_detected": 0
+   }
+  ],
+  "source": "labelled replay of 4 Dec 2026 (14 runs: 6 adversarial, 8 benign controls)"
+ },
+ "runs": {
+  "adversarial": 6,
+  "benign_controls": 8
+ },
+ "source": "SNN shadow evaluation of 26 Nov 2026 (held out from 26 Nov 00:00 UTC)",
+ "what_detects": {
+  "items": [
+   "Scan runs: the deception layer raised 15 and 20 canary-hit alerts (of 17 and 23 alerts in those runs).",
+   "Ransomware runs: the event-based ransomware lane raised exactly one C15_EVT_RANSOMWARE alert per run; the benign controls raised none."
+  ],
+  "source": "same labelled runs, 4 Dec 2026"
+ }
+}
