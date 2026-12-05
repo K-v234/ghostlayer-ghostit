@@ -280,6 +280,7 @@ dependencies = [
 name = "ghostit-sender"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "prost",
  "protoc-bin-vendored",
  "rcgen",
