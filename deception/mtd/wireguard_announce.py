@@ -220,4 +220,11 @@ def get_announcer() -> "WireGuardAnnouncer":
     return _announcer
 
 
+def attach(rotator, announcer: Optional["WireGuardAnnouncer"] = None) -> "WireGuardAnnouncer":
+    """Announce every rotation of an MTDRotator: rotator.on_rotation(announcer.announce)."""
+    announcer = announcer or get_announcer()
+    rotator.on_rotation(announcer.announce)
+    return announcer
+
+
 topology_decoys     = TopologyDecoyEmitter()
