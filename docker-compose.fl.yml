@@ -25,6 +25,7 @@ services:
       FL_TLS_KEY_FILE: /etc/ghostit/secrets/fl/server.key      # the service's own server certificate (issued by the PKI CA)
       FL_TLS_CERT_FILE: /etc/ghostit/secrets/fl/server.crt
       FL_MODEL_KEY_FILE: /etc/ghostit/secrets/fl/model.key
+      FL_MODEL_SIGNER: ghost-fl-model-key-2                 # label of the hybrid key installed 5 Dec 2026
       FL_REFERENCE_FILE: /etc/ghostit/secrets/fl/reference.npz
       FL_REFERENCE_PUB_FILE: /etc/ghostit/secrets/fl/reference.pub
       FL_INTERVAL_S: ${FL_INTERVAL_S:-3600}

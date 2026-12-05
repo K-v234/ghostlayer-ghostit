@@ -193,7 +193,8 @@ def main():
     env = os.environ.get
     ds, sig = refstore.load(env("FL_REFERENCE_FILE", "/etc/ghostit/secrets/fl/reference.npz"))
     fed = Server(model.Spec(int(ds.X.shape[1]), int(env("FL_HIDDEN", 8))), ds, sig, _hexfile(env("FL_REFERENCE_PUB_FILE", "/etc/ghostit/secrets/fl/reference.pub")),
-                 _hexfile(env("FL_MODEL_KEY_FILE", "/etc/ghostit/secrets/fl/model.key")))
+                 _hexfile(env("FL_MODEL_KEY_FILE", "/etc/ghostit/secrets/fl/model.key")),
+                 model_signer=env("FL_MODEL_SIGNER", "ghost-fl-model-key-1"))
     check_privacy_mode(env("FL_PRIVACY", "central"), env("FL_ALLOW_NO_PRIVACY", "") == "1")
     fed.init_model()
     pki = env("FL_PKI_DIR", "/etc/ghostit/secrets/pki")
