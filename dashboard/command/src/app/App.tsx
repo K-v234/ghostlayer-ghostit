@@ -4,7 +4,6 @@ import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-quer
 import { Login } from "../features/auth/Login";
 import { useSession } from "../stores/session";
 import { Shell } from "./Shell";
-import { Pending } from "../features/pending/Pending";
 import { api } from "../lib/api";
 import type { Me } from "../lib/types";
 
@@ -13,6 +12,7 @@ const CommandCentre = lazyNamed(() => import("../features/command/CommandCentre"
 const Investigation = lazyNamed(() => import("../features/investigation/Investigation"), "Investigation");
 const Endpoints = lazyNamed(() => import("../features/endpoints/Endpoints"), "Endpoints");
 const Deception = lazyNamed(() => import("../features/deception/Deception"), "Deception");
+const Neuromorphic = lazyNamed(() => import("../features/neuromorphic/Neuromorphic"), "Neuromorphic");
 const Defence = lazyNamed(() => import("../features/defence/Defence"), "Defence");
 const Trust = lazyNamed(() => import("../features/trust/Trust"), "Trust");
 const Collective = lazyNamed(() => import("../features/collective/Collective"), "Collective");
@@ -37,7 +37,7 @@ export const routes = [{
     { path: "defence", element: wrap(<Defence />) },
     { path: "collective", element: wrap(<Collective />) },
     { path: "deception", element: wrap(<Deception />) },
-    { path: "neuromorphic", element: <Pending title="Neuromorphic Intelligence" needs={["SNN shadow runtime (not built yet)", "Per-version latency, drift and comparison results"]} /> },
+    { path: "neuromorphic", element: wrap(<Neuromorphic />) },
     { path: "trust", element: wrap(<Trust />) },
   ],
 }];
