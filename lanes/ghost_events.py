@@ -44,6 +44,17 @@ def _split_dest(path):
     return host, n
 
 
+def resolve_comm(comm, exe):
+    """A process started through a file descriptor has the descriptor number as its kernel name
+    (comm '9'). When the agent sent the executable path, use the program's real name for rules."""
+    if not comm or not comm.isdigit() or not exe:
+        return comm
+    name = exe.rsplit("/", 1)[-1]
+    if name.endswith(" (deleted)"):
+        name = name[:-len(" (deleted)")]
+    return name[:15] or comm
+
+
 def event_to_legacy(ev, event_id):
     d = {
         "id": event_id,
@@ -60,7 +71,9 @@ def event_to_legacy(ev, event_id):
     }
     if ev.HasField("process"):
         p = ev.process
-        d.update({"pid": p.pid, "ppid": p.ppid, "comm": p.comm, "args": p.cmdline, "path": p.exe_path})
+        d.update({"pid": p.pid, "ppid": p.ppid, "comm": resolve_comm(p.comm, p.exe_path), "args": p.cmdline, "path": p.exe_path})
+        if d["comm"] != p.comm:
+            d["kernel_comm"] = p.comm
     if ev.HasField("user"):
         d["uid"] = ev.user.uid
     # The wire format carries extra fields as strings; the sender lists which of them

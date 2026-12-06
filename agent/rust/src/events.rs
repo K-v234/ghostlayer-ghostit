@@ -142,6 +142,9 @@ pub struct GhostEvent {
     pub score:      u8,
     pub start_time_ns:        u64, // ns since boot (0 = unknown); with boot_id it identifies a process across PID reuse
     pub parent_start_time_ns: u64,
+    /// Executable path, resolved only when the kernel task name is just digits (started through a file descriptor).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exe: Option<String>,
 }
 
 /// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
@@ -313,13 +316,17 @@ impl GhostEvent {
         if matches!(et, EventType::Exit) {
             crate::proc_start::forget(pid32);
         }
+        let exe_pid = raw.pid; // copy: the raw struct is packed, a reference to a field is not allowed
+        let exe = if !comm.is_empty() && comm.bytes().all(|b| b.is_ascii_digit()) {
+            std::fs::read_link(format!("/proc/{}/exe", exe_pid)).ok().and_then(|p| p.to_str().map(|s| s.to_string()))
+        } else { None };
         Some(GhostEvent {
             ts: raw.timestamp_ns, pid: raw.pid, ppid: raw.parent_pid,
             uid: raw.uid, gid: raw.gid, comm,
             event_type: et.as_str().to_string(),
             priority: raw.priority,
             path, flags: raw.flags, score,
-            start_time_ns, parent_start_time_ns,
+            start_time_ns, parent_start_time_ns, exe,
         })
     }
 }
