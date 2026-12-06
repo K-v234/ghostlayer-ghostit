@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
-import { ago, num } from "../../lib/format";
+import { ago, num, commLabel } from "../../lib/format";
 import type { Stats } from "../../lib/types";
 import { useLive } from "../../stores/session";
 import { Empty, Panel, QueryState, Sev, Stat } from "../../components/ui";
@@ -27,7 +27,7 @@ export function CommandCentre() {
         {events.length === 0 ? <Empty>No alerts since you opened this workspace. New ones appear here as they arrive.</Empty> : (
           <ul className="feed">
             {events.slice(0, 12).map((e) => (
-              <li key={`${e.seq}-${e.ref.comm}`}><Sev s={e.severity} /> <strong>{e.ref.comm || "unknown"}</strong> <span className="muted">{e.title}</span>
+              <li key={`${e.seq}-${e.ref.comm}`}><Sev s={e.severity} /> <strong>{commLabel(e.ref.comm) || "unknown"}</strong> <span className="muted">{e.title}</span>
                 {e.count > 1 && <span className="muted"> ×{e.count}</span>} <span className="muted right">{ago(e.ts)}</span></li>
             ))}
           </ul>

@@ -8,3 +8,7 @@ export function ago(t: number | string | null | undefined, now = Date.now()): st
 }
 export const sevClass = (s: string) => (s === "critical" ? "sev-critical" : s === "high" ? "sev-high" : "sev-alert");
 export const sevFromScore = (n: number) => (n >= 90 ? "critical" : n >= 70 ? "high" : "alert");
+
+/** The kernel names a process after the file it was executed from. runc and systemd start helpers through a file descriptor
+ *  (/proc/self/fd/9), so their name is a number such as "9": say so instead of showing a bare number. */
+export const commLabel = (comm: string): string => (/^\d+$/.test(comm) ? `${comm} (started from a file descriptor)` : comm);

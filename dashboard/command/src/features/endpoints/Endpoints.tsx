@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
-import { ago, num } from "../../lib/format";
+import { ago, num, commLabel } from "../../lib/format";
 import type { Endpoint, EndpointProfile, Inventory, InventoryEndpoint, Me } from "../../lib/types";
 import { Empty, Panel, QueryState, Tag } from "../../components/ui";
 import { VirtualTable, type Column } from "../../components/VirtualTable";
@@ -35,7 +35,7 @@ export function ProfileView({ ep }: { ep: InventoryEndpoint }) {
           <p className="muted">Last {Math.round(p.span_s / 60)} minutes up to the newest stored event ({ago(p.last_event_at)}). Counts of stored events only; nothing here is modelled.</p>
           <Activity values={p.activity ?? []} bucket={p.bucket_s ?? 300} />
           <div className="cols">
-            <div><h4>Busiest processes</h4><ul className="list">{p.processes?.map((x) => <li key={x.comm}>{x.comm} <span className="muted">{num(x.events)} events · {x.pids} pid{x.pids === 1 ? "" : "s"}</span></li>)}</ul></div>
+            <div><h4>Busiest processes</h4><ul className="list">{p.processes?.map((x) => <li key={x.comm}>{commLabel(x.comm)} <span className="muted">{num(x.events)} events · {x.pids} pid{x.pids === 1 ? "" : "s"}</span></li>)}</ul></div>
             <div><h4>Network peers</h4>{p.peers?.length ? <ul className="list">{p.peers.map((x) => <li key={`${x.addr}:${x.port}`}>{x.addr}:{x.port} <span className="muted">{num(x.events)}</span></li>)}</ul> : <p className="muted">No outbound connections seen.</p>}</div>
             <div><h4>Event types</h4><ul className="list">{p.types?.map((x) => <li key={x.type}>{x.type} <span className="muted">{num(x.events)}</span></li>)}</ul></div>
           </div>
@@ -44,7 +44,7 @@ export function ProfileView({ ep }: { ep: InventoryEndpoint }) {
             {p.alerts?.untagged ? <Tag tone="warn">{p.alerts.untagged} not tagged to any machine, top score {p.alerts.untagged_top_score}</Tag> : null}</p>
           <h4>New compared with the previous {Math.round((p.drift_compared_s ?? 0) / 3600)} hours</h4>
           {!p.drift_known ? <p className="muted">No earlier telemetry to compare against, so nothing can be called new.</p>
-            : p.new_processes?.length ? <ul className="list">{p.new_processes.map((x) => <li key={x.comm}><Tag tone="warn">new</Tag> {x.comm} <span className="muted">{num(x.events)} events</span></li>)}</ul> : <p className="muted">Every busy process was already active before this window.</p>}
+            : p.new_processes?.length ? <ul className="list">{p.new_processes.map((x) => <li key={x.comm}><Tag tone="warn">new</Tag> {commLabel(x.comm)} <span className="muted">{num(x.events)} events</span></li>)}</ul> : <p className="muted">Every busy process was already active before this window.</p>}
         </div>
       ))}
     </QueryState>
