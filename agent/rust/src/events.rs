@@ -392,6 +392,7 @@ pub async fn run_event_loop(
         let drops_map = all_maps.iter().find(|m| m.name().to_string_lossy() == "ghost_drops");
         let mut cgx_state = cgx::State::new();
         let coalescer = std::sync::Arc::new(std::sync::Mutex::new(crate::coalesce::Coalescer::from_env()));
+        let limiter = std::sync::Arc::new(std::sync::Mutex::new(crate::ratelimit::RateLimiter::from_env()));
 
         for map in &all_maps {
             let name = map.name().to_string_lossy().to_string();
@@ -416,6 +417,7 @@ pub async fn run_event_loop(
             } else if name == "standard_rb" {
                 let t = tx_std_clone.clone();
                 let co = coalescer.clone();
+                let rl = limiter.clone();
                 if let Err(e) = rb_builder.add(map, move |data: &[u8]| {
                     if data.len() >= RAW_EVENT_SIZE {
                         let raw = unsafe { &*(data.as_ptr() as *const RawGhostEvent) };
@@ -426,8 +428,15 @@ pub async fn run_event_loop(
                                 c.push(event, std::time::Instant::now())
                             };
                             for ev in out {
-                                if let Ok(json) = serde_json::to_value(&ev) {
-                                    let _ = t.try_send(json);
+                                // per-process rate limit (off unless GHOST_RATE_LIMIT_PER_PID > 0)
+                                let fwd = {
+                                    let mut l = rl.lock().unwrap_or_else(|p| p.into_inner());
+                                    l.push(ev, std::time::Instant::now())
+                                };
+                                for ev in fwd {
+                                    if let Ok(json) = serde_json::to_value(&ev) {
+                                        let _ = t.try_send(json);
+                                    }
                                 }
                             }
                         }
@@ -493,6 +502,15 @@ pub async fn run_event_loop(
                     }
                 }
                 c.log_stats_if_due(now);
+            }
+            if let Ok(mut l) = limiter.lock() {
+                let now = std::time::Instant::now();
+                for ev in l.sweep(now) {
+                    if let Ok(json) = serde_json::to_value(&ev) {
+                        let _ = tx_std_clone.try_send(json);
+                    }
+                }
+                l.log_stats_if_due(now);
             }
             if let Err(e) = rb.poll(Duration::from_millis(100)) {
                 error!("Poll error: {}", e);
