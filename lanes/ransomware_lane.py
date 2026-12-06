@@ -62,10 +62,19 @@ EXFIL_RULE = "C20_EXFILTRATION"
 def build_exfil_alert(xf, e, now=None):
     """C20 alert in the same shape and wording the detection engine used for it."""
     now = time.time() if now is None else now
-    title = "Bulk file access: %d distinct files in %ss" % (xf.distinct_files, xf.window_sec)
+    n = len(xf.sample_files or [])
+    shown = "%d%s" % (n, "+" if n >= 10 else "")
+    sensitive_hit = xf.severity == "critical"
+    if sensitive_hit:
+        title = "Sensitive file access: %s sensitive files in %ss" % (shown, xf.window_sec)
+    else:
+        title = "Bulk file access: %d distinct files in %ss" % (xf.distinct_files, xf.window_sec)
     sample = ", ".join(str(x) for x in list(xf.sample_files or [])[:5])
     detail = "%s (pid %s) accessed %d distinct files rapidly -- possible data staging/exfiltration. Samples: %s" % (
         xf.comm, xf.pid, xf.distinct_files, sample or "-")
+    if sensitive_hit:
+        detail = "%s (pid %s) accessed %s sensitive files within %ss -- possible credential or data theft. Samples: %s" % (
+            xf.comm, xf.pid, shown, xf.window_sec, sample or "-")
     critical = xf.severity == "critical"
     return {
         "ts": int(now * 1e9), "pid": int(xf.pid) if xf.pid is not None else -1, "ppid": -1, "uid": -1, "gid": -1,

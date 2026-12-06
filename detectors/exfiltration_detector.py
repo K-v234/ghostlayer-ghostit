@@ -46,6 +46,11 @@ SENSITIVE_MARKERS = [
     "passwords", "credentials", "/finance/", "/hr/", "/legal/",
     "customer", "confidential", ".sql", ".bak", ".pst", ".ost",
 ]
+import re as _re
+
+# A .pem is only a secret when its name says key/priv/secret: public CA certificates are not.
+_KEYISH = _re.compile(r"(^|[^a-z])(key|priv|secret)")
+
 SYSTEM_PREFIXES = ("/proc/", "/sys/", "/dev/", "/run/", "/usr/", "/lib/", "/lib64/", "/bin/", "/sbin/",
                    "/etc/", "/boot/", "/snap/", "/var/lib/docker/", "/var/lib/containerd/",
                    "/var/lib/dpkg/", "/var/cache/")
@@ -90,7 +95,13 @@ class ExfiltrationDetector:
         if self._is_system(path):
             return False
         p = path.lower()
-        return any(marker in p for marker in SENSITIVE_MARKERS)
+        base = p.rsplit("/", 1)[-1]
+        for marker in SENSITIVE_MARKERS:
+            if marker in p:
+                if marker == ".pem" and not _KEYISH.search(base):
+                    continue
+                return True
+        return False
 
     def check_event(self, event: dict, now: Optional[float] = None) -> Optional[ExfiltrationAlert]:
         etype = event.get("type") or event.get("event_type") or ""

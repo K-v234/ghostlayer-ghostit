@@ -36,7 +36,7 @@ class T(unittest.TestCase):
         self.assertTrue(a["alert"])
         self.assertEqual(a["score"], 100)
         self.assertIn("C20_EXFILTRATION", a["reasons"])
-        self.assertIn("Bulk file access: 6 distinct files in 60s", a["reasons"])
+        self.assertIn("Sensitive file access: 3 sensitive files in 60s", a["reasons"])
         self.assertIn("severity:critical", a["reasons"])
         self.assertIn("confidence:90", a["reasons"])
 
