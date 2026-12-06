@@ -161,3 +161,21 @@ def shed_alert(lag, total, partition, now=None, min_interval=60.0, tenant=None):
                 "They remain in storage; critical events are never skipped." % (n, total, partition),
         "daddr": None, "dport": None,
     }
+
+
+def cross_entity_alert(raw, now=None, tenant=None):
+    """Durable-path alert for a coordinated cross-entity spike. The auditor's dict spans entities and has no
+    machine or customer identity, so it is stamped like the shed alert (platform-level)."""
+    import os as _os, time as _t
+    now = _t.time() if now is None else now
+    cust = tenant if tenant is not None else _os.environ.get("GHOST_TENANT_ID", "")
+    desc = str(raw.get("description") or "Coordinated anomaly across entities")
+    ents = [str(x) for x in (raw.get("entities") or [])][:10]
+    return {
+        "ts": int(now * 1e9), "pid": -1, "ppid": -1, "uid": -1, "gid": -1, "source_ts": int(now * 1e9),
+        "machine_id": "detection", "customer_id": cust or "",
+        "comm": "detection:CROSS_ENTITY_SPIKE", "type": "detection", "score": 100, "alert": True,
+        "reasons": ["CROSS_ENTITY_SPIKE", "spiking:%s/%s" % (raw.get("spiking"), raw.get("total")), "confidence:100"],
+        "file": desc + ((" Entities: " + ", ".join(ents)) if ents else ""),
+        "daddr": None, "dport": None,
+    }

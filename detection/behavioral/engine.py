@@ -82,6 +82,11 @@ class BehavioralAIEngine:
                  window_sec: float = 15.0):
         self.pipeline_host = pipeline_host
         self.pipeline_port = pipeline_port
+        import os as _os
+        # The raw-TCP copy of every alert to the legacy pipeline is OFF by default: detection/engine.py already
+        # publishes B001 alerts on the durable alert path, and 127.0.0.1:9000 does not exist in the detection container.
+        self._tcp_forward = _os.environ.get("GHOST_B001_TCP_FORWARD", "0") == "1"
+        self.alert_sink = None   # callable(dict) for alerts with no other durable path (cross-entity audit)
         self.window_sec    = window_sec
 
         # Per-entity state
@@ -236,6 +241,16 @@ class BehavioralAIEngine:
 
     def _forward_dict(self, alert_dict: dict):
         """Forward a plain dict alert to pipeline (used by cross-entity auditor)."""
+        sink = getattr(self, "alert_sink", None)
+        if sink is not None:
+            try:
+                sink(alert_dict)
+            except Exception as ex:
+                log.error(f"cross-entity alert not published: {ex}")
+            return
+        if not getattr(self, "_tcp_forward", False):
+            log.error("cross-entity alert dropped: no alert sink and the legacy TCP forward is off")
+            return
         payload = (json.dumps([alert_dict]) + "\n").encode()
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -255,6 +270,8 @@ class BehavioralAIEngine:
     def _forward(self, alert: BehavioralAlert):
         """Queue the alert for a background sender. Never blocks the detection loop:
         a slow or refusing pipeline used to stall every cycle for up to 2 s per alert."""
+        if not getattr(self, "_tcp_forward", False):
+            return   # legacy raw-TCP copy is opt-in (GHOST_B001_TCP_FORWARD=1)
         payload = (json.dumps([alert.to_event()]) + "\n").encode()
         q = self.__dict__.get("_fwd_q")
         if q is None:

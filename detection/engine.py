@@ -378,6 +378,14 @@ def _publish_shed(lag, total, partition):
         log.warning("TELEMETRY_SHED published: %s", a["file"])
 
 
+def _publish_cross_entity(raw):
+    """Coordinated cross-entity spike: published on the durable alert path (it used to go to a raw TCP port nobody listens on)."""
+    from alert_publisher import cross_entity_alert
+    a = cross_entity_alert(raw)
+    _alert_publisher().publish(a)
+    log.warning("CROSS_ENTITY_SPIKE published: %s", a["file"])
+
+
 def _publish_entropy_alert(alert):
     """C15 entropy alerts take the same durable path as every other alert: stamped with the endpoint identity, published to
     the alerts topic, spooled on disk if the broker is unavailable."""
@@ -544,6 +552,7 @@ class DetectionEngine:
             pipeline_host="127.0.0.1",
             pipeline_port=9000,
         )
+        self._behavioral.alert_sink = _publish_cross_entity
         log.info("C2 BehavioralAIEngine wired in")
         return set()
 
@@ -659,6 +668,7 @@ class DetectionEngine:
 
         # Layer 1 + sequence — new events only
         new_events = self._fetch_new()
+        self._last_fetch_n = len(new_events)   # drain mode: the run loop skips its wait while events keep arriving
         if new_events:
             log.debug(f"Analyzing {len(new_events)} new events")
             _IDENTITY.observe(new_events, time.time())
@@ -1474,7 +1484,9 @@ class DetectionEngine:
 
                     log.info(f"Cycle done — {n} detections (total: {total})")
 
-                self._wait_for_trigger()
+                if getattr(self, "_last_fetch_n", 0) == 0:
+                    self._wait_for_trigger()      # idle: wait for a wake-up or the poll timer
+                # events were returned: fetch again at once, so a backlog drains at compute speed
 
             except KeyboardInterrupt:
 
