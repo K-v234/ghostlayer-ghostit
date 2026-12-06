@@ -22,6 +22,7 @@ const DATA = {
     { signer: "ghost-command-key-1", algorithms: ["Ed25519"], not_before: null, not_after: "2026-11-26T17:14:38Z", revoked: false, state: "expired" },
     { signer: "ghost-command-key-2", algorithms: ["Ed25519", "ML-DSA-65"], not_before: null, not_after: null, revoked: false, state: "valid" }],
     trust_file_signed: true, anchor: { present: true, algorithms: ["Ed25519", "ML-DSA-65"] } },
+  fl_models: [{ version: 2, signer: "ghost-fl-model-key-2", signature_chars: 6746, hybrid_by_length: true, params: "d0b40e2bbf537218", round_id: 2, created_at: "2026-11-23T05:05:18+00:00" }],
   transport: { source: "tests of 4 Dec 2026", items: ["Offered by the agent clients."] },
   notes: ["Signatures are shown as present, not re-verified here."],
 };
@@ -35,6 +36,7 @@ describe("provenance panel", () => {
     expect(screen.getByText("expired")).toBeTruthy();
     expect(screen.getByText("trust signature missing")).toBeTruthy();
     expect(screen.getByText("hybrid signature present")).toBeTruthy();
+    expect(screen.getByText("hybrid-size signature (6746 characters)")).toBeTruthy();
     expect(screen.getByText("Signatures are shown as present, not re-verified here.")).toBeTruthy();
     expect(screen.getByText("Offered by the agent clients.")).toBeTruthy();
   });

@@ -76,6 +76,31 @@ class T(unittest.TestCase):
         t = " ".join(self.ov()["transport"]["items"])
         self.assertIn("has not been proven", t)
 
+    def test_fl_models_read_through_pg_without_signature_bytes(self):
+        import datetime as dt
+        rows = [{"model_version": 2, "signer": "ghost-fl-model-key-2", "sig_chars": 6746, "params": "d0b40e2bbf537218", "round_id": 2,
+                 "created_at": dt.datetime(2026, 11, 23, 5, 5, 18, tzinfo=dt.timezone.utc)},
+                {"model_version": 1, "signer": "old", "sig_chars": 128, "params": "2edc79b6a17d86be", "round_id": None,
+                 "created_at": dt.datetime(2026, 11, 23, 5, 4, 27, tzinfo=dt.timezone.utc)}]
+
+        class C:
+            def __enter__(s): return s
+            def __exit__(s, *a): return False
+            def execute(s, sql): return s
+            def fetchall(s): return rows
+        out = P.read_fl_models(lambda: C())
+        self.assertEqual([m["version"] for m in out], [2, 1])
+        self.assertEqual([m["hybrid_by_length"] for m in out], [True, False])
+        self.assertEqual(out[0]["created_at"], "2026-11-23T05:05:18+00:00")
+        self.assertNotIn("signature", P.FL_SQL.lower().replace("length(signature)", ""))
+
+    def test_fl_models_unreadable_is_none_and_overview_carries_them(self):
+        def broken():
+            raise RuntimeError("down")
+        self.assertIsNone(P.read_fl_models(broken))
+        self.assertIsNone(P.read_fl_models(None))
+        self.assertEqual(P.overview(self.tp, self.cd, self.md, NOW, fl_models=[])["fl_models"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

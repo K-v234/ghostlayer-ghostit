@@ -81,6 +81,7 @@ export interface ProvenanceOverview {
   models: { name: string; size: number; sha256: string; modified: string; signatures: { ed25519: boolean; hybrid: boolean; trust: boolean } }[] | null;
   command: { signers: { signer: string; algorithms: string[]; not_before: string | null; not_after: string | null; revoked: boolean; state: string }[];
     trust_file_signed: boolean; anchor: { present: boolean; algorithms: string[] } } | null;
+  fl_models?: { version: number; signer: string; signature_chars: number; hybrid_by_length: boolean; params: string; round_id: number | null; created_at: string }[] | null;
   transport: { source: string; items: string[] };
   notes: string[];
 }

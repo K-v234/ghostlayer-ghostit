@@ -51,6 +51,14 @@ export function Provenance() {
               </>
             ) : <Empty>The command trust file cannot be read.</Empty>}
 
+            <p><strong>Federated model releases</strong> <span className="muted">signature length only; hybrid size is judged by length, not verified here</span></p>
+            {d.fl_models == null ? <Empty>The federated model records cannot be read.</Empty> : d.fl_models.length === 0 ? <Empty>No federated model has been released.</Empty> : (
+              <ul className="list">{d.fl_models.map((m) => (
+                <li key={m.version}>Model version {m.version} <span className="muted">signer {m.signer} · params {m.params} · {m.created_at.slice(0, 10)}{m.round_id != null ? ` · round ${m.round_id}` : ""}</span>{" "}
+                  <Tag tone={m.hybrid_by_length ? "ok" : "warn"}>{m.hybrid_by_length ? `hybrid-size signature (${m.signature_chars} characters)` : `short signature (${m.signature_chars} characters)`}</Tag></li>
+              ))}</ul>
+            )}
+
             <p><strong>Transport</strong> <span className="muted">{d.transport.source}</span></p>
             <ul className="list">{d.transport.items.map((x) => <li key={x}>{x}</li>)}</ul>
             {d.notes.map((n) => <p key={n} className="muted note" role="note">{n}</p>)}

@@ -5,6 +5,7 @@ present. Verification happens when a model is loaded and at deployment (python3 
 import datetime
 import hashlib
 import json
+import logging
 import os
 
 TRUST_PUB = os.environ.get("GHOST_TRUST_PUB_DIR", "/etc/ghostit/trust-pub")
@@ -25,6 +26,30 @@ NOTES = [
 ]
 _ALG = {"ed25519": "Ed25519", "mldsa65": "ML-DSA-65", "ml-dsa-65": "ML-DSA-65"}
 _sha_cache = {}
+log = logging.getLogger("provenance")
+FL_SQL = ("SELECT model_version, signer, length(signature) AS sig_chars, left(params_sha256, 16) AS params, round_id, created_at "
+          "FROM fl_models ORDER BY model_version DESC LIMIT 10")
+HYBRID_MIN_CHARS = 6000   # Ed25519 (64 B) + ML-DSA-65 (3,309 B) = 6,746 hex characters; Ed25519 alone = 128
+
+
+def read_fl_models(pg):
+    """Federated model releases: version, signer label, signature LENGTH, parameter hash prefix. Never the signature itself."""
+    if pg is None:
+        return None
+    try:
+        with pg() as c:
+            rows = c.execute(FL_SQL).fetchall()
+        out = []
+        for r in rows:
+            n = int(r["sig_chars"])
+            ca = r["created_at"]
+            out.append({"version": int(r["model_version"]), "signer": r["signer"], "signature_chars": n,
+                        "hybrid_by_length": n >= HYBRID_MIN_CHARS, "params": r["params"], "round_id": r["round_id"],
+                        "created_at": ca.isoformat() if hasattr(ca, "isoformat") else str(ca)})
+        return out
+    except Exception as ex:
+        log.warning("federated model records unreadable: %s", ex)
+        return None
 
 
 def _read_json(path):
@@ -131,7 +156,7 @@ def _command(command_dir, now):
             "anchor": {"present": anchor is not None, "algorithms": _algs(anchor or {})}}
 
 
-def overview(trust_pub=None, command_dir=None, models_dir=None, now=None):
+def overview(trust_pub=None, command_dir=None, models_dir=None, now=None, fl_models=None):
     """Pure function over the files: what the screen shows."""
     now = now or datetime.datetime.now(datetime.timezone.utc)
     tp = trust_pub or TRUST_PUB
@@ -140,15 +165,15 @@ def overview(trust_pub=None, command_dir=None, models_dir=None, now=None):
     models = _models(models_dir or MODELS_DIR)
     command = _command(command_dir or COMMAND_DIR, now)
     d = {"available": any(x is not None for x in (root, policy, models, command)), "root": root, "policy": policy, "models": models,
-         "command": command, "transport": dict(TRANSPORT), "notes": list(NOTES)}
+         "command": command, "fl_models": fl_models, "transport": dict(TRANSPORT), "notes": list(NOTES)}
     if not d["available"]:
         d["note"] = "The public trust files cannot be read right now."
     return d
 
 
-def register(r, verify_session):
+def register(r, verify_session, pg=None):
     from fastapi import Depends
 
     @r.get("/provenance/overview")
     def provenance_overview(s=Depends(verify_session)):
-        return overview()
+        return overview(fl_models=read_fl_models(pg))
