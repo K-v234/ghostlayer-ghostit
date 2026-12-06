@@ -51,7 +51,7 @@ export function Defence() {
             <ul className="list">
               {d.recoveries.map((r) => (
                 <li key={r.recovery_id}>
-                  <div><strong>{r.resource}</strong> <Tag tone={tone(r.state)}>{r.state}</Tag> {r.simulated && <Tag>simulated</Tag>} <span className="muted">{r.capsule_id ? `${r.capsule_id}@${r.capsule_version}` : "no capsule"} · attempt {r.attempt}</span></div>
+                  <div><strong>{r.resource}</strong> <Tag tone={tone(r.state)}>{r.state.replace("_", " ")}</Tag> {r.simulated && <Tag>simulated</Tag>} <span className="muted">{r.capsule_id ? `${r.capsule_id}@${r.capsule_version}` : r.state === "no_capsule" ? "no recovery matched this fault" : "no capsule recorded"} · attempt {r.attempt}</span></div>
                   <Stages r={r} />
                   <div className="muted">{r.tenant_id} · started {ago(r.started_at)}{r.time_to_recovery_s != null && ` · recovered in ${r.time_to_recovery_s.toFixed(1)}s`}{r.reason && ` · ${r.reason}`}</div>
                 </li>
