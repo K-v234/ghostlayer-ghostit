@@ -12,6 +12,7 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 mod config;
+mod coalesce;
 mod events;
 mod grpc_transport;
 mod pipeline;

@@ -19,6 +19,8 @@ EVENT_COLUMNS = ["id", "ts", "received_at", "pid", "ppid", "uid", "gid", "comm",
                  "reasons", "file", "args", "flags", "daddr", "dport", "family", "clone_flags",
                  "dpdp_pii_flag", "integrity", "kind", "host", "agent", "customer_id", "machine_id"]
 EVENT_COLUMNS_V2 = EVENT_COLUMNS + ["event_uuid", "boot_id", "monotonic_sequence", "proc_start_ns", "parent_start_ns"]
+# V3 = V2 + coalesced (occurrences a coalesced record stands for, migration 0004); placed before the identity block so that block stays last
+EVENT_COLUMNS_V3 = EVENT_COLUMNS + ["coalesced"] + EVENT_COLUMNS_V2[len(EVENT_COLUMNS):]
 
 
 class HttpCh:

@@ -36,7 +36,7 @@ class Parquet(unittest.TestCase):
         full = self.write([EV, {"id": 2}])
         for tbl in (full, full.drop(NEW)):
             cols = sh._columns(tbl, "raw", 1795332405, None)
-            self.assertEqual(len(cols), len(events_ch.EVENT_COLUMNS_V2))
+            self.assertEqual(len(cols), len(events_ch.EVENT_COLUMNS_V3))
             self.assertTrue(all(len(c) == 2 for c in cols))
         old = sh._columns(full.drop(NEW), "raw", 1795332405, None)[-5:]
         self.assertEqual([c[0] for c in old], ["", "", 0, 0, 0])

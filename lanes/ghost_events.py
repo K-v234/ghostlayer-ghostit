@@ -8,9 +8,9 @@ from collections import OrderedDict
 
 import ingest_pb2 as pb
 
-NUMERIC_ATTRS = ("pid", "ppid", "uid", "gid", "dport", "sport")
+NUMERIC_ATTRS = ("coalesced", "pid", "ppid", "uid", "gid", "dport", "sport")
 PIPELINE_KEYS = ("pid", "ppid", "uid", "gid", "comm", "args", "path", "type", "ts",
-                 "score", "daddr", "dport", "source_ip", "file", "host", "machine_id")
+                 "score", "coalesced", "daddr", "dport", "source_ip", "file", "host", "machine_id")
 
 
 def decode(raw):

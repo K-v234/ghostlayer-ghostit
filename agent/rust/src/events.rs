@@ -145,6 +145,9 @@ pub struct GhostEvent {
     /// Executable path, resolved only when the kernel task name is just digits (started through a file descriptor).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exe: Option<String>,
+    /// Number of identical occurrences this record stands for (set only on a coalesced summary; absent means 1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coalesced: Option<u32>,
 }
 
 /// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
@@ -326,7 +329,7 @@ impl GhostEvent {
             event_type: et.as_str().to_string(),
             priority: raw.priority,
             path, flags: raw.flags, score,
-            start_time_ns, parent_start_time_ns, exe,
+            start_time_ns, parent_start_time_ns, exe, coalesced: None,
         })
     }
 }
@@ -388,6 +391,7 @@ pub async fn run_event_loop(
         let cg_map = all_maps.iter().find(|m| m.name().to_string_lossy() == "ignored_cgroups");
         let drops_map = all_maps.iter().find(|m| m.name().to_string_lossy() == "ghost_drops");
         let mut cgx_state = cgx::State::new();
+        let coalescer = std::sync::Arc::new(std::sync::Mutex::new(crate::coalesce::Coalescer::from_env()));
 
         for map in &all_maps {
             let name = map.name().to_string_lossy().to_string();
@@ -411,12 +415,20 @@ pub async fn run_event_loop(
                 }
             } else if name == "standard_rb" {
                 let t = tx_std_clone.clone();
+                let co = coalescer.clone();
                 if let Err(e) = rb_builder.add(map, move |data: &[u8]| {
                     if data.len() >= RAW_EVENT_SIZE {
                         let raw = unsafe { &*(data.as_ptr() as *const RawGhostEvent) };
                         if let Some(event) = GhostEvent::from_raw(raw) {
-                            if let Ok(json) = serde_json::to_value(&event) {
-                                let _ = t.try_send(json);
+                            // duplicate suppression for high-volume, low-information types (off unless GHOST_COALESCE_WINDOW_MS > 0)
+                            let out = {
+                                let mut c = co.lock().unwrap_or_else(|p| p.into_inner());
+                                c.push(event, std::time::Instant::now())
+                            };
+                            for ev in out {
+                                if let Ok(json) = serde_json::to_value(&ev) {
+                                    let _ = t.try_send(json);
+                                }
                             }
                         }
                     }
@@ -473,6 +485,15 @@ pub async fn run_event_loop(
                 break;
             }
             if cgx_state.due() { cgx_tick(&mut cgx_state, cg_map, drops_map); }
+            if let Ok(mut c) = coalescer.lock() {
+                let now = std::time::Instant::now();
+                for ev in c.sweep(now) {
+                    if let Ok(json) = serde_json::to_value(&ev) {
+                        let _ = tx_std_clone.try_send(json);
+                    }
+                }
+                c.log_stats_if_due(now);
+            }
             if let Err(e) = rb.poll(Duration::from_millis(100)) {
                 error!("Poll error: {}", e);
                 std::thread::sleep(Duration::from_millis(100));

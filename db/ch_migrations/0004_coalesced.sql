@@ -1,0 +1,1 @@
+ALTER TABLE ghost_events ADD COLUMN IF NOT EXISTS coalesced UInt32 DEFAULT 1

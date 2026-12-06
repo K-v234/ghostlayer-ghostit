@@ -112,7 +112,13 @@ class FeatureWindow:
                 self._open_events.append({**event, "_entropy_read": True})
 
         elif t == "connect":
-            self._connect_events.append(event)
+            # a coalesced summary stands for several identical connects: count them all (capped against a bad value)
+            _w = event.get("coalesced")
+            try:
+                _w = min(max(int(_w), 1), 10000) if _w else 1
+            except (TypeError, ValueError):
+                _w = 1
+            self._connect_events.extend([event] * _w)
             daddr = event.get("daddr") or event.get("path", "")
             if daddr:
                 self._unique_dst_ips.add(daddr)
