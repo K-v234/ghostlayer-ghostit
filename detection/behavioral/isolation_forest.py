@@ -9,6 +9,7 @@ Ghost Layer Technologies — CONFIDENTIAL
 from __future__ import annotations
 import os
 import logging
+import threading
 import numpy as np
 from typing import Optional
 from sklearn.ensemble import IsolationForest
@@ -34,6 +35,8 @@ class GhostIsolationForest:
         self.model: Optional[IsolationForest] = None
         self.training_data: list[list[float]] = []
         self.min_samples = 50  # Need 50 windows before training
+        self._train_lock = threading.Lock()
+        self._training = False
         self._load()
         self._shadow_on = (os.environ.get("GHOST_ONNX_SHADOW") == "1" and os.environ.get("GHOST_ONNX_SCORING") != "1")
         self._sh = None
@@ -43,12 +46,15 @@ class GhostIsolationForest:
         self._log_vector(feature_vector)
         vec = [feature_vector.get(f, 0.0) for f in BEHAVIORAL_FEATURES]
         # Cap training buffer at 5000 samples
+        added = False
         if len(self.training_data) < 5000:
             self.training_data.append(vec)
+            added = True
         # Auto-train only at milestones
         milestones = {100, 250, 500, 1000, 2500, 5000}
-        if len(self.training_data) in milestones:
-            self.train()
+        # Only at the moment a milestone is reached: a full buffer stays at 5000, which used to retrain on EVERY window
+        if added and len(self.training_data) in milestones:
+            self.train_async()
 
     def train(self):
         """Train Isolation Forest on accumulated data."""
@@ -56,14 +62,15 @@ class GhostIsolationForest:
             log.debug(f"Not enough samples ({len(self.training_data)}/{self.min_samples})")
             return
 
-        X = np.array(self.training_data, dtype=np.float32)
-        self.model = IsolationForest(
+        X = np.array(list(self.training_data), dtype=np.float32)
+        fitted = IsolationForest(
             n_estimators  = self.n_estimators,
             contamination = self.contamination,
             random_state  = 42,
-            n_jobs        = -1,
+            n_jobs        = 1,
         )
-        self.model.fit(X)
+        fitted.fit(X)
+        self.model = fitted  # swapped in only once fitted: scoring never sees a half-trained model
         log.info(f"Isolation Forest trained on {len(X)} samples")
         self._save()
 
@@ -177,11 +184,39 @@ class GhostIsolationForest:
         score = 1.0 - (raw + 0.5)
         return float(max(0.0, min(1.0, score)))
 
+    def train_async(self):
+        """Fit in a background thread so the event loop never waits for training; at most one fit at a time."""
+        with self._train_lock:
+            if self._training or len(self.training_data) < self.min_samples:
+                return
+            self._training = True
+
+        def _run():
+            try:
+                self.train()
+            except Exception as e:
+                log.warning("Isolation Forest training failed: %s", e)
+            finally:
+                with self._train_lock:
+                    self._training = False
+
+        threading.Thread(target=_run, name="iforest-train", daemon=True).start()
+
+    def _single_thread(self):
+        """A model saved with n_jobs=-1 starts a thread pool for every single-vector score: run it sequentially."""
+        try:
+            if self.model is not None:
+                self.model.n_jobs = 1
+        except Exception:
+            pass
+
     def _save(self):
         import pickle
         os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
-        with open(MODEL_PATH, "wb") as f:
+        tmp = MODEL_PATH + ".tmp"
+        with open(tmp, "wb") as f:
             pickle.dump(self.model, f)
+        os.replace(tmp, MODEL_PATH)
 
     def _load(self):
         if not os.path.exists(MODEL_PATH):
@@ -190,6 +225,7 @@ class GhostIsolationForest:
             import pickle
             with open(MODEL_PATH, "rb") as f:
                 self.model = pickle.load(f)
+                self._single_thread()
             log.info("Isolation Forest model loaded from disk")
         except Exception as e:
             log.warning(f"Cannot load model: {e}")

@@ -1,0 +1,6 @@
+# Isolation Forest without a thread pool per score, trained in a background thread (see detection/behavioral/isolation_forest.py).
+# MUST be in every compose command that recreates `detection`, like the other detection overrides.
+services:
+  detection:
+    volumes:
+      - ./detection/behavioral/isolation_forest.py:/app/detection/behavioral/isolation_forest.py:ro
