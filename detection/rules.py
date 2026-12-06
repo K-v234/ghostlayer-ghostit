@@ -6,6 +6,10 @@ Rules are ordered by severity. First match wins per event.
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
+import re as _re
+
+# A .pem file is a credential only when its name says key/priv/secret: public certificates are not.
+_PEM_KEYISH = _re.compile(r"(^|[^a-z])(key|priv|secret)")
 
 
 @dataclass
@@ -169,6 +173,7 @@ def check_event(event: dict) -> Optional[Detection]:
         file_lower = file_.lower()
         is_direct_credential_file = any(
             p in file_lower for p in CREDENTIAL_FILE_PATTERNS
+            if p != ".pem" or _PEM_KEYISH.search(file_lower.rsplit("/", 1)[-1])
         )
         is_browser_credential_path = any(
             m in file_ for m in BROWSER_CRED_PATH_MARKERS
