@@ -199,6 +199,9 @@ class Checkpointer:
         self._last = mono()
         self._down_until = 0.0
         self._fp = {}
+        # worker groups: GHOST_INSTANCE_ID prefixes the stored row names so workers never overwrite each other
+        _iid = os.environ.get("GHOST_INSTANCE_ID", "").strip()
+        self._pfx = (_iid + ":") if _iid else ""
         self.stats = {"saved": 0, "skipped_unchanged": 0, "errors": 0, "restored": {}}
 
     def _s(self):
@@ -222,7 +225,7 @@ class Checkpointer:
             return {"error": str(e)}
         now = self._clock()
         for name, version, _dump, restore in COMPONENTS:
-            row = rows.get(name)
+            row = rows.get(self._pfx + name)
             if row is None:
                 res[name] = "none"
             elif row["version"] != version:
@@ -260,7 +263,7 @@ class Checkpointer:
             if self._fp.get(name) == fp:
                 self.stats["skipped_unchanged"] += 1
                 continue
-            items.append((name, version, payload))
+            items.append((self._pfx + name, version, payload))
             fps[name] = fp
         if not items:
             return 0
