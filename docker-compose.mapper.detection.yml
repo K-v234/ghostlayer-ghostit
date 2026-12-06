@@ -1,0 +1,5 @@
+# Mounts the corrected MITRE fallback mapping into the running detection service (no image rebuild).
+services:
+  detection:
+    volumes:
+      - ./alert-engine/mitre_mapper.py:/app/alert-engine/mitre_mapper.py:ro
