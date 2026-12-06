@@ -1,0 +1,7 @@
+# Read-only mounts so the dashboard API can show the PUBLIC trust records (no private keys).
+services:
+  dashboard-api:
+    volumes:
+      - /etc/ghostit/trust-pub:/etc/ghostit/trust-pub:ro
+      - ./control/trust:/app/control/trust:ro
+      - ./data/models:/app/models:ro

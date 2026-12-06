@@ -71,3 +71,16 @@ export interface StoreResult { status: string; rows?: number; alerts?: number; i
 export interface ErasureDetail { postgres?: StoreResult; clickhouse?: StoreResult; legacy_events?: StoreResult; not_covered?: string[] }
 export interface ErasureRec { erasure_id: string; customer_id: string; requested_at: string; completed_at: string | null; rows_deleted: number; status: string; detail?: ErasureDetail }
 export interface ComplianceOverview { consents: Consent[]; breaches: Breach[]; breach_counts: Record<string, number>; erasures: ErasureRec[]; known_gaps: string[] }
+
+export interface ProvenanceOverview {
+  available: boolean; note?: string;
+  root: { key_id: string; status: string; algorithms: string[] } | null;
+  policy: { version: number; allowed_algs: string[]; require_hybrid: boolean; signed_by: string; signature_alg: string;
+    signature_parts: { ed25519: boolean; ml_dsa_65: boolean }; digest: string;
+    signers: { key_id: string; status: string; algorithms: string[] }[] } | null;
+  models: { name: string; size: number; sha256: string; modified: string; signatures: { ed25519: boolean; hybrid: boolean; trust: boolean } }[] | null;
+  command: { signers: { signer: string; algorithms: string[]; not_before: string | null; not_after: string | null; revoked: boolean; state: string }[];
+    trust_file_signed: boolean; anchor: { present: boolean; algorithms: string[] } } | null;
+  transport: { source: string; items: string[] };
+  notes: string[];
+}

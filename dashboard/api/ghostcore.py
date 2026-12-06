@@ -282,4 +282,6 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     deception.register(r, verify_session, ch)
     import neuromorphic
     neuromorphic.register(r, verify_session)
+    import provenance
+    provenance.register(r, verify_session)
     return r

@@ -166,13 +166,15 @@ describe("screens", () => {
   });
 
   it("compliance shows deadlines honestly, states the erasure gap, and offers no erase action", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({
+    const compliance = JSON.stringify({
       consents: [{ customer_id: "acme", entity: "app", purpose: "analytics", granted_at: "2026-01-01T00:00:00Z", expires_at: null, revoked_at: "2026-03-01T00:00:00Z", state: "revoked" }],
       breaches: [{ breach_id: "b1", incident_id: "i1", customer_id: "acme", dpo_email: "dpo@acme.test", severity: "high", summary: "exfiltration", detected_at: "2026-11-20T00:00:00Z", notification_due: "2026-11-23T00:00:00Z", notified_at: null, status: "overdue", seconds_left: -7200 },
                  { breach_id: "b2", incident_id: "i2", customer_id: "acme", dpo_email: "dpo@acme.test", severity: "low", summary: "scan", detected_at: "2026-11-22T00:00:00Z", notification_due: "2026-11-25T00:00:00Z", notified_at: null, status: "pending", seconds_left: 172800 }],
       breach_counts: { overdue: 1, pending: 1 }, erasures: [{ erasure_id: "e1", customer_id: "acme", requested_at: "2026-11-01T00:00:00Z", completed_at: null, rows_deleted: 12, status: "failed",
         detail: { postgres: { status: "done" }, clickhouse: { status: "failed", reason: "not enough privileges" }, not_covered: ["Parquet archive"] } }],
-      known_gaps: ["Telemetry stored in ClickHouse is not erased yet"] }), { status: 200 }));
+      known_gaps: ["Telemetry stored in ClickHouse is not erased yet"] });
+    const noProv = JSON.stringify({ available: false, note: "n/a", root: null, policy: null, models: null, command: null, transport: { source: "", items: [] }, notes: [] });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (u) => new Response(String(u).includes("/provenance/") ? noProv : compliance, { status: 200 }));
     render(wrapQ(<Trust />));
     await screen.findByText(/exfiltration/);
     expect(screen.getByText(/2 hours overdue/)).toBeTruthy();

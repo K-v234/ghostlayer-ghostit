@@ -3,6 +3,7 @@ import { api } from "../../lib/api";
 import { ago } from "../../lib/format";
 import type { Breach, ComplianceOverview, Consent, ErasureRec, Me } from "../../lib/types";
 import { Empty, Panel, QueryState, Tag } from "../../components/ui";
+import { Provenance } from "./Provenance";
 
 const consentTone = (s: Consent["state"]) => (s === "active" ? "ok" : "warn") as "ok" | "warn";
 const breachTone = (s: Breach["status"]) => (s === "notified" ? "ok" : s === "overdue" ? "bad" : s === "due_soon" ? "warn" : "neutral") as "ok" | "bad" | "warn" | "neutral";
@@ -67,10 +68,7 @@ export function Trust() {
         </QueryState>
       </Panel>
       </>)}
-      <Panel title="Certificates, keys and provenance">
-        <p>Not connected yet, so nothing is shown rather than invented data.</p>
-        <p className="muted">Needs the agent certificate and key-rotation inventory from the PKI, and signed-model lineage and software provenance records.</p>
-      </Panel>
+      <Provenance />
     </div>
   );
 }
