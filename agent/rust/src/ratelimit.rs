@@ -1,9 +1,13 @@
 //! Per-process rate limit for the standard event lane (after coalescing; the critical lane is never limited).
 //!
 //! Each process (pid + start time, so a reused pid is a different process) may pass `limit` events per second.
+//! Event types the ransomware and exfiltration detectors count (default write, rename, unlink; GHOST_RATE_LIMIT_PROTECTED)
+//! have their own, higher budget per process and second (default 10 x the limit; GHOST_RATE_LIMIT_PROTECTED_PER_PID),
+//! so a low limit cannot blind them, and a normal-type flood does not use it up.
 //! The excess is dropped, but never silently: when the window ends, one `rate_limited` record goes out with
-//! `coalesced = number dropped`, carrying the process's name, pid and start time, so the flood itself is visible and
-//! the stored `sum(coalesced)` still adds up. Off unless GHOST_RATE_LIMIT_PER_PID is greater than 0.
+//! `coalesced = number dropped`, carrying the process's name, pid and start time (its path says `protected_dropped=N`
+//! when protected types were dropped), so the flood itself is visible and the stored `sum(coalesced)` still adds up.
+//! Off unless GHOST_RATE_LIMIT_PER_PID is greater than 0.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -14,6 +18,8 @@ const WINDOW: Duration = Duration::from_secs(1);
 const DEFAULT_MAX_PROCS: usize = 20_000;
 const SWEEP_EVERY: Duration = Duration::from_millis(100);
 const STATS_EVERY: Duration = Duration::from_secs(60);
+const DEFAULT_PROTECTED: [&str; 3] = ["write", "rename", "unlink"];
+const PROTECTED_FACTOR: u32 = 10;
 
 #[derive(Hash, PartialEq, Eq, Clone, Copy)]
 struct Key {
@@ -24,7 +30,9 @@ struct Key {
 struct Entry {
     win_start: Instant,
     passed: u32,
+    passed_p: u32,
     dropped: u64,
+    dropped_p: u64,
     last: Option<GhostEvent>,
 }
 
@@ -32,12 +40,15 @@ struct Entry {
 pub struct Stats {
     pub passed: u64,
     pub dropped: u64,
+    pub dropped_protected: u64,
     pub summaries: u64,
     pub bypassed: u64,
 }
 
 pub struct RateLimiter {
     limit: u32,
+    protected_limit: u32,
+    protected: Vec<String>,
     max_procs: usize,
     map: HashMap<Key, Entry>,
     last_sweep: Option<Instant>,
@@ -52,10 +63,12 @@ fn take_summary(en: &mut Entry) -> Option<(GhostEvent, u64)> {
         return None;
     }
     let n = en.dropped;
+    let dp = en.dropped_p;
     en.dropped = 0;
+    en.dropped_p = 0;
     let mut ev = en.last.take()?;
     ev.event_type = "rate_limited".to_string();
-    ev.path = None;
+    ev.path = if dp > 0 { Some(format!("protected_dropped={}", dp)) } else { None };
     ev.flags = 0;
     ev.score = 0;
     ev.exe = None;
@@ -81,6 +94,8 @@ impl RateLimiter {
     pub fn with_limits(limit: u32, max_procs: usize) -> Self {
         RateLimiter {
             limit,
+            protected_limit: limit.saturating_mul(PROTECTED_FACTOR),
+            protected: DEFAULT_PROTECTED.iter().map(|s| s.to_string()).collect(),
             max_procs,
             map: HashMap::new(),
             last_sweep: None,
@@ -91,10 +106,24 @@ impl RateLimiter {
         }
     }
 
+    pub fn with_protected(mut self, types: &[&str], cap: u32) -> Self {
+        self.protected = types.iter().map(|s| s.to_string()).collect();
+        self.protected_limit = cap;
+        self
+    }
+
     pub fn from_env() -> Self {
         let n = std::env::var("GHOST_RATE_LIMIT_PER_PID").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
-        tracing::info!(per_process_per_second = n, "per-process rate limit {}", if n > 0 { "on" } else { "off" });
-        Self::new(n)
+        let mut l = Self::new(n);
+        if let Ok(v) = std::env::var("GHOST_RATE_LIMIT_PROTECTED") {
+            l.protected = v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        }
+        if let Some(c) = std::env::var("GHOST_RATE_LIMIT_PROTECTED_PER_PID").ok().and_then(|v| v.parse::<u32>().ok()) {
+            l.protected_limit = c;
+        }
+        tracing::info!(per_process_per_second = n, protected_per_second = l.protected_limit, protected_types = %l.protected.join(","),
+            "per-process rate limit {}", if n > 0 { "on" } else { "off" });
+        l
     }
 
     pub fn enabled(&self) -> bool {
@@ -108,6 +137,8 @@ impl RateLimiter {
         }
         let key = Key { pid: ev.pid, start: ev.start_time_ns };
         let limit = self.limit;
+        let protected_limit = self.protected_limit;
+        let is_p = self.protected.iter().any(|t| *t == ev.event_type);
         let mut out = Vec::new();
         if let Some(en) = self.map.get_mut(&key) {
             if now.duration_since(en.win_start) >= WINDOW {
@@ -118,15 +149,21 @@ impl RateLimiter {
                 }
                 en.win_start = now;
                 en.passed = 0;
+                en.passed_p = 0;
             }
-            if en.passed < limit {
-                en.passed += 1;
+            let (cnt, cap) = if is_p { (&mut en.passed_p, protected_limit) } else { (&mut en.passed, limit) };
+            if *cnt < cap {
+                *cnt += 1;
                 self.stats.passed += 1;
                 out.push(ev);
             } else {
                 en.dropped += 1;
-                en.last = Some(ev);
                 self.stats.dropped += 1;
+                if is_p {
+                    en.dropped_p += 1;
+                    self.stats.dropped_protected += 1;
+                }
+                en.last = Some(ev);
             }
             return out;
         }
@@ -134,7 +171,8 @@ impl RateLimiter {
             self.stats.bypassed += 1;
             return vec![ev];
         }
-        self.map.insert(key, Entry { win_start: now, passed: 1, dropped: 0, last: None });
+        let (p, pp) = if is_p { (0, 1) } else { (1, 0) };
+        self.map.insert(key, Entry { win_start: now, passed: p, passed_p: pp, dropped: 0, dropped_p: 0, last: None });
         self.stats.passed += 1;
         vec![ev]
     }
@@ -181,14 +219,15 @@ impl RateLimiter {
         let d = Stats {
             passed: self.stats.passed - self.logged.passed,
             dropped: self.stats.dropped - self.logged.dropped,
+            dropped_protected: self.stats.dropped_protected - self.logged.dropped_protected,
             summaries: self.stats.summaries - self.logged.summaries,
             bypassed: self.stats.bypassed - self.logged.bypassed,
         };
         self.logged = self.stats;
         if d.dropped > 0 || d.bypassed > 0 {
             let (comm, pid, n) = self.top.take().unwrap_or_default();
-            tracing::warn!(limit = self.limit, passed = d.passed, dropped = d.dropped, summaries = d.summaries,
-                bypassed = d.bypassed, top_comm = %comm, top_pid = pid, top_dropped = n,
+            tracing::warn!(limit = self.limit, passed = d.passed, dropped = d.dropped, dropped_protected = d.dropped_protected,
+                summaries = d.summaries, bypassed = d.bypassed, top_comm = %comm, top_pid = pid, top_dropped = n,
                 "per-process rate limit, last minute");
         } else {
             self.top = None;
@@ -206,6 +245,12 @@ mod tests {
             priority: 1, path: Some("/x".to_string()), flags: 0, score: 0, start_time_ns: start,
             parent_start_time_ns: 0, exe: None, coalesced: None,
         }
+    }
+
+    fn evt(pid: u32, ty: &str) -> GhostEvent {
+        let mut e = ev(pid, 0);
+        e.event_type = ty.to_string();
+        e
     }
 
     fn represented(out: &[GhostEvent]) -> u64 {
@@ -298,6 +343,64 @@ mod tests {
             let t = base + Duration::from_millis(i / 3 * 7);
             total += represented(&l.push(ev(pid, 0), t));
             if i % 50 == 0 {
+                total += represented(&l.sweep(t));
+            }
+        }
+        total += represented(&l.sweep(base + Duration::from_secs(3600)));
+        assert_eq!(total, n);
+    }
+
+    #[test]
+    fn protected_types_have_their_own_higher_budget() {
+        let mut l = RateLimiter::new(3); // protected cap = 30
+        let t = Instant::now();
+        let normal: usize = (0..100).map(|_| l.push(evt(1, "read"), t).len()).sum();
+        assert_eq!(normal, 3);
+        let prot: usize = (0..100).map(|_| l.push(evt(1, "rename"), t).len()).sum();
+        assert_eq!(prot, 30);
+    }
+
+    #[test]
+    fn protected_drops_are_marked_in_the_summary() {
+        let mut l = RateLimiter::new(1); // protected cap = 10
+        let t = Instant::now();
+        for _ in 0..25 {
+            l.push(evt(1, "write"), t);
+        }
+        for _ in 0..5 {
+            l.push(evt(1, "read"), t);
+        }
+        let s = l.sweep(t + Duration::from_millis(1200));
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].coalesced, Some(15 + 4));
+        assert_eq!(s[0].path.as_deref(), Some("protected_dropped=15"));
+        assert_eq!(l.stats.dropped_protected, 15);
+    }
+
+    #[test]
+    fn custom_protected_list_and_cap() {
+        let mut l = RateLimiter::new(2).with_protected(&["exec"], 5);
+        let t = Instant::now();
+        let e: usize = (0..20).map(|_| l.push(evt(1, "exec"), t).len()).sum();
+        assert_eq!(e, 5);
+        let w: usize = (0..20).map(|_| l.push(evt(1, "write"), t).len()).sum();
+        assert_eq!(w, 2);
+    }
+
+    #[test]
+    fn conservation_with_protected_types() {
+        let mut l = RateLimiter::new(4);
+        let base = Instant::now();
+        let mut seed: u64 = 777;
+        let n = 6000u64;
+        let mut total = 0u64;
+        for i in 0..n {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let pid = 1 + ((seed >> 33) % 4) as u32;
+            let ty = match (seed >> 20) % 3 { 0 => "write", 1 => "rename", _ => "read" };
+            let t = base + Duration::from_millis(i / 4 * 5);
+            total += represented(&l.push(evt(pid, ty), t));
+            if i % 40 == 0 {
                 total += represented(&l.sweep(t));
             }
         }
