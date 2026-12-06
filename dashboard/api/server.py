@@ -539,7 +539,7 @@ def get_stats(session=Depends(_verify_session)):
             open_inc, critical = dashboard_queries.open_counts(conn, tenant=_scope(session))
     except Exception:
         open_inc = critical = 0
-    return {"pipeline": pipeline_stats, "open_incidents": open_inc,
+    return {"pipeline": pipeline_stats, "pipeline_restricted": _scope(session) is not None, "open_incidents": open_inc,
             "critical_incidents": critical, "active_sessions": len(_SESSIONS)}
 
 def _erasure_mod():

@@ -8,6 +8,7 @@ export interface Alert {
 export interface AlertPage { items: Alert[]; next_cursor: number | null }
 export interface Stats {
   pipeline: { total?: number; alerts?: number; unique_pids?: number; unique_procs?: number; last_seen?: string | null };
+  pipeline_restricted?: boolean;
   open_incidents: number; critical_incidents: number; active_sessions: number;
 }
 export interface Incident {

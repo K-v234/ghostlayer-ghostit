@@ -9,6 +9,7 @@ export function CommandCentre() {
   const stats = useQuery({ queryKey: ["stats"], queryFn: () => api<Stats>("/api/stats"), staleTime: 10_000, refetchInterval: 15_000 });
   const events = useLive((s) => s.events);
   const p = stats.data?.pipeline;
+  const restricted = !!stats.data?.pipeline_restricted;
   return (
     <div className="grid">
       <Panel title="Fleet and threats">
@@ -16,9 +17,9 @@ export function CommandCentre() {
           <div className="stats">
             <Stat label="open incidents" value={num(stats.data?.open_incidents)} tone={stats.data?.open_incidents ? "warn" : ""} />
             <Stat label="critical" value={num(stats.data?.critical_incidents)} tone={stats.data?.critical_incidents ? "bad" : ""} />
-            <Stat label="events stored" value={num(p?.total)} />
-            <Stat label="processes seen" value={num(p?.unique_procs)} />
-            <Stat label="last event" value={p?.last_seen ? ago(p.last_seen) : "–"} />
+            <Stat label="events stored" value={restricted ? "operators only" : num(p?.total)} />
+            <Stat label="processes seen" value={restricted ? "operators only" : num(p?.unique_procs)} />
+            <Stat label="last event" value={restricted ? "operators only" : p?.last_seen ? ago(p.last_seen) : "–"} />
           </div>
         </QueryState>
       </Panel>
