@@ -116,6 +116,10 @@ _REASON_MAP: list[tuple[str, MitreTag]] = [
     ("reverse shell", T.TLS_C2),
     ("auth failure", T.BRUTE_FORCE),
     ("brute",        T.BRUTE_FORCE),
+    ("failed password", T.BRUTE_FORCE),
+    ("invalid user", T.BRUTE_FORCE),
+    ("authentication fail", T.BRUTE_FORCE),
+    ("failed login", T.BRUTE_FORCE),
     ("ja3",          T.TLS_C2),
     ("ja4",          T.TLS_C2),
     ("injection",    T.PROCESS_INJECT),
@@ -151,6 +155,6 @@ def map_alert(
         AlertSource.C9_DIVERGENCE: T.PROCESS_INJECT,
         AlertSource.C9_EBPF:       T.CMD,  # Execution T1059
         AlertSource.C9_ETW:        T.CMD,
-        AlertSource.BEHAVIORAL_AI: T.BRUTE_FORCE,  # auth_failure events → Credential Access
+        AlertSource.BEHAVIORAL_AI: T.UNKNOWN,  # no technique evidence in the reason: do not guess Brute Force
     }
     return _SOURCE_DEFAULTS.get(source, T.UNKNOWN)
