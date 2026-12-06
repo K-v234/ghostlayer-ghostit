@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { Empty, Panel, QueryState, Tag } from "../../components/ui";
+import { commLabel } from "../../lib/format";
 
 interface Asset { asset_id: string; kind: string; description: string; target: string; state: string; created_at: string | null; hit_count: number; last_hit: string | null }
 interface Component { name: string; live: boolean; note: string }
@@ -48,7 +49,7 @@ export function Deception() {
             <ul className="list">
               {d.interactions.map((h) => (
                 <li key={h.event_id}><strong>{h.asset}</strong> <Tag tone="bad">{h.method || "hit"}</Tag>
-                  <div className="muted">{h.at} UTC · from {h.source || "unknown"}{h.comm ? ` (${h.comm})` : ""} · event {h.event_id}</div></li>
+                  <div className="muted">{h.at} UTC · from {h.source || "unknown"}{h.comm ? ` (${commLabel(h.comm)})` : ""} · event {h.event_id}</div></li>
               ))}
             </ul>
           ) : <Empty>No one has touched a decoy in this period.</Empty>}

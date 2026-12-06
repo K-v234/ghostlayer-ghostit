@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api, ApiError } from "../../lib/api";
-import { ago } from "../../lib/format";
+import { ago, commLabel } from "../../lib/format";
 import type { GEdge, GNode, Graph, SourceEvent, Timeline, TimelineEvent } from "../../lib/types";
 import { Empty, Panel, QueryState, Tag } from "../../components/ui";
 import { VirtualTable, type Column } from "../../components/VirtualTable";
@@ -21,7 +21,7 @@ function SourceEventView({ id }: { id: number }) {
 const tlCols = (focus: number): Column<TimelineEvent>[] => [
   { key: "t", header: "When", width: "80px", cell: (e) => ago(e.received_at) },
   { key: "type", header: "Type", width: "110px", cell: (e) => <Tag tone={e.alert ? (e.score >= 90 ? "bad" : "warn") : undefined}>{e.type}</Tag> },
-  { key: "who", header: "Process", width: "minmax(120px, 1fr)", cell: (e) => `${e.comm} (${e.pid})` },
+  { key: "who", header: "Process", width: "minmax(120px, 1fr)", cell: (e) => `${commLabel(e.comm)} (${e.pid})` },
   { key: "what", header: "Detail", width: "minmax(200px, 3fr)", cell: (e) => (e.id === focus ? "▶ " : "") + (e.reason || e.file || e.peer || "") },
 ];
 
@@ -57,7 +57,7 @@ export function GraphPanel({ alertId, onClose }: { alertId: number; onClose: () 
           <div className="graph-layout">
             <div>
               <GraphCanvas graph={g} selected={sel} onSelect={(h) => { setSel(h); setSrc(null); }} />
-              <p className="muted note">{g.nodes.length} nodes · {g.edges.length} links{g.truncated_nodes ? ` · ${g.truncated_nodes} quieter nodes hidden` : ""} · focus: <strong>{g.focus.comm}</strong> pid {g.focus.pid} ({g.focus.type}, score {g.focus.score}).
+              <p className="muted note">{g.nodes.length} nodes · {g.edges.length} links{g.truncated_nodes ? ` · ${g.truncated_nodes} quieter nodes hidden` : ""} · focus: <strong>{commLabel(g.focus.comm)}</strong> pid {g.focus.pid} ({g.focus.type}, score {g.focus.score}).
                 Circles are processes, squares are peers and files; solid lines are process spawns, orange lines are connections, dashed lines are files. All links are observed, none inferred. Scroll to zoom, drag to pan, click to inspect.</p>
             </div>
             <aside className="inspector" aria-label="Inspector">

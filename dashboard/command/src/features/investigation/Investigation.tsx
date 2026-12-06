@@ -1,7 +1,7 @@
 import { useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
-import { ago } from "../../lib/format";
+import { ago, commLabel } from "../../lib/format";
 import type { AlertPage, Chain, Incident, IncidentAlerts } from "../../lib/types";
 import { GraphPanel } from "./GraphPanel";
 import { Empty, Panel, QueryState, Sev, Tag } from "../../components/ui";
@@ -12,7 +12,7 @@ import { sevFromScore } from "../../lib/format";
 const alertCols: Column<Alert>[] = [
   { key: "sev", header: "Severity", width: "90px", cell: (a) => <Sev s={sevFromScore(a.score)} /> },
   { key: "score", header: "Score", width: "60px", cell: (a) => a.score },
-  { key: "comm", header: "Source", width: "minmax(140px, 1fr)", cell: (a) => a.comm },
+  { key: "comm", header: "Source", width: "minmax(140px, 1fr)", cell: (a) => commLabel(a.comm) },
   { key: "why", header: "Evidence", width: "minmax(220px, 3fr)", cell: (a) => (a.reasons?.[1] ?? a.reasons?.[0] ?? a.type) },
   { key: "when", header: "When", width: "90px", cell: (a) => ago(a.received_at) },
 ];
