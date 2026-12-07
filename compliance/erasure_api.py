@@ -183,6 +183,20 @@ class ErasureAPI:
             log.error(f"Parquet erasure failed: {ex}")
             return {"status": "failed", "reason": str(ex)[:300]}, 0
 
+    def _erase_objstore(self, cid):
+        """Deletes every object version under <customer>/ in the archive bucket (db/objstore_erase.py); a failure makes the record failed."""
+        cfg = os.environ.get("GHOST_OBJSTORE_S3", "/run/secrets/objstore_s3.json")
+        if not os.path.exists(cfg):
+            return {"status": "not_configured"}, 0
+        try:
+            import objstore_erase
+            return objstore_erase.erase_from_config(cfg, cid), 0
+        except ImportError as ex:
+            return {"status": "failed", "reason": "the object-store eraser cannot run in this service: " + str(ex)[:200]}, 0
+        except Exception as ex:
+            log.error(f"Object-store erasure failed: {ex}")
+            return {"status": "failed", "reason": str(ex)[:300]}, 0
+
     def _erase_clickhouse(self, cid):
         try:
             ch = self._clickhouse()
@@ -221,6 +235,7 @@ class ErasureAPI:
     def _execute_erasure(self, r: ErasureRecord):
         pg, n1 = self._erase_postgres(r.customer_id)
         pqd, _ = self._erase_parquet(r.customer_id)
+        obj, _ = self._erase_objstore(r.customer_id)
         chd, n2 = self._erase_clickhouse(r.customer_id)
         old, n3 = self._erase_legacy_events(r.customer_id)
         detail = {"postgres": pg, "clickhouse": chd, "legacy_events": old, "not_covered": NOT_COVERED}
@@ -228,6 +243,8 @@ class ErasureAPI:
             detail["parquet"] = pqd
             if pqd.get("status") == "done":
                 detail["not_covered"] = [x for x in NOT_COVERED if not x.startswith("Parquet archive")]
+        if obj.get("status") != "not_configured":
+            detail["object_store"] = obj
         total = n1 + n2 + n3
         log.info(f"Erasure {r.erasure_id}: {total} rows deleted for {r.customer_id}; {[(k, v['status']) for k, v in detail.items() if k != 'not_covered']}")
         return total, detail

@@ -1,0 +1,4 @@
+services:
+  dashboard-api:
+    volumes:
+      - /etc/ghostit/objstore/s3.json:/run/secrets/objstore_s3.json:ro
