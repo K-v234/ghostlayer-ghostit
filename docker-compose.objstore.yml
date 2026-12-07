@@ -1,0 +1,18 @@
+services:
+  objstore:
+    image: chrislusf/seaweedfs@sha256:01e431db4f26c46be5c9a038e52931e7a067066b4d1fa3cbf08f720481f8466d
+    container_name: ghostit-objstore
+    command: ["server", "-dir=/data", "-s3", "-s3.config=/etc/seaweedfs/s3.json", "-ip=objstore", "-master.volumeSizeLimitMB=1024"]
+    volumes:
+      - ghostit-objstore:/data
+      - /etc/ghostit/objstore/s3.json:/etc/seaweedfs/s3.json:ro
+    networks:
+      - ghostit-network
+    restart: unless-stopped
+    mem_limit: 1g
+volumes:
+  ghostit-objstore:
+networks:
+  ghostit-network:
+    external: true
+    name: ghostit-network
