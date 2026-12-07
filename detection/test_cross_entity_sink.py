@@ -12,7 +12,7 @@ def load(path, cls, names, ns):
 
 class Boom:
     def __getattr__(self, n): raise AssertionError("socket touched: " + n)
-ns = {"json": json, "log": logging.getLogger("t"), "socket": Boom()}
+ns = {"json": json, "log": logging.getLogger("t"), "socket": Boom(), "BehavioralAlert": object}  # engine.py uses postponed annotations; the exec'd copy needs the name
 load(os.path.join(HERE, "behavioral", "engine.py"), "BehavioralAIEngine", {"_forward", "_forward_dict"}, ns)
 class F: pass
 F._forward, F._forward_dict = ns["_forward"], ns["_forward_dict"]

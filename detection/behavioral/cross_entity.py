@@ -11,6 +11,7 @@ Ghost Layer Technologies — CONFIDENTIAL
 """
 
 import math
+import os
 import time
 import logging
 import threading
@@ -25,6 +26,8 @@ log = logging.getLogger("cross_entity")
 
 AUDIT_WINDOW_SEC  = 60      # look-back window
 SPIKE_THRESHOLD   = 0.7     # fraction of entities that must spike together
+SHARED_STALE_SEC  = 30      # other workers' rows older than this are ignored
+SHARED_MAX_ENTITIES = 5000  # cap per worker row
 MIN_ENTITIES      = 3       # need at least 3 entities to call coordinated
 
 class CrossEntityAuditor:
@@ -39,6 +42,8 @@ class CrossEntityAuditor:
         self._scores: Dict[str, deque] = defaultdict(lambda: deque(maxlen=100))
         self._lock = threading.Lock()
         self._alert_cb = None
+        self._store = None
+        self._last_note = 0.0
 
     def set_alert_callback(self, cb):
         """cb(alert_dict) called when coordinated spike detected."""
@@ -48,6 +53,73 @@ class CrossEntityAuditor:
         """Record an anomaly score for an entity (call from behavioral engine)."""
         with self._lock:
             self._scores[entity_id].append((time.time(), score))
+
+    def set_store(self, store):
+        """Shared store (put/read/claim, .iid) so workers audit the union of their entities."""
+        self._store = store
+
+    def _note(self, msg):
+        now = time.time()
+        if now - self._last_note >= 60:
+            self._last_note = now
+            log.warning(msg)
+
+    def _local_actives(self, now):
+        cutoff = now - AUDIT_WINDOW_SEC
+        out = {}
+        with self._lock:
+            for eid, dq in self._scores.items():
+                recent = [s for t, s in dq if t >= cutoff]
+                if recent:
+                    out[eid] = max(recent)
+        return out
+
+    def flush_shared(self):
+        """Publish this worker's per-entity maxima (called every ~10 s by the background thread)."""
+        if self._store is None:
+            return False
+        local = self._local_actives(time.time())
+        if len(local) > SHARED_MAX_ENTITIES:
+            local = dict(sorted(local.items(), key=lambda kv: -kv[1])[:SHARED_MAX_ENTITIES])
+        try:
+            self._store.put(local)
+            return True
+        except Exception as e:
+            self._note("shared audit store write failed: %s" % e)
+            return False
+
+    def _merge_shared(self, local, now):
+        """Return (entities, shared_ok). Other workers' rows younger than SHARED_STALE_SEC are merged by max score."""
+        if self._store is None:
+            return local, False
+        try:
+            rows = self._store.read()
+        except Exception as e:
+            self._note("shared audit store read failed, auditing local entities only: %s" % e)
+            return local, False
+        merged = dict(local)
+        own = getattr(self._store, "iid", None)
+        for iid, row in rows.items():
+            if iid == own or float(row.get("age_s", 1e9)) > SHARED_STALE_SEC:
+                continue
+            for eid, sc in ((row.get("payload") or {}).get("s") or {}).items():
+                try:
+                    sc = float(sc)
+                except (TypeError, ValueError):
+                    continue
+                if sc > merged.get(eid, -1.0):
+                    merged[eid] = sc
+        return merged, True
+
+    def _claim(self, now, shared_ok):
+        """True if this worker should publish: first to claim the minute bucket wins; no store or a failing store = publish."""
+        if not shared_ok:
+            return True
+        try:
+            return bool(self._store.claim(int(now // AUDIT_WINDOW_SEC)))
+        except Exception as e:
+            self._note("shared audit claim failed, publishing anyway: %s" % e)
+            return True
 
     def audit(self) -> Optional[dict]:
         """
@@ -66,6 +138,7 @@ class CrossEntityAuditor:
                     max_score = max(s for _, s in recent)
                     active_entities[eid] = max_score
 
+        active_entities, shared_ok = self._merge_shared(active_entities, now)
         if len(active_entities) < MIN_ENTITIES:
             return None
 
@@ -94,7 +167,7 @@ class CrossEntityAuditor:
                 f"[CROSS-ENTITY] Coordinated spike: "
                 f"{len(spiking)}/{len(active_entities)} entities ({fraction*100:.0f}%)"
             )
-            if self._alert_cb:
+            if self._alert_cb and self._claim(now, shared_ok):
                 self._alert_cb(alert)
             return alert
 
@@ -103,10 +176,15 @@ class CrossEntityAuditor:
     def run_periodic(self, interval_sec: int = 60):
         """Start background audit thread."""
         def _loop():
+            tick = min(10.0, float(interval_sec))
+            last_audit = time.time()
             while True:
-                time.sleep(interval_sec)
+                time.sleep(tick)
                 try:
-                    self.audit()
+                    self.flush_shared()
+                    if time.time() - last_audit >= interval_sec:
+                        last_audit = time.time()
+                        self.audit()
                 except Exception as e:
                     log.error(f"Cross-entity audit error: {e}")
         t = threading.Thread(target=_loop, daemon=True)
@@ -255,5 +333,35 @@ class PSIDriftDetector:
 # ------------------------------------------------------------------ #
 # Singleton instances                                                 #
 # ------------------------------------------------------------------ #
+class PgStore:
+    """Shared store over detector_state: rows xscores:<instance> (per-entity maxima) and xclaim:<minute bucket>."""
+
+    def __init__(self, iid=None):
+        i = iid if iid is not None else os.environ.get("GHOST_INSTANCE_ID", "")
+        self.iid = (i or "").strip() or "main"
+
+    def put(self, scores):
+        import detector_state
+        detector_state.save_many([("xscores:" + self.iid, 1, {"s": scores})])
+
+    def read(self):
+        import ghostit_db
+        sql = ("SELECT name, payload, EXTRACT(EPOCH FROM (now() - saved_at))::float8 AS age_s "
+               "FROM detector_state WHERE name LIKE 'xscores:%'")
+        with ghostit_db.pool().connection() as c:
+            return {r["name"][len("xscores:"):]: {"payload": r["payload"], "age_s": r["age_s"]}
+                    for r in c.execute(sql).fetchall()}
+
+    def claim(self, bucket):
+        import ghostit_db
+        with ghostit_db.pool().connection() as c:
+            c.execute("DELETE FROM detector_state WHERE name LIKE 'xclaim:%' AND saved_at < now() - interval '1 hour'")
+            row = c.execute("INSERT INTO detector_state (name, version, payload, saved_at) VALUES (%s, 1, '{}'::jsonb, now()) "
+                            "ON CONFLICT (name) DO NOTHING RETURNING name", ("xclaim:%d" % bucket,)).fetchone()
+        return row is not None
+
+
 cross_entity_auditor = CrossEntityAuditor()
+if os.environ.get("GHOST_XAUDIT_SHARED", "1") != "0":
+    cross_entity_auditor.set_store(PgStore())
 psi_detector         = PSIDriftDetector(n_features=17)
