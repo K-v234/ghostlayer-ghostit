@@ -3,7 +3,7 @@
 //! The first event of each (pid, type, destination, flags) in a window passes at once, so a new peer, a new process or
 //! a new destination is never delayed. Identical repeats inside the window are counted, and one summary record that
 //! stands for n occurrences (`coalesced = n`) goes out when the window ends, so the number of occurrences is preserved
-//! and nothing is dropped silently. Off unless GHOST_COALESCE_WINDOW_MS is greater than 0.
+//! and nothing is dropped silently. On by default (1000 ms); GHOST_COALESCE_WINDOW_MS=0 turns it off.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -12,6 +12,12 @@ use crate::events::GhostEvent;
 
 const DEFAULT_MAX_KEYS: usize = 20_000;
 const SWEEP_EVERY: Duration = Duration::from_millis(100);
+const DEFAULT_WINDOW_MS: u64 = 1000;
+
+/// Window from the environment value: unset or unparsable = the default (on, 1000 ms); "0" turns coalescing off.
+fn window_ms_from(v: Option<&str>) -> u64 {
+    v.and_then(|s| s.trim().parse::<u64>().ok()).unwrap_or(DEFAULT_WINDOW_MS)
+}
 const STATS_EVERY: Duration = Duration::from_secs(60);
 
 pub fn eligible(event_type: &str) -> bool {
@@ -81,7 +87,7 @@ impl Coalescer {
     }
 
     pub fn from_env() -> Self {
-        let ms = std::env::var("GHOST_COALESCE_WINDOW_MS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let ms = window_ms_from(std::env::var("GHOST_COALESCE_WINDOW_MS").ok().as_deref());
         tracing::info!(window_ms = ms, "event coalescing {}", if ms > 0 { "on" } else { "off" });
         Self::new(Duration::from_millis(ms))
     }
@@ -281,5 +287,30 @@ mod tests {
         }
         total_out += count(&c.sweep(t0 + Duration::from_secs(3600)));
         assert_eq!(total_in, total_out);
+    }
+}
+
+#[cfg(test)]
+mod default_tests {
+    use super::window_ms_from;
+
+    #[test]
+    fn default_is_on_at_one_second() {
+        assert_eq!(window_ms_from(None), 1000);
+    }
+
+    #[test]
+    fn zero_turns_it_off() {
+        assert_eq!(window_ms_from(Some("0")), 0);
+    }
+
+    #[test]
+    fn explicit_value_wins() {
+        assert_eq!(window_ms_from(Some(" 250 ")), 250);
+    }
+
+    #[test]
+    fn unparsable_falls_back_to_the_default() {
+        assert_eq!(window_ms_from(Some("abc")), 1000);
     }
 }
