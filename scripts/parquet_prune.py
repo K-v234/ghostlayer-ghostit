@@ -4,9 +4,12 @@
 Dry run by default: lists the day folders older than --days with their size. --apply deletes them.
 Only folders named YYYY/MM/DD under the root are considered; the alerts folder, symbolic links and anything else
 are never touched. A day exactly --days old is kept, and --days below MIN_DAYS is refused.
+--require-replicated STATE_DIR: a day is selected only if every hour folder that holds data has a replication marker
+(written by archive_replicate.py) whose file count still matches the folder; anything else is skipped and reported.
 """
 import argparse
 import datetime
+import json
 import os
 import shutil
 import sys
@@ -56,11 +59,46 @@ def select(root, days, today=None):
     return [(d, p) for d, p in day_dirs(root) if d < cutoff]
 
 
-def prune(root, days, apply=False, today=None, out=print):
+def hour_status(root, state, day_path):
+    """(hour folders with data, how many of them are not fully replicated). A stray entry in the day folder counts as not replicated."""
+    total = missing = 0
+    for h in sorted(os.listdir(day_path)):
+        hp = os.path.join(day_path, h)
+        if not (len(h) == 2 and h.isdigit() and _is_dir(hp)):
+            total += 1
+            missing += 1
+            continue
+        names = os.listdir(hp)
+        pq = [n for n in names if n.endswith(".parquet")]
+        tmp = any(n.endswith(".tmp") for n in names)
+        if not pq and not tmp:
+            continue
+        total += 1
+        ok = False
+        try:
+            with open(os.path.join(state, os.path.relpath(hp, root) + ".json")) as f:
+                ok = json.load(f).get("files") == len(pq) and not tmp
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            missing += 1
+    return total, missing
+
+
+def prune(root, days, apply=False, today=None, out=print, state=None):
     if days < MIN_DAYS:
         raise ValueError("--days must be at least %d" % MIN_DAYS)
     real_root = os.path.realpath(root)
     chosen = select(root, days, today)
+    if state is not None:
+        kept = []
+        for d, p in chosen:
+            total_h, missing = hour_status(root, state, p)
+            if missing:
+                out("%s  SKIPPED: %d of %d hour folder(s) not (fully) replicated" % (d, missing, total_h))
+            else:
+                kept.append((d, p))
+        chosen = kept
     total = 0
     for d, p in chosen:
         sz = tree_size(p)
@@ -84,9 +122,10 @@ def main(argv=None):
     ap.add_argument("--root", default="/data/parquet")
     ap.add_argument("--days", type=int, required=True, help="keep this many days (older day folders are selected)")
     ap.add_argument("--apply", action="store_true", help="really delete (default: dry run)")
+    ap.add_argument("--require-replicated", metavar="STATE_DIR", default=None, help="only delete days whose hour folders are all replicated")
     a = ap.parse_args(argv)
     try:
-        prune(a.root, a.days, a.apply)
+        prune(a.root, a.days, a.apply, state=a.require_replicated)
     except ValueError as e:
         print("error:", e, file=sys.stderr)
         return 2
