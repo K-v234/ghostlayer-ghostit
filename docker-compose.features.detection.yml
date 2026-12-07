@@ -2,3 +2,6 @@ services:
   detection:
     volumes:
       - ./detection/behavioral/features.py:/app/detection/behavioral/features.py:ro
+    environment:
+      # the engine reads at most this many events per cycle; 500 capped one endpoint at about 5,000 events/s
+      GHOST_TOPIC_MAX_BATCH: "2000"
