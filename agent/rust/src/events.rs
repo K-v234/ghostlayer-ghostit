@@ -435,7 +435,7 @@ pub async fn run_event_loop(
                                 };
                                 for ev in fwd {
                                     if let Ok(json) = serde_json::to_value(&ev) {
-                                        let _ = t.try_send(json);
+                                        send_std(&t, json);
                                     }
                                 }
                             }
@@ -471,7 +471,7 @@ pub async fn run_event_loop(
                             "file": hello_hex,
                             "score": 0,
                         });
-                        let _ = t.try_send(event);
+                        send_std(&t, event);
                     }
                     0
                 }) {
@@ -498,7 +498,7 @@ pub async fn run_event_loop(
                 let now = std::time::Instant::now();
                 for ev in c.sweep(now) {
                     if let Ok(json) = serde_json::to_value(&ev) {
-                        let _ = tx_std_clone.try_send(json);
+                        send_std(&tx_std_clone, json);
                     }
                 }
                 c.log_stats_if_due(now);
@@ -507,7 +507,7 @@ pub async fn run_event_loop(
                 let now = std::time::Instant::now();
                 for ev in l.sweep(now) {
                     if let Ok(json) = serde_json::to_value(&ev) {
-                        let _ = tx_std_clone.try_send(json);
+                        send_std(&tx_std_clone, json);
                     }
                 }
                 l.log_stats_if_due(now);
@@ -838,5 +838,25 @@ mod connect_decode_tests {
     #[test]
     fn the_four_zero_check_only_looks_at_the_address() {
         assert_eq!(decode_ip_port(true, 2, &[0, 0, 0, 1, 0, 80]).as_deref(), Some("0.0.0.1:80"));
+    }
+}
+
+static STD_CHAN_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STD_CHAN_LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static STD_CHAN_LOG_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// try_send into the standard channel. A full channel still drops the event (the standard lane may shed), but the drop is
+/// counted and reported at most once every 10 s with the total and the number dropped since the last report, so the loss
+/// is no longer silent. Drops after the last report stay unreported until the next drop.
+fn send_std(t: &mpsc::SyncSender<serde_json::Value>, v: serde_json::Value) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Err(mpsc::TrySendError::Full(_)) = t.try_send(v) {
+        let n = STD_CHAN_DROPS.fetch_add(1, Relaxed) + 1;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let last = STD_CHAN_LOG_AT.load(Relaxed);
+        if now >= last + 10 && STD_CHAN_LOG_AT.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+            let prev = STD_CHAN_LOGGED.swap(n, Relaxed);
+            warn!(total = n, since_last_report = n - prev, "standard channel full: events dropped inside the agent");
+        }
     }
 }
