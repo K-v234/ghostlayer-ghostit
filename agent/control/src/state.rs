@@ -3,8 +3,21 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+
+/// Owner-only file mode (0600) on Unix. Windows has no such mode bits: there the file takes the permissions of the directory it is created in.
+fn private(o: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        o.mode(0o600)
+    }
+    #[cfg(not(unix))]
+    {
+        o
+    }
+}
 
 const KEEP: usize = 10_000;
 const POLICY_FLOOR_KEY: &str = "__policy_floor";
@@ -15,7 +28,7 @@ pub struct Executed {
 }
 
 fn open_append(path: &Path) -> io::Result<File> {
-    OpenOptions::new().create(true).append(true).mode(0o600).open(path)
+    private(OpenOptions::new().create(true).append(true)).open(path)
 }
 
 impl Executed {
@@ -32,7 +45,7 @@ impl Executed {
         if lines.len() > 2 * KEEP {
             lines.drain(..lines.len() - KEEP); // keep the newest entries
             let tmp = path.with_extension("tmp");
-            let mut f = OpenOptions::new().create(true).write(true).truncate(true).mode(0o600).open(&tmp)?;
+            let mut f = private(OpenOptions::new().create(true).write(true).truncate(true)).open(&tmp)?;
             for l in &lines {
                 writeln!(f, "{l}")?;
             }
