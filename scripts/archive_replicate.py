@@ -166,6 +166,30 @@ class Replicator:
         return out
 
 
+def lag_report(root, state, now=None, threshold_h=3.0):
+    """Closed hour folders that still have no matching replication marker, and how long the oldest has waited."""
+    now = time.time() if now is None else now
+    pending = []
+    for rel in hour_folders(root):
+        folder = os.path.join(root, rel)
+        if not is_closed(folder, now):
+            continue
+        names = parquet_files(folder)
+        try:
+            with open(os.path.join(state, rel + ".json")) as f:
+                done = json.load(f).get("files") == len(names)
+        except (OSError, ValueError, AttributeError):
+            done = False
+        if done:
+            continue
+        newest = max(os.path.getmtime(os.path.join(folder, n)) for n in names)
+        pending.append((now - newest, rel))
+    pending.sort(reverse=True)
+    oldest = pending[0][0] / 3600.0 if pending else 0.0
+    return {"pending": len(pending), "oldest_hours": round(oldest, 2), "oldest": pending[0][1] if pending else None,
+            "threshold_hours": threshold_h, "alert": bool(pending) and oldest > threshold_h, "checked_at": int(now)}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default="/data/parquet")
@@ -178,6 +202,7 @@ def main(argv=None):
     ap.add_argument("--lock-days", type=int, default=0, help="GOVERNANCE object-lock retention in days (0 = none)")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--lag-alert-hours", type=float, default=3.0, help="ALERT when a closed folder has waited this long unreplicated")
     a = ap.parse_args(argv)
     import boto3
     from botocore.config import Config
@@ -199,6 +224,19 @@ def main(argv=None):
     print("mode: %s | folders: %d | files: %d | uploaded: %d | present: %d | would_upload: %d | errors: %d" % (
         "APPLY" if a.apply else "DRY RUN", len(res), sum(s["files"] for s in res), sum(s["uploaded"] for s in res),
         sum(s["present"] for s in res), sum(s["would_upload"] for s in res), bad))
+    lag = lag_report(a.root, a.state, threshold_h=a.lag_alert_hours)
+    print("lag: pending=%d oldest_hours=%s oldest=%s threshold_hours=%s" % (lag["pending"], lag["oldest_hours"], lag["oldest"], lag["threshold_hours"]))
+    if lag["alert"]:
+        print("ALERT replication lag: %d closed hour folder(s) not replicated, oldest %s waited %.1f h (threshold %.1f h)" % (
+            lag["pending"], lag["oldest"], lag["oldest_hours"], lag["threshold_hours"]))
+    if a.apply:
+        try:
+            tmp = os.path.join(a.state, "lag.json.tmp")
+            with open(tmp, "w") as f:
+                json.dump(lag, f)
+            os.replace(tmp, os.path.join(a.state, "lag.json"))
+        except OSError as e:
+            print("cannot write lag.json: %s" % e)
     return 1 if bad else 0
 
 
