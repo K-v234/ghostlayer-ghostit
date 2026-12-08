@@ -201,6 +201,7 @@ def main(argv=None):
     ap.add_argument("--limit", type=int, default=0, help="max folders this run (0 = all)")
     ap.add_argument("--lock-days", type=int, default=0, help="GOVERNANCE object-lock retention in days (0 = none)")
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--region", default="us-east-1", help="S3 region of the target (cloud targets need their real one)")
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("--lag-alert-hours", type=float, default=3.0, help="ALERT when a closed folder has waited this long unreplicated")
     a = ap.parse_args(argv)
@@ -215,7 +216,7 @@ def main(argv=None):
     except TypeError:
         cfg = Config()
     s3 = boto3.client("s3", endpoint_url=a.endpoint, aws_access_key_id=c["accessKey"], aws_secret_access_key=c["secretKey"],
-                      region_name="us-east-1", config=cfg)
+                      region_name=a.region, config=cfg)
     r = Replicator(s3, a.bucket, key, a.root, a.state, lock_days=a.lock_days, dry=not a.apply, workers=a.workers)
     res = r.run(limit=a.limit or None)
     for s in res:
