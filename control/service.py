@@ -20,6 +20,7 @@ import grpc
 import control_pb2 as pb
 import control_pb2_grpc as rpc
 import ghostit_db
+import ghost_otel
 import stores
 from . import commands, liveness
 
@@ -134,7 +135,8 @@ class Servicer(rpc.ControlServicer):
 
 def build_server(key_pem, cert_pem, ca_pem, listen, servicer=None, workers=8):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=workers), maximum_concurrent_rpcs=64,
-                         options=[("grpc.max_receive_message_length", 65536), ("grpc.max_send_message_length", 1 << 20)])
+                         options=[("grpc.max_receive_message_length", 65536), ("grpc.max_send_message_length", 1 << 20)],
+                         interceptors=ghost_otel.grpc_interceptors())
     rpc.add_ControlServicer_to_server(servicer or Servicer(), server)
     creds = grpc.ssl_server_credentials([(key_pem, cert_pem)], root_certificates=ca_pem, require_client_auth=True)
     port = server.add_secure_port(listen, creds)
@@ -144,10 +146,15 @@ def build_server(key_pem, cert_pem, ca_pem, listen, servicer=None, workers=8):
 def _housekeeping(alive):
     while True:
         try:
-            with ghostit_db.connect() as c:
+            with ghost_otel.span("control.housekeeping") as sp, ghostit_db.connect() as c:
                 n = commands.expire(c)
                 silent = liveness.raise_silent_alerts(c)
                 opened, closed = liveness.sync_incidents(c)
+                if sp is not None:
+                    sp.set_attribute("expired", n)
+                    sp.set_attribute("silent_alerts", silent)
+                    sp.set_attribute("incidents_opened", opened)
+                    sp.set_attribute("incidents_closed", closed)
             if silent:
                 log.warning("agent silence alert(s) raised: %d", silent)
             if opened or closed:
@@ -165,6 +172,7 @@ def _housekeeping(alive):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [control] %(levelname)s %(message)s")
+    ghost_otel.init("ghostit-control")
     pki = os.environ.get("GHOST_CTL_PKI_DIR", "/etc/ghostit/secrets/pki")
     rd = lambda n: open(os.path.join(pki, n), "rb").read()
     server, port = build_server(rd("gateway.key"), rd("gateway.crt"), rd("ca.crt"), os.environ.get("GHOST_CTL_LISTEN", "0.0.0.0:9444"))
