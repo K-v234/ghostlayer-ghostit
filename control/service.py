@@ -21,7 +21,7 @@ import control_pb2 as pb
 import control_pb2_grpc as rpc
 import ghostit_db
 import stores
-from . import commands
+from . import commands, liveness
 
 log = logging.getLogger("control")
 MAX_POLL = 10
@@ -146,6 +146,9 @@ def _housekeeping(alive):
         try:
             with ghostit_db.connect() as c:
                 n = commands.expire(c)
+                silent = liveness.raise_silent_alerts(c)
+            if silent:
+                log.warning("agent silence alert(s) raised: %d", silent)
             if n:
                 log.info("expired %d command(s)", n)
         except Exception as e:
