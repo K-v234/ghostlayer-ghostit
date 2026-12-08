@@ -6,8 +6,11 @@
 #   PostgreSQL   alerts, incidents and consent records of the customer (matched on tenant_id), in ONE transaction.
 #   ClickHouse   every telemetry row tagged with the customer's customer_id; counted before and after, a mismatch is a failure.
 #   Old DuckDB   exact customer_id match only (never a substring); reported as not present / cannot attribute when it cannot be done safely.
-# NOT covered, and recorded as such on every erasure: the Parquet archive (its schema has no customer column), message-broker topic
-# retention, backups, and telemetry rows that carry no customer tag. Breach records and the erasure audit trail are kept: legal records.
+#   Parquet      rewrites the archive files that hold the customer's rows (db/parquet_erase.py), when configured.
+#   Object store every version, delete marker and manifest under the customer's prefix in the replicated archive (db/objstore_erase.py), when configured.
+# NOT covered, and recorded as such on every erasure: message-broker topic retention, backups, telemetry rows that carry no customer tag
+# (they are archived under _untenanted), and the Parquet archive when its eraser is not configured. Breach records and the erasure audit
+# trail are kept: legal records.
 # The record is 'complete' only if every store that is configured succeeded; otherwise 'failed' with the per-store detail.
 
 import os
@@ -28,7 +31,7 @@ EVENTS_DB = os.path.expanduser("~/ghostlayer/data/events.db")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}$")
 RESERVED = {"default", "_all_"}          # unattributed data and the operator scope are never an erasure target
 NOT_COVERED = [
-    "Parquet archive (the archive schema has no customer column, so it cannot be erased per customer)",
+    "Parquet archive (the Parquet eraser is not configured in this service, so archive files were not rewritten)",
     "message-broker topic retention (events expire with the topic retention period)",
     "backups",
     "telemetry rows that carry no customer tag",
