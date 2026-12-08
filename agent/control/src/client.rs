@@ -56,7 +56,10 @@ impl Config {
                 Some(p) => Some(envelope::parse_anchor(&std::fs::read_to_string(&p).map_err(|e| format!("cannot read GHOST_COMMAND_TRUST_ANCHOR={p}: {e}"))?)?),
                 None => None,
             };
-            let trust = load_trust(std::path::Path::new(&trust_path), anchor.as_ref())?;
+            let (trust, serial) = load_trust_serial(std::path::Path::new(&trust_path), anchor.as_ref())?;
+            if anchor.is_some() {
+                enforce_serial_floor(&state_dir(), serial)?;
+            }
             let state_dir = env("GHOST_CONTROL_STATE_DIR")
                 .or_else(|| env("GHOST_OUTBOX_DIR").map(|d| format!("{d}/control")))
                 .unwrap_or_else(|| "/var/lib/ghostit/control".to_string());
@@ -201,14 +204,59 @@ pub async fn process_clocked(
 }
 
 /// Read the trust file; with an anchor it must carry a valid hybrid signature (<file>.trust.sig) from the anchored signer.
+/// The agent's state directory (same rule as Config::from_env).
+fn state_dir() -> PathBuf {
+    PathBuf::from(env("GHOST_CONTROL_STATE_DIR").or_else(|| env("GHOST_OUTBOX_DIR").map(|d| format!("{d}/control"))).unwrap_or_else(|| "/var/lib/ghostit/control".to_string()))
+}
+
+/// Split the signer map from the serial. "_serial" (a non-negative integer inside the signed bytes) is not a signer; a file
+/// without one counts as serial 0.
+fn split_serial(bytes: &[u8]) -> Result<(u64, String), String> {
+    let mut v: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| format!("bad trust file: {e}"))?;
+    let serial = match v.as_object_mut().and_then(|o| o.remove("_serial")) {
+        None => 0,
+        Some(s) => s.as_u64().ok_or("trust file _serial must be a non-negative integer")?,
+    };
+    Ok((serial, v.to_string()))
+}
+
+/// Rollback protection: refuse a signed trust file whose serial is below the highest this agent has accepted (an older signed file
+/// would bring back a revoked signer). The floor only rises. A corrupt floor file fails closed; a floor that cannot be written is
+/// logged and the file is still accepted.
+fn enforce_serial_floor(dir: &std::path::Path, serial: u64) -> Result<(), String> {
+    let p = dir.join("trust_serial");
+    let floor = match std::fs::read_to_string(&p) {
+        Ok(t) => t.trim().parse::<u64>().map_err(|_| format!("{} is corrupt: refusing to guess a floor", p.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+    };
+    if serial < floor {
+        return Err(format!("trust file serial {serial} is older than the highest accepted ({floor}): rollback refused"));
+    }
+    if serial > floor {
+        let tmp = dir.join("trust_serial.tmp");
+        let r = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, serial.to_string())).and_then(|_| std::fs::rename(&tmp, &p));
+        if let Err(e) = r {
+            warn!(error = %e, "cannot persist the trust serial floor: rollback protection is weaker until it can be written");
+        }
+    }
+    Ok(())
+}
+
 fn load_trust(path: &std::path::Path, anchor: Option<&envelope::Anchor>) -> Result<Trust, String> {
+    load_trust_serial(path, anchor).map(|(t, _)| t)
+}
+
+fn load_trust_serial(path: &std::path::Path, anchor: Option<&envelope::Anchor>) -> Result<(Trust, u64), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if let Some(a) = anchor {
         let sig_path = format!("{}.trust.sig", path.display());
         let sig = std::fs::read_to_string(&sig_path).map_err(|e| format!("cannot read {sig_path}: {e}"))?;
         envelope::verify_trust_file(&bytes, &sig, a).map_err(|e| format!("trust file refused: {e}"))?;
     }
-    envelope::parse_trust(&String::from_utf8(bytes).map_err(|e| format!("trust file is not UTF-8: {e}"))?)
+    let text = String::from_utf8(bytes).map_err(|e| format!("trust file is not UTF-8: {e}"))?;
+    let (serial, body) = split_serial(text.as_bytes())?;
+    Ok((envelope::parse_trust(&body)?, serial))
 }
 
 /// Pick up an edited trust file (new signer, expiry, revocation) without a restart. A file that cannot be read or parsed is
@@ -226,9 +274,15 @@ fn reload_trust(path: &std::path::Path, trust: &mut Trust, seen: &mut Option<std
         return;
     }
     *seen = m;
-    match load_trust(path, anchor) {
-        Ok(t) => {
-            info!(signers = t.len(), "command trust file reloaded");
+    match load_trust_serial(path, anchor) {
+        Ok((t, serial)) => {
+            if anchor.is_some() {
+                if let Err(e) = enforce_serial_floor(&state_dir(), serial) {
+                    warn!(error = %e, "command trust file refused: keeping the previous trust");
+                    return;
+                }
+            }
+            info!(signers = t.len(), serial, "command trust file reloaded");
             *trust = t;
         }
         Err(e) => warn!(error = %e, "command trust file changed but is unusable: keeping the previous trust"),
@@ -585,5 +639,74 @@ mod anchor_tests {
         put(&p, v["data"].as_str().unwrap(), Some(&v["bundle"].to_string()));
         reload_trust(&p, &mut trust, &mut seen, Some(&a));
         assert!(trust.contains_key("k1"));
+    }
+}
+
+#[cfg(test)]
+mod serial_tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ghost_serial_{}_{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_file_without_a_serial_counts_as_zero_and_is_unchanged() {
+        let (s, body) = split_serial(br#"{"a":{"ed25519":"00"}}"#).unwrap();
+        assert_eq!(s, 0);
+        assert!(envelope::parse_trust(&body).unwrap().contains_key("a"));
+    }
+
+    #[test]
+    fn the_serial_is_read_and_is_not_a_signer() {
+        let (s, body) = split_serial(br#"{"_serial":7,"a":{"ed25519":"00"}}"#).unwrap();
+        let t = envelope::parse_trust(&body).unwrap();
+        assert_eq!((s, t.len(), t.contains_key("_serial")), (7, 1, false));
+    }
+
+    #[test]
+    fn a_bad_serial_is_refused() {
+        for bad in [r#"{"_serial":-1}"#, r#"{"_serial":"7"}"#, r#"{"_serial":1.5}"#, r#"{"_serial":null}"#] {
+            assert!(split_serial(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_older_serial_is_refused_and_the_floor_only_rises() {
+        let d = dir("floor");
+        assert!(enforce_serial_floor(&d, 5).is_ok());
+        assert_eq!(std::fs::read_to_string(d.join("trust_serial")).unwrap(), "5");
+        assert!(enforce_serial_floor(&d, 4).unwrap_err().contains("rollback refused"));
+        assert!(enforce_serial_floor(&d, 5).is_ok());
+        assert!(enforce_serial_floor(&d, 9).is_ok());
+        assert_eq!(std::fs::read_to_string(d.join("trust_serial")).unwrap(), "9");
+        assert!(enforce_serial_floor(&d, 8).is_err());
+    }
+
+    #[test]
+    fn a_corrupt_floor_file_fails_closed() {
+        let d = dir("corrupt");
+        std::fs::write(d.join("trust_serial"), "abc").unwrap();
+        assert!(enforce_serial_floor(&d, 100).is_err());
+    }
+
+    #[test]
+    fn the_floor_directory_is_created_when_missing() {
+        let d = dir("mk").join("sub").join("deeper");
+        assert!(enforce_serial_floor(&d, 3).is_ok());
+        assert_eq!(std::fs::read_to_string(d.join("trust_serial")).unwrap(), "3");
+    }
+
+    #[test]
+    fn load_trust_without_an_anchor_strips_the_serial() {
+        let d = dir("load");
+        let p = d.join("t.json");
+        std::fs::write(&p, r#"{"_serial":9,"a":{"ed25519":"00"}}"#).unwrap();
+        let (t, s) = load_trust_serial(&p, None).unwrap();
+        assert_eq!((s, t.keys().cloned().collect::<Vec<_>>()), (9, vec!["a".to_string()]));
+        assert!(load_trust(&p, None).unwrap().contains_key("a"));
     }
 }
