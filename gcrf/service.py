@@ -7,6 +7,7 @@ import logging
 import os
 import time
 
+import ghost_otel
 from . import engine as E
 from . import store
 from .adapters import ConsumerLagAdapter, RedpandaProbe
@@ -51,6 +52,7 @@ def cycle(eng, adapters, last):
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [gcrf] %(levelname)s %(message)s")
+    ghost_otel.init("ghostit-gcrf")
     adapters = build(json.loads(os.environ.get("GCRF_RESOURCES", "[]")))
     eng = E.Engine()
     log.info("GCRF started: %d resource(s), %s, trusted signers: %s", len(adapters),
@@ -58,8 +60,9 @@ def main():
     last, poll = {}, float(os.environ.get("GCRF_POLL_S", 30))
     while True:
         try:
-            eng.reconcile()
-            cycle(eng, adapters, last)
+            with ghost_otel.span("gcrf.cycle", resources=len(adapters)):
+                eng.reconcile()
+                cycle(eng, adapters, last)
         except Exception as e:
             log.error("cycle failed (will retry): %s", e)
         open(ALIVE, "w").write(str(time.time()))

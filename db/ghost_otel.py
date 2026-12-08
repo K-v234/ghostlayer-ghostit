@@ -76,3 +76,17 @@ def grpc_interceptors(tracer=None):
             return grpc.unary_unary_rpc_method_handler(wrapped, request_deserializer=h.request_deserializer,
                                                        response_serializer=h.response_serializer)
     return [_Interceptor()]
+
+
+def record(name, start_ns, end_ns, **attrs):
+    """A finished span made after the fact, for loops where only some iterations are worth a trace."""
+    t = _TRACER
+    if t is None:
+        return
+    try:
+        sp = t.start_span(name, start_time=start_ns)
+        for k, v in attrs.items():
+            sp.set_attribute(k, v)
+        sp.end(end_time=end_ns)
+    except Exception:
+        pass

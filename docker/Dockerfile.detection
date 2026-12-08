@@ -13,6 +13,7 @@ RUN pip install --no-cache-dir requests duckdb pytz "psycopg[binary]>=3.2,<4" "p
  && python -m grpc_tools.protoc -I proto --python_out=lanes proto/ingest.proto \
  && pip uninstall -y grpcio-tools grpcio
 RUN pip install --no-cache-dir onnxruntime cryptography "dilithium-py==1.5.1"
+RUN pip install --no-cache-dir opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
 ENV PYTHONPATH=/app:/app/lanes:/app/db
 ENV CHAIN_STATE_PATH=/data/chain_state.json
 ENV CORTEX_DB_PATH=/data/cortex.duckdb

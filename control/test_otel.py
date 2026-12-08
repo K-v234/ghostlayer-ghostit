@@ -25,6 +25,7 @@ class Off(unittest.TestCase):
         self.assertEqual(ghost_otel.grpc_interceptors(), [])
         with ghost_otel.span("s") as sp:
             self.assertIsNone(sp)
+        ghost_otel.record("x", 1, 2)
 
 
 class On(unittest.TestCase):
@@ -46,6 +47,11 @@ class On(unittest.TestCase):
             with ghost_otel.span("b"):
                 raise ValueError("x")
         self.assertEqual(self.ex.get_finished_spans()[1].status.status_code, StatusCode.ERROR)
+
+    def test_record_makes_a_finished_span_after_the_fact(self):
+        ghost_otel.record("loop", 1_000_000_000, 3_000_000_000, events=5)
+        s = self.ex.get_finished_spans()[0]
+        self.assertEqual((s.name, s.attributes["events"], s.end_time - s.start_time), ("loop", 5, 2_000_000_000))
 
     def _call(self, fn):
         server = grpc.server(futures.ThreadPoolExecutor(max_workers=2), interceptors=ghost_otel.grpc_interceptors())

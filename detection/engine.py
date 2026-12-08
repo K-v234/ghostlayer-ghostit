@@ -1475,7 +1475,10 @@ class DetectionEngine:
 
             try:
 
+                _t0 = time.time_ns()
                 n = self.run_once()
+                if getattr(self, "_last_fetch_n", 0):
+                    ghost_otel.record("detection.cycle", _t0, time.time_ns(), events=self._last_fetch_n, detections=n)
                 self._ckpt.maybe_save()
 
                 total += n
@@ -1503,7 +1506,16 @@ class DetectionEngine:
 
 
 
+try:
+    import ghost_otel
+except ImportError:
+    class ghost_otel:
+        init = staticmethod(lambda *a, **k: None)
+        record = staticmethod(lambda *a, **k: None)
+
+
 def main():
+    ghost_otel.init("ghostit-detection")
     ap = argparse.ArgumentParser()
     ap.add_argument("--log-level",      default="INFO", choices=["DEBUG","INFO","WARNING","ERROR"])
     ap.add_argument("--api",           default="http://127.0.0.1:8000")
