@@ -147,8 +147,11 @@ def _housekeeping(alive):
             with ghostit_db.connect() as c:
                 n = commands.expire(c)
                 silent = liveness.raise_silent_alerts(c)
+                opened, closed = liveness.sync_incidents(c)
             if silent:
                 log.warning("agent silence alert(s) raised: %d", silent)
+            if opened or closed:
+                log.info("liveness incidents: opened %d, closed %d", opened, closed)
             if n:
                 log.info("expired %d command(s)", n)
         except Exception as e:
