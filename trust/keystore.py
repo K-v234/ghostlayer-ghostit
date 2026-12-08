@@ -46,3 +46,25 @@ def save(path, sealed):
 def load(path):
     with open(path) as f:
         return json.load(f)
+
+
+def is_hsm(sealed):
+    return sealed.get("kdf") == "hsm-pkcs11"
+
+
+def seal_hsm(secret, hsm, label=""):
+    """Envelope sealing: a random data key encrypts the secret, the HSM token wraps the data key (only the wrapped key is stored)."""
+    dek, nonce = os.urandom(32), os.urandom(12)
+    ct = AESGCM(dek).encrypt(nonce, secret, label.encode())
+    b = lambda x: base64.b64encode(x).decode()
+    return {"v": 2, "kdf": "hsm-pkcs11", "cipher": "AES-256-GCM", "label": label, "token": hsm.token_label, "kek": hsm.key_label,
+            "wrapped_dek": b(hsm.wrap_dek(dek)), "nonce": b(nonce), "ct": b(ct)}
+
+
+def unseal_hsm(sealed, hsm):
+    d = lambda k: base64.b64decode(sealed[k])
+    dek = hsm.unwrap_dek(d("wrapped_dek"))
+    try:
+        return AESGCM(dek).decrypt(d("nonce"), d("ct"), sealed.get("label", "").encode())
+    except InvalidTag:
+        raise SealError("tampered key file")

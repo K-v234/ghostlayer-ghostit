@@ -108,16 +108,34 @@ def cmd_verify(d, path):
 def cmd_seal_file(src, dst):
     with open(src, "rb") as f:
         data = f.read()
+    if os.environ.get("GHOST_TRUST_HSM_MODULE"):
+        from trust import hsm as _hsm
+        keystore.save(dst, keystore.seal_hsm(data, _hsm.Hsm.from_env(), os.path.basename(dst)))
+        print("sealed %s -> %s (data key wrapped by the HSM token)" % (src, dst))
+        return
     keystore.save(dst, keystore.seal(data, _pass("GHOST_TRUST_PASS_FILE", "passphrase for %s (12+ chars): " % os.path.basename(dst), True), os.path.basename(dst)))
     print("sealed %s -> %s" % (src, dst))
 
 
 def cmd_unseal_file(src, dst):
-    data = keystore.unseal(keystore.load(src), _pass("GHOST_TRUST_PASS_FILE", "passphrase for %s: " % os.path.basename(src)))
+    sealed = keystore.load(src)
+    if keystore.is_hsm(sealed):
+        from trust import hsm as _hsm
+        h = _hsm.Hsm.from_env()
+        h.key_label = sealed.get("kek", h.key_label)
+        data = keystore.unseal_hsm(sealed, h)
+    else:
+        data = keystore.unseal(sealed, _pass("GHOST_TRUST_PASS_FILE", "passphrase for %s: " % os.path.basename(src)))
     fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(data)
     print("unsealed %s -> %s (keep it on tmpfs)" % (src, dst))
+
+
+def cmd_hsm_init():
+    from trust import hsm as _hsm
+    _hsm.Hsm.from_env().create_kek()
+    print("created a non-extractable AES-256 key on the token")
 
 
 def main(argv=None):
@@ -129,6 +147,7 @@ def main(argv=None):
     sub.add_parser("revoke").add_argument("key_id")
     sub.add_parser("sign").add_argument("file")
     sub.add_parser("verify").add_argument("file")
+    sub.add_parser("hsm-init")
     for nm in ("seal-file", "unseal-file"):
         q = sub.add_parser(nm); q.add_argument("src"); q.add_argument("dst")
     a = ap.parse_args(argv)
@@ -147,6 +166,8 @@ def main(argv=None):
             cmd_seal_file(a.src, a.dst)
         elif a.cmd == "unseal-file":
             cmd_unseal_file(a.src, a.dst)
+        elif a.cmd == "hsm-init":
+            cmd_hsm_init()
         else:
             cmd_verify(a.dir, a.file)
     except (t.TrustError, keystore.SealError) as e:
