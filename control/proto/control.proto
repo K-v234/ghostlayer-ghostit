@@ -14,6 +14,9 @@ service Control {
   rpc PollCommands(PollRequest) returns (PollReply);
   // Execution state. Repeating a report is safe.
   rpc ReportResult(CommandResult) returns (ResultAck);
+  // The signed command trust file and its signature, exactly as the operator published them. The server verifies
+  // nothing and holds no key: the agent checks the signature against its pinned anchor and its serial floor.
+  rpc GetTrust(TrustRequest) returns (TrustReply);
 }
 
 message CheckInRequest {
@@ -60,4 +63,11 @@ message CommandResult {
 
 message ResultAck {
   bool recorded = 1;                  // true for a new record and for a repeat of the same outcome
+}
+
+message TrustRequest {}
+
+message TrustReply {
+  bytes trust_file = 1;               // the signed bytes (UTF-8 JSON; carries _serial)
+  bytes signature = 2;                // the signature bundle (<file>.trust.sig)
 }

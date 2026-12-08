@@ -1,7 +1,7 @@
 use crate::envelope::{self, Trust};
 use crate::exec;
 use crate::pb::control_client::ControlClient;
-use crate::pb::{CheckInRequest, CommandResult, Outcome, PollRequest};
+use crate::pb::{CheckInRequest, CommandResult, Outcome, PollRequest, TrustRequest};
 use crate::state::Executed;
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -289,6 +289,74 @@ fn reload_trust(path: &std::path::Path, trust: &mut Trust, seen: &mut Option<std
     }
 }
 
+const MAX_TRUST_BYTES: usize = 512 * 1024;
+const TRUST_FETCH_EVERY: u32 = 12;
+
+fn read_floor(dir: &std::path::Path) -> Result<u64, String> {
+    let p = dir.join("trust_serial");
+    match std::fs::read_to_string(&p) {
+        Ok(t) => t.trim().parse::<u64>().map_err(|_| format!("{} is corrupt: refusing to guess a floor", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(format!("cannot read {}: {e}", p.display())),
+    }
+}
+
+/// Verify a fetched trust file against the anchor in temp files and, only if it is signed, not below the floor and newer
+/// than the file in use, rename it into place. Ok(true) = installed, Ok(false) = nothing newer. Any failure leaves the
+/// installed pair untouched; the existing reload then picks the new pair up and raises the floor.
+fn install_fetched(path: &std::path::Path, anchor: &envelope::Anchor, data: &[u8], sig: &[u8], current: Option<u64>, floor: u64) -> Result<bool, String> {
+    if data.is_empty() || sig.is_empty() {
+        return Err("server sent an empty trust file or signature".into());
+    }
+    if data.len() > MAX_TRUST_BYTES || sig.len() > MAX_TRUST_BYTES {
+        return Err("fetched trust file is too large".into());
+    }
+    let tmp = PathBuf::from(format!("{}.fetch", path.display()));
+    let tmp_sig = PathBuf::from(format!("{}.trust.sig", tmp.display()));
+    let r = (|| -> Result<bool, String> {
+        std::fs::write(&tmp, data).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        std::fs::write(&tmp_sig, sig).map_err(|e| format!("cannot write {}: {e}", tmp_sig.display()))?;
+        let (_t, serial) = load_trust_serial(&tmp, Some(anchor))?;
+        if serial < floor {
+            return Err(format!("fetched trust file serial {serial} is older than the highest accepted ({floor}): rollback refused"));
+        }
+        if let Some(c) = current {
+            if serial <= c {
+                return Ok(false);
+            }
+        }
+        let final_sig = format!("{}.trust.sig", path.display());
+        std::fs::rename(&tmp_sig, &final_sig).map_err(|e| format!("cannot install the signature: {e}"))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("cannot install the trust file: {e}"))?;
+        Ok(true)
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(&tmp_sig);
+    r
+}
+
+fn apply_fetched(path: &std::path::Path, anchor: &envelope::Anchor, data: &[u8], sig: &[u8]) -> Result<bool, String> {
+    let floor = read_floor(&state_dir())?;
+    let current = load_trust_serial(path, Some(anchor)).ok().map(|(_, s)| s);
+    install_fetched(path, anchor, data, sig, current, floor)
+}
+
+async fn fetch_trust(client: &mut ControlClient<Channel>, cfg: &Config) {
+    let Some(anchor) = cfg.anchor.as_ref() else { return };
+    match client.get_trust(TrustRequest {}).await {
+        Ok(r) => {
+            let r = r.into_inner();
+            match apply_fetched(&cfg.trust_path, anchor, &r.trust_file, &r.signature) {
+                Ok(true) => info!("a newer signed command trust file was fetched and installed"),
+                Ok(false) => {}
+                Err(e) => warn!(error = %e, "fetched command trust file not installed: keeping the current one"),
+            }
+        }
+        Err(s) if s.code() == tonic::Code::Unimplemented || s.code() == tonic::Code::NotFound => {}
+        Err(s) => warn!(error = %s, "could not fetch the command trust file"),
+    }
+}
+
 async fn connect(cfg: &Config) -> Result<Channel, String> {
     let tls = ClientTlsConfig::new()
         .ca_certificate(Certificate::from_pem(&cfg.ca_pem))
@@ -329,7 +397,12 @@ async fn session(cfg: &Config, me: &Identity, store: &mut Executed, started: Ins
     info!(tenant = %me.tenant, endpoint = %me.endpoint, poll_s = every.as_secs(), "command channel connected");
     let mut trust = cfg.trust.clone();
     let mut trust_seen = std::fs::metadata(&cfg.trust_path).and_then(|m| m.modified()).ok();
+    let mut tick: u32 = 0;
     loop {
+        if cfg.anchor.is_some() && tick % TRUST_FETCH_EVERY == 0 {
+            fetch_trust(&mut client, cfg).await;
+        }
+        tick = tick.wrapping_add(1);
         reload_trust(&cfg.trust_path, &mut trust, &mut trust_seen, cfg.anchor.as_ref());
         let cmds = client.poll_commands(PollRequest { max: 10 }).await.map_err(|s| format!("poll: {s}"))?.into_inner().commands;
         *backoff = Duration::from_secs(1);
@@ -708,5 +781,74 @@ mod serial_tests {
         let (t, s) = load_trust_serial(&p, None).unwrap();
         assert_eq!((s, t.keys().cloned().collect::<Vec<_>>()), (9, vec!["a".to_string()]));
         assert!(load_trust(&p, None).unwrap().contains_key("a"));
+    }
+}
+
+#[cfg(test)]
+mod fetch_tests {
+    use super::*;
+    use serde_json::Value;
+    use std::path::PathBuf;
+
+    fn vector() -> Value {
+        serde_json::from_str(include_str!("../testdata/trust_file_vector.json")).unwrap()
+    }
+    fn anchor(v: &Value) -> envelope::Anchor {
+        envelope::parse_anchor(&v["anchor"].to_string()).unwrap()
+    }
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("ghost_fetch_{}_{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_signed_file_is_installed_and_loads_and_no_temp_files_remain() {
+        let v = vector();
+        let a = anchor(&v);
+        let d = dir("ok");
+        let p = d.join("command_trust.json");
+        let r = install_fetched(&p, &a, v["data"].as_str().unwrap().as_bytes(), v["bundle"].to_string().as_bytes(), None, 0);
+        assert_eq!(r, Ok(true));
+        assert!(load_trust(&p, Some(&a)).is_ok());
+        let names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(!names.iter().any(|n| n.contains(".fetch")), "{names:?}");
+    }
+
+    #[test]
+    fn an_altered_or_unsigned_file_is_refused_and_nothing_is_installed() {
+        let v = vector();
+        let a = anchor(&v);
+        let p = dir("bad").join("command_trust.json");
+        let sig = v["bundle"].to_string();
+        assert!(install_fetched(&p, &a, br#"{"k1":{"ed25519":"11"}}"#, sig.as_bytes(), None, 0).is_err());
+        assert!(install_fetched(&p, &a, v["data"].as_str().unwrap().as_bytes(), b"{}", None, 0).is_err());
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn a_file_below_the_floor_is_refused_as_a_rollback() {
+        let v = vector();
+        let p = dir("floor").join("command_trust.json");
+        let e = install_fetched(&p, &anchor(&v), v["data"].as_str().unwrap().as_bytes(), v["bundle"].to_string().as_bytes(), None, 5).unwrap_err();
+        assert!(e.contains("rollback refused"), "{e}");
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn a_file_that_is_not_newer_than_the_one_in_use_is_ignored() {
+        let v = vector();
+        let p = dir("same").join("command_trust.json");
+        let r = install_fetched(&p, &anchor(&v), v["data"].as_str().unwrap().as_bytes(), v["bundle"].to_string().as_bytes(), Some(0), 0);
+        assert_eq!(r, Ok(false));
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn an_empty_answer_is_refused() {
+        let v = vector();
+        let p = dir("empty").join("command_trust.json");
+        assert!(install_fetched(&p, &anchor(&v), b"", b"", None, 0).is_err());
     }
 }

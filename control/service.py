@@ -25,6 +25,7 @@ from . import commands
 
 log = logging.getLogger("control")
 MAX_POLL = 10
+MAX_TRUST = 512 * 1024
 OUTCOMES = {pb.OUTCOME_SUCCEEDED: "succeeded", pb.OUTCOME_FAILED: "failed", pb.OUTCOME_REJECTED: "rejected"}
 
 
@@ -99,6 +100,21 @@ class Servicer(rpc.ControlServicer):
         rows = self._db(context, go)
         return pb.PollReply(commands=[pb.Command(command_id=str(r["command_id"]), envelope=r["envelope"].encode("utf-8"),
                                                  signature=bytes.fromhex(r["signature"]), signer=r["signer"]) for r in rows])
+
+    def GetTrust(self, request, context):
+        self._identity(context)                      # any endpoint with a valid certificate; the file is public key material
+        base = os.environ.get("GHOST_CTL_TRUST_FILE", "/etc/ghostit/trust/command_trust.json")
+        try:
+            with open(base, "rb") as f:
+                data = f.read(MAX_TRUST + 1)
+            with open(base + ".trust.sig", "rb") as f:
+                sig = f.read(MAX_TRUST + 1)
+        except OSError as e:
+            log.error("trust file not readable: %s", e)
+            context.abort(grpc.StatusCode.NOT_FOUND, "no trust file published")
+        if len(data) > MAX_TRUST or len(sig) > MAX_TRUST:
+            context.abort(grpc.StatusCode.FAILED_PRECONDITION, "trust file too large")
+        return pb.TrustReply(trust_file=data, signature=sig)
 
     def ReportResult(self, request, context):
         tenant, endpoint, _ = self._identity(context)

@@ -19,11 +19,14 @@ services:
       GHOST_CTL_LISTEN: 0.0.0.0:9444
       GHOST_CTL_PKI_DIR: /etc/ghostit/secrets/pki
       GHOST_CTL_POLL_S: "5"
+      GHOST_CTL_TRUST_FILE: /etc/ghostit/trust/command_trust.json
     volumes:
       # only the files this service reads; ca.key, ca.srl and the agent keys are never mounted
       - /etc/ghostit/secrets/pki/gateway.crt:/etc/ghostit/secrets/pki/gateway.crt:ro
       - /etc/ghostit/secrets/pki/gateway.key:/etc/ghostit/secrets/pki/gateway.key:ro
       - /etc/ghostit/secrets/pki/ca.crt:/etc/ghostit/secrets/pki/ca.crt:ro
+      # the signed command trust file + signature (public); the directory, so a re-sign by rename is seen
+      - ./control/trust:/etc/ghostit/trust:ro
     depends_on:
       postgres:
         condition: service_healthy
