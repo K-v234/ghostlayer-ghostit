@@ -410,6 +410,10 @@ async def stream_alerts(
     token: str = Query(""),
     lastEventId: int = Query(0),
 ):
+    # Legacy route: it takes the session token in the URL (access logs, referrers). The Command UI uses /api/v2/stream with an
+    # Authorization header. Off unless GHOST_LEGACY_STREAM=1; answers before looking at any token.
+    if os.environ.get("GHOST_LEGACY_STREAM", "0") != "1":
+        raise HTTPException(410, "moved: use /api/v2/stream with an Authorization header")
     header_last_id = request.headers.get("last-event-id", "")
     if header_last_id.isdigit():
         lastEventId = int(header_last_id)
