@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, warn, info, error};
 use crate::config::AgentConfig;
 use crate::pipeline::PipelineForwarder;
+#[cfg(target_os = "linux")]
 use libbpf_rs::{ObjectBuilder, RingBufferBuilder, MapCore, MapFlags};
 use std::mem;
 use std::sync::mpsc;
@@ -334,6 +335,7 @@ impl GhostEvent {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn bpf_obj_path() -> String {
     std::env::var("GHOST_BPF_OBJ").unwrap_or_else(|_|
         format!("{}/ghostlayer/agent/ebpf/ghost_agent.bpf.o",
@@ -341,6 +343,12 @@ fn bpf_obj_path() -> String {
     )
 }
 
+#[cfg(not(target_os = "linux"))]
+pub async fn run_event_loop(_pipeline: PipelineForwarder, _config: &AgentConfig) -> Result<()> {
+    anyhow::bail!("no kernel collector on this platform yet (eBPF is Linux-only; the Windows ETW collector is not built)")
+}
+
+#[cfg(target_os = "linux")]
 pub async fn run_event_loop(
     mut pipeline: PipelineForwarder,
     _config: &AgentConfig,
@@ -582,6 +590,7 @@ pub async fn run_event_loop(
 }
 
 // ---- cgroup exclusion + kernel drop counters (slice: self-noise fix) ----
+#[cfg(target_os = "linux")]
 fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) {
     if let (Some(m), Ok(file)) = (cg, std::env::var("GHOST_IGNORE_CGROUPS_FILE")) {
         match cgx::desired(std::path::Path::new(&file)) {
@@ -630,6 +639,7 @@ fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) 
     }
 }
 
+#[cfg(target_os = "linux")]
 mod cgx {
     //! Kernel-side exclusion of Ghost IT's own containers (by cgroup id, never by process name).
     //! The list file names cgroup directories; their ids go into the BPF map `ignored_cgroups`, which `should_drop()` consults.
