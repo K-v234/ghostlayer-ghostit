@@ -367,6 +367,52 @@ pub async fn run_event_loop(
         tx_crit_clone: mpsc::SyncSender<serde_json::Value>,
         tx_std_clone: mpsc::SyncSender<serde_json::Value>,
     ) {
+        // Kernels with the "stale head" syscall-tracing backport (Ubuntu 7.0.0-38 and later, LP#2170225) run a BPF
+        // program on a faultable syscall tracepoint only on CPUs that have a perf event for that tracepoint, and
+        // libbpf opens exactly one, on CPU 0. Open a plain counting event (no sampling, no buffer) on every other
+        // CPU, the way `perf stat -a` does, so the program runs everywhere. The fds live as long as the session.
+        fn open_tp_counters(prog: &libbpf_rs::ProgramMut<'_>, fds: &mut Vec<std::os::fd::OwnedFd>) -> Option<usize> {
+            if !matches!(prog.prog_type(), libbpf_rs::ProgramType::Tracepoint) {
+                return None;
+            }
+            let sec = prog.section().to_string_lossy().to_string();
+            let mut it = sec.splitn(3, '/');
+            let kind = it.next()?;
+            if kind != "tp" && kind != "tracepoint" {
+                return None;
+            }
+            let cat = it.next()?;
+            let name = it.next()?;
+            let id: u64 = ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"]
+                .iter()
+                .find_map(|b| std::fs::read_to_string(format!("{}/events/{}/{}/id", b, cat, name)).ok())
+                .and_then(|s| s.trim().parse().ok())?;
+            let ncpu = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) };
+            if ncpu < 2 {
+                return None;
+            }
+            #[repr(C)]
+            struct PerfAttr {
+                type_: u32, size: u32, config: u64, sample_period: u64, sample_type: u64,
+                read_format: u64, flags: u64, wakeup_events: u32, bp_type: u32, config1: u64,
+            }
+            let attr = PerfAttr {
+                type_: 2, size: 64, config: id, sample_period: 0, sample_type: 0,
+                read_format: 0, flags: 0, wakeup_events: 0, bp_type: 0, config1: 0,
+            };
+            let mut opened = 0usize;
+            for cpu in 1..ncpu as i32 {
+                let fd = unsafe {
+                    libc::syscall(libc::SYS_perf_event_open, &attr as *const PerfAttr, -1i32, cpu, -1i32, 8 as libc::c_ulong)
+                };
+                if fd >= 0 {
+                    fds.push(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) });
+                    opened += 1;
+                }
+            }
+            Some(opened)
+        }
+
         let mut builder = ObjectBuilder::default();
         let mut obj = match builder.open_file(&bpf_path) {
             Ok(o) => match o.load() {
@@ -379,13 +425,16 @@ pub async fn run_event_loop(
         // Attach all programs
         let mut attached = 0usize;
         let mut links = Vec::new();
+        let mut tp_fds: Vec<std::os::fd::OwnedFd> = Vec::new();
         for prog in obj.progs_mut() {
+            let _ = open_tp_counters(&prog, &mut tp_fds);
             match prog.attach() {
                 Ok(link) => { links.push(link); attached += 1; }
                 Err(e) => warn!("Cannot attach {}: {}", prog.name().to_string_lossy(), e),
             }
         }
         info!(attached, "BPF programs attached");
+        info!(counters = tp_fds.len(), "per-CPU tracepoint counters opened (syscall-tracepoint CPU workaround)");
 
         // Build ring buffer
         let all_maps: Vec<_> = obj.maps().collect();
