@@ -53,7 +53,7 @@ class DecoyIdentity:
             with open(self.path) as f:
                 st = json.load(f)
             if all(k in st for k in SCHEDULE):
-                self._mtime = os.stat(self.path).st_mtime_ns
+                self._mtime = self._sig()
                 return st
         except (OSError, ValueError):
             pass
@@ -68,13 +68,17 @@ class DecoyIdentity:
             with open(tmp, "w") as f:
                 json.dump(st, f)
             os.replace(tmp, self.path)
-            self._mtime = os.stat(self.path).st_mtime_ns
+            self._mtime = self._sig()
         except OSError:
             pass
 
+    def _sig(self):
+        st = os.stat(self.path)
+        return (st.st_mtime_ns, st.st_ino, st.st_size)
+
     def _refresh_from_disk(self):
         try:
-            m = os.stat(self.path).st_mtime_ns
+            m = self._sig()
             if m != self._mtime:
                 with open(self.path) as f:
                     st = json.load(f)
