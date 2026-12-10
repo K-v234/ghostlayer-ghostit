@@ -6,7 +6,6 @@
 //! Ghost Layer Technologies — CONFIDENTIAL
 
 mod hybrid_sign;
-mod tls_pin;
 use anyhow::Result;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -47,7 +46,6 @@ async fn main() -> Result<()> {
     let config = config::AgentConfig::load()?;
     info!(
         pipeline_host = %config.pipeline_host,
-        pipeline_port = config.pipeline_port,
         "Configuration loaded"
     );
 
@@ -60,14 +58,7 @@ async fn main() -> Result<()> {
     updater::spawn_update_checker(config.pipeline_host.clone(), own_binary_path);
 
     // Start pipeline forwarder
-    let pipeline = pipeline::PipelineForwarder::new(
-        &config.pipeline_host,
-        config.pipeline_port,
-        config.batch_size,
-        config.flush_interval_ms,
-        config.customer_id.clone(),
-        config.api_key.clone(),
-    ).await?;
+    let pipeline = pipeline::PipelineForwarder::new().await?;
 
     // Command channel (blueprint 05 C): runs only when GHOST_CONTROL_URL is set
     ghostit_control::spawn_from_env(env!("CARGO_PKG_VERSION"));
