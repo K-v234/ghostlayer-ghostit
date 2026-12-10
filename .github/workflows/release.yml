@@ -46,15 +46,70 @@ jobs:
           path: |
             ghostit-agent-linux-amd64
             ghostit-agent-linux-amd64.cosign.bundle
+  ebpf:
+    runs-on: ubuntu-22.04
+    container:
+      image: debian:bookworm
+    steps:
+      - name: Install build dependencies
+        run: apt-get update -qq && apt-get install -y -qq git clang llvm bpftool libbpf-dev libelf-dev zlib1g-dev make gcc
+      - uses: actions/checkout@v4
+      - name: Kernel BTF must be readable (vmlinux.h is generated from it)
+        run: ls -l /sys/kernel/btf/vmlinux
+      - name: Build the eBPF object
+        run: make -C agent/ebpf ghost_agent.bpf.o
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghost-ebpf
+          path: agent/ebpf/ghost_agent.bpf.o
+  package:
+    needs: [build, ebpf]
+    runs-on: ubuntu-22.04
+    permissions:
+      id-token: write
+      contents: write
+    outputs:
+      hash: ${{ steps.hash.outputs.hash }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ghostit-agent
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: ghost-ebpf
+          path: release
+      - name: Hash the release files
+        id: hash
+        working-directory: release
+        run: |
+          sha256sum ghostit-agent-linux-amd64 ghost_agent.bpf.o > SHA256SUMS
+          cat SHA256SUMS
+          echo "hash=$(base64 -w0 SHA256SUMS)" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign SHA256SUMS
+        working-directory: release
+        run: cosign sign-blob --bundle SHA256SUMS.cosign.bundle --yes SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostit-release
+          path: release/*
+      - name: Attach the files to the GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes "Ghost IT agent $GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --clobber
   provenance:
-    needs: build
+    needs: package
     permissions:
       id-token: write
       contents: write
       actions: read
     uses: slsa-framework/slsa-github-generator/.github/workflows/generator_generic_slsa3.yml@v2.0.0
     with:
-      base64-subjects: "${{ needs.build.outputs.hash }}"
+      base64-subjects: "${{ needs.package.outputs.hash }}"
       # Only upload to a GitHub Release when actually triggered by a real
       # tag push -- there's no release to attach to on a manual
       # workflow_dispatch run, which caused "Input required: path".
