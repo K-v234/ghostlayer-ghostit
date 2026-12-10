@@ -44,6 +44,8 @@ pub struct Stats {
     pub suppressed: u64,
     pub summaries: u64,
     pub bypassed: u64,
+    /// Events of types the coalescer never touches (file, process, ...). Counted so the log shows the real standard-lane rate.
+    pub ineligible: u64,
 }
 
 pub struct Coalescer {
@@ -98,7 +100,11 @@ impl Coalescer {
 
     /// Events to forward now, in order.
     pub fn push(&mut self, ev: GhostEvent, now: Instant) -> Vec<GhostEvent> {
-        if !self.enabled() || !eligible(&ev.event_type) {
+        if !self.enabled() {
+            return vec![ev];
+        }
+        if !eligible(&ev.event_type) {
+            self.stats.ineligible += 1;
             return vec![ev];
         }
         let key = Key { pid: ev.pid, ty: ev.event_type.clone(), path: ev.path.clone(), flags: ev.flags };
@@ -174,6 +180,7 @@ impl Coalescer {
             suppressed = s.suppressed - p.suppressed,
             summaries = s.summaries - p.summaries,
             bypassed = s.bypassed - p.bypassed,
+            ineligible = s.ineligible - p.ineligible,
             keys = self.map.len() as u64,
             "coalescing, last minute"
         );
@@ -257,6 +264,17 @@ mod tests {
         for _ in 0..5 {
             assert_eq!(off.push(ev(1, "accept4", None), t0).len(), 1);
         }
+    }
+
+    #[test]
+    fn events_of_other_types_are_counted_not_coalesced() {
+        let mut c = Coalescer::new(Duration::from_secs(1));
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            assert_eq!(c.push(ev(1, "openat", Some("/tmp/x")), t0).len(), 1);
+        }
+        assert_eq!(c.stats.ineligible, 3);
+        assert_eq!(c.stats.passed, 0);
     }
 
     #[test]

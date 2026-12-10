@@ -358,7 +358,9 @@ pub async fn run_event_loop(
 
     // std channel: ring buffer thread -> async task
     let (tx_critical, rx_critical) = mpsc::sync_channel::<serde_json::Value>(50000); // critical: large buffer, never drop
-    let (tx_standard, rx_standard) = mpsc::sync_channel::<serde_json::Value>(10000); // standard: drop if full
+    let std_cap = std_channel_capacity();
+    info!(slots = std_cap, "standard channel size");
+    let (tx_standard, rx_standard) = mpsc::sync_channel::<serde_json::Value>(std_cap); // standard: drop if full
 
     // Spawn std thread for BPF polling (not async — avoids runtime conflict)
     // One BPF session = load, attach, poll until asked to stop, detach. Restartable by the command channel.
@@ -898,6 +900,11 @@ mod connect_decode_tests {
     fn the_four_zero_check_only_looks_at_the_address() {
         assert_eq!(decode_ip_port(true, 2, &[0, 0, 0, 1, 0, 80]).as_deref(), Some("0.0.0.1:80"));
     }
+}
+
+/// Standard channel size: GHOST_STD_CHANNEL (1000..=1000000), default 10000. Memory cost is one JSON value per slot.
+fn std_channel_capacity() -> usize {
+    std::env::var("GHOST_STD_CHANNEL").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| (1000..=1_000_000).contains(n)).unwrap_or(10000)
 }
 
 static STD_CHAN_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
