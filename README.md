@@ -63,7 +63,6 @@ Key properties, all stated in the code:
 | `pipeline` | The original ingestion/query service (DuckDB/Parquet era). Still present; the replicated-log path above replaces it |
 | `dashboard/api` | FastAPI backend ("Ghost Core"): tenant-scoped, role-based, SSE live feed |
 | `dashboard/command` | **Ghost Command**: TypeScript/Vite operator console (investigation graph, deception, trust, erasure approvals, neuromorphic evidence) |
-| `dashboard/frontend` | Older React dashboard, kept for the legacy route |
 | `observability` | Prometheus, Grafana, Tempo, a read-only service exporter |
 | `integrations`, `playbooks` | SIEM export (CEF, LEEF, Splunk CIM), STIX 2.1 export, incident playbooks |
 | `scripts` | Operations (backup, PKI, key unsealing, archive replication and pruning, regression check for the kernel issue) |

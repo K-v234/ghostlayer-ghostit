@@ -94,9 +94,6 @@ async def grafana_alert_webhook(request: Request):
     return {"received": len(alerts)}
 
 
-_build = os.path.expanduser("~/ghostlayer/dashboard/frontend/build")
-if os.path.isdir(_build):
-    app.mount("/app", StaticFiles(directory=_build, html=True), name="frontend")
 
 SESSION_FILE = os.path.expanduser("~/.ghostit_sessions.json")
 
@@ -403,41 +400,6 @@ async def _sse_generator(last_id: int, tenant: str) -> AsyncGenerator[str, None]
             yield f"id: {event_id}\nevent: {severity}\ndata: {json.dumps(representative)}\n\n"
             log.info(f"SSE pushed id={event_id} score={representative.get('score')} comm={representative.get('comm')} count={len(grouped)}")
         await asyncio.sleep(POLL_INTERVAL)
-
-@app.get("/api/stream/alerts")
-async def stream_alerts(
-    request: Request,
-    token: str = Query(""),
-    lastEventId: int = Query(0),
-):
-    # Legacy route: it takes the session token in the URL (access logs, referrers). The Command UI uses /api/v2/stream with an
-    # Authorization header. Off unless GHOST_LEGACY_STREAM=1; answers before looking at any token.
-    if os.environ.get("GHOST_LEGACY_STREAM", "0") != "1":
-        raise HTTPException(410, "moved: use /api/v2/stream with an Authorization header")
-    header_last_id = request.headers.get("last-event-id", "")
-    if header_last_id.isdigit():
-        lastEventId = int(header_last_id)
-
-    if not token or not _verify_token(token):
-        async def _auth_err():
-            yield "event: auth_error\ndata: {\"error\": \"Invalid token\"}\n\n"
-        return StreamingResponse(_auth_err(), media_type="text/event-stream")
-
-    _s = _SESSIONS.get(token) or {}
-    if not _s.get("tenant_id") or "alerts:read" not in (_s.get("permissions") or []):
-        async def _forbidden():
-            yield "event: auth_error\ndata: {\"error\": \"No access to tenant alerts\"}\n\n"
-        return StreamingResponse(_forbidden(), media_type="text/event-stream")
-
-    return StreamingResponse(
-        _sse_generator(lastEventId, _s["tenant_id"]),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        }
-    )
 
 @app.get("/api/msp/customers")
 def msp_list_customers(session=Depends(_verify_session)):
