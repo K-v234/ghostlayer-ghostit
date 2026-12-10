@@ -84,7 +84,8 @@ class Shipping(SinkBase):
         finally:
             os.environ["GHOST_PG_DSN"] = old
         sink.reset_backoff()
-        self.assertEqual(sh.run_once(self.ch, self.root)["shipped_files"], 1)    # picked up afterwards
+        # REL is a fixed 2026-11-22 partition: pass since_hours=None so the scan is not limited to the last 3 hours
+        self.assertEqual(sh.run_once(self.ch, self.root, since_hours=None)["shipped_files"], 1)    # picked up afterwards
 
     def test_direct_then_loop_does_not_duplicate(self):
         events = [ev(i) for i in range(5)]

@@ -121,6 +121,15 @@ def keys_file(mapping):
 
 
 class StorageLaneTests(unittest.TestCase):
+    def setUp(self):
+        import os as _os
+        self._old_fwd = _os.environ.get("GHOST_STORE_FORWARD"); _os.environ["GHOST_STORE_FORWARD"] = "all"   # the lane filters by default (see test_storage_filter)
+
+    def tearDown(self):
+        import os as _os
+        if self._old_fwd is None: _os.environ.pop("GHOST_STORE_FORWARD", None)
+        else: _os.environ["GHOST_STORE_FORWARD"] = self._old_fwd
+
     def test_forwards_pipeline_shaped_events_with_tenant_key(self):
         received = []; srv, port = collecting_server(received)
         std = FakeConsumer([[Msg(make_event(1, tenant="t1").SerializeToString()), Msg(make_event(2, tenant="t2").SerializeToString())]])

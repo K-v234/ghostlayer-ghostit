@@ -20,7 +20,7 @@ A.write_parquet(ev, p)
 t = pq.read_table(p)
 check(t.column_names[:21] == ["id", "ts", "received_at", "pid", "ppid", "uid", "gid", "comm", "type", "score", "alert", "reasons", "file", "args",
                               "flags", "daddr", "dport", "family", "clone_flags", "dpdp_pii_flag", "integrity"], "the first 21 columns are unchanged and in order")
-check(t.column_names[21:] == ["customer_id", "machine_id"], "customer_id and machine_id are the last two columns")
+check(t.column_names[21:23] == ["customer_id", "machine_id"], "customer_id and machine_id follow the first 21 columns (identity columns are appended after them)")
 check(t.column("customer_id").to_pylist() == ["acme", "beta", "", ""], "customer ids stored; missing ones are empty, never null")
 check(t.column("machine_id").to_pylist() == ["m1", "m2", "", ""], "machine ids stored")
 check(str(t.schema.field("customer_id").type) == "string", "string type")

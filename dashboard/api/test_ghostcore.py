@@ -45,6 +45,20 @@ class Api(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         ghostit_db.migrate()
+        with ghostit_db.pool().connection() as c:       # repair approval looks the approver up in users (user_id is a uuid)
+            r = c.execute("SELECT user_id FROM users WHERE username = 'admin'").fetchone()
+            if r is None:
+                r = c.execute("INSERT INTO users (username, tenant_id, password_hash, display_name, must_change_password, created_by) "
+                              "VALUES ('admin', NULL, 'x', '', false, 'test') RETURNING user_id").fetchone()
+            SESS["op"]["user_id"] = str(r["user_id"])
+            for t in ("acme", "other"):                  # approvals.tenant_id references tenants
+                c.execute("INSERT INTO tenants (tenant_id, name) VALUES (%s, %s) ON CONFLICT DO NOTHING", (t, t))
+            r2 = c.execute("SELECT user_id FROM users WHERE username = 'approver2'").fetchone()   # the two-person rule needs a second operator
+            if r2 is None:
+                r2 = c.execute("INSERT INTO users (username, tenant_id, password_hash, display_name, must_change_password, created_by) "
+                               "VALUES ('approver2', NULL, 'x', '', false, 'test') RETURNING user_id").fetchone()
+                c.execute("INSERT INTO user_roles (user_id, role, granted_by) VALUES (%s, 'platform_admin', 'test') ON CONFLICT DO NOTHING", (r2["user_id"],))
+            SESS["op2b"] = {"username": "approver2", "user_id": str(r2["user_id"]), "tenant_id": None, "permissions": ["healing:operate"]}
         app = FastAPI()
         cls.ch = Local()
         cls.focus = cls.ch.add(300, 200, "curl", typ="detection", kind="alert", alert=True, score=90, reasons="C2 beacon", cust="acme", t=1000)
@@ -114,14 +128,16 @@ class Api(unittest.TestCase):
         self.assertEqual(self.c.post(url(ids[0]), json={"decision": "approve"}).status_code, 401)
         self.assertEqual(post("not-a-uuid", {"decision": "approve"}).status_code, 422)
         self.assertEqual(post(ids[0], {"decision": "destroy"}).status_code, 422)
-        self.assertEqual(post(ids[0], {"decision": "approve"}).json()["state"], "approved")
+        self.assertEqual(post(ids[0], {"decision": "approve"}).json()["state"], "awaiting_second_approver")   # two-person rule: the first approval only opens the request
         self.assertEqual(post(ids[0], {"decision": "approve"}).status_code, 409)                  # a decision cannot be repeated
+        self.assertEqual(post(ids[0], {"decision": "approve"}, "op2b").json()["state"], "approved")      # a different operator completes it
+        self.assertEqual(post(ids[0], {"decision": "approve"}, "op2b").status_code, 409)                 # and a decision cannot be repeated
         self.assertEqual(post(done, {"decision": "approve"}).status_code, 409)                    # only awaiting repairs can be decided
         self.assertEqual(post(ids[1], {"decision": "reject", "note": "wrong host"}).json()["state"], "aborted")
         with ghostit_db.pool().connection() as c:
             a = c.execute("SELECT state, approved_by FROM gcrf_recoveries WHERE recovery_id = %s", (ids[0],)).fetchone()
             b = c.execute("SELECT state, reason, finished_at FROM gcrf_recoveries WHERE recovery_id = %s", (ids[1],)).fetchone()
-        self.assertEqual((a["state"], a["approved_by"]), ("approved", "admin"))
+        self.assertEqual((a["state"], a["approved_by"]), ("approved", "admin + approver2"))
         self.assertEqual(b["state"], "aborted"); self.assertIn("wrong host", b["reason"]); self.assertIsNotNone(b["finished_at"])
 
     def test_timeline_route_scoped(self):

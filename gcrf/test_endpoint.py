@@ -123,6 +123,8 @@ class Base(unittest.TestCase):
     def tearDown(self):
         for a in self.agents:
             a.stop = True
+        for a in self.agents:
+            a.join(timeout=5)       # a thread still inside a DB call would deadlock the next setUp's DROP SCHEMA
 
     def agent(self, **kw):
         a = FakeAgent(self.tel, **kw)

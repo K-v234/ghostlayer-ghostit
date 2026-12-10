@@ -70,7 +70,7 @@ class T(unittest.TestCase):
             ids = lambda t: sorted(x["incident_id"] for x in Q.incidents_payload(c, 50, tenant=t)["incidents"])
             self.assertEqual(ids("acme"), ["i1", "i3"]); self.assertEqual(ids("beta"), ["i2"]); self.assertEqual(ids("nobody"), [])
             self.assertEqual(ids(None), ["i1", "i2", "i3"]); self.assertEqual(len(Q.incidents_payload(c, 50)["incidents"]), 3)
-            self.assertEqual(Q.open_counts(c, tenant="acme"), (2, 0)); self.assertEqual(Q.open_counts(c), (3, 0))
+            self.assertEqual(Q.open_counts(c, tenant="acme"), (2, 2)); self.assertEqual(Q.open_counts(c), (3, 3))   # SEV is the first Severity member (critical)
 
     def test_backfill_migration_assigns_existing_rows_and_leaves_unknown_ones(self):
         self.s.save_incident(inc("i1")); self.s.save_incident(inc("i2"))
