@@ -155,6 +155,7 @@ Environment=GHOST_COMMAND_TRUST_ANCHOR=$CONF/command_trust.anchor.json
 Environment=GHOST_CONTROL_STATE_DIR=/var/lib/ghostit/agent-control-state
 Environment=GHOST_CUSTOMER_ID=$GHOST_CUSTOMER_ID
 Environment=MALLOC_ARENA_MAX=2
+Environment=GHOST_RATE_LIMIT_PER_PID=1000
 Environment=RUST_LOG=info
 ExecStart=$APP/ghost-agent
 
