@@ -31,12 +31,24 @@ MODELS_DIR       = os.path.expanduser("~/ghostlayer/data/models")
 DATA_DIR         = os.path.expanduser("~/ghostlayer/data/training")
 
 
+def _behavioral_features():
+    """The locked feature names, read straight from their file. Importing the detection package for them would pull in the
+    whole engine (redis, the detectors) just to get a list of names."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "detection", "behavioral", "features.py")
+    spec = importlib.util.spec_from_file_location("ghost_behavioral_features", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod        # dataclasses looks the module up by name
+    spec.loader.exec_module(mod)
+    return mod.BEHAVIORAL_FEATURES
+
+
 def load_training_data() -> np.ndarray:
     """
     Load real behavioral feature vectors from DuckDB.
     Falls back to synthetic if insufficient data.
     """
-    from detection.behavioral.features import BEHAVIORAL_FEATURES
+    BEHAVIORAL_FEATURES = _behavioral_features()
 
     real_samples = []
 

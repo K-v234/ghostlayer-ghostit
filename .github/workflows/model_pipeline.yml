@@ -44,6 +44,12 @@ jobs:
             --model-name isolation_forest \
             --verify
 
+      - name: Collect the signed model files
+        run: |
+          # the exporter writes to ~/ghostlayer/data/models, not to --output-dir
+          mkdir -p models
+          cp ~/ghostlayer/data/models/isolation_forest.onnx ~/ghostlayer/data/models/isolation_forest.onnx.sig models/
+
       - name: Upload signed model artifacts
         uses: actions/upload-artifact@v4
         with:
