@@ -373,7 +373,7 @@ pub async fn run_event_loop(
         // program on a faultable syscall tracepoint only on CPUs that have a perf event for that tracepoint, and
         // libbpf opens exactly one, on CPU 0. Open a plain counting event (no sampling, no buffer) on every other
         // CPU, the way `perf stat -a` does, so the program runs everywhere. The fds live as long as the session.
-        fn open_tp_counters(prog: &libbpf_rs::ProgramMut<'_>, fds: &mut Vec<std::os::fd::OwnedFd>) -> Option<usize> {
+        fn open_tp_counters(prog: &libbpf_rs::ProgramMut<'_>, fds: &mut Vec<(u64, i32, std::os::fd::OwnedFd)>, ids: &mut Vec<u64>) -> Option<usize> {
             if !matches!(prog.prog_type(), libbpf_rs::ProgramType::Tracepoint) {
                 return None;
             }
@@ -393,22 +393,11 @@ pub async fn run_event_loop(
             if ncpu < 2 {
                 return None;
             }
-            #[repr(C)]
-            struct PerfAttr {
-                type_: u32, size: u32, config: u64, sample_period: u64, sample_type: u64,
-                read_format: u64, flags: u64, wakeup_events: u32, bp_type: u32, config1: u64,
-            }
-            let attr = PerfAttr {
-                type_: 2, size: 64, config: id, sample_period: 0, sample_type: 0,
-                read_format: 0, flags: 0, wakeup_events: 0, bp_type: 0, config1: 0,
-            };
+            ids.push(id);
             let mut opened = 0usize;
             for cpu in 1..ncpu as i32 {
-                let fd = unsafe {
-                    libc::syscall(libc::SYS_perf_event_open, &attr as *const PerfAttr, -1i32, cpu, -1i32, 8 as libc::c_ulong)
-                };
-                if fd >= 0 {
-                    fds.push(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) });
+                if let Some(fd) = open_tp_counter(id, cpu) {
+                    fds.push((id, cpu, fd));
                     opened += 1;
                 }
             }
@@ -427,9 +416,10 @@ pub async fn run_event_loop(
         // Attach all programs
         let mut attached = 0usize;
         let mut links = Vec::new();
-        let mut tp_fds: Vec<std::os::fd::OwnedFd> = Vec::new();
+        let mut tp_fds: Vec<(u64, i32, std::os::fd::OwnedFd)> = Vec::new();
+        let mut tp_ids: Vec<u64> = Vec::new();
         for prog in obj.progs_mut() {
-            let _ = open_tp_counters(&prog, &mut tp_fds);
+            let _ = open_tp_counters(&prog, &mut tp_fds, &mut tp_ids);
             match prog.attach() {
                 Ok(link) => { links.push(link); attached += 1; }
                 Err(e) => warn!("Cannot attach {}: {}", prog.name().to_string_lossy(), e),
@@ -437,6 +427,8 @@ pub async fn run_event_loop(
         }
         info!(attached, "BPF programs attached");
         info!(counters = tp_fds.len(), "per-CPU tracepoint counters opened (syscall-tracepoint CPU workaround)");
+        let mut online_prev = online_cpus();
+        let mut online_checked = std::time::Instant::now();
 
         // Build ring buffer
         let all_maps: Vec<_> = obj.maps().collect();
@@ -570,6 +562,23 @@ pub async fn run_event_loop(
                     }
                 }
                 l.log_stats_if_due(now);
+            }
+            // CPU hotplug: the kernel retires the per-CPU counters of a CPU that went offline, so a CPU that comes back
+            // runs no syscall probe until it gets fresh counters. Checked every 2 s; open the new ones before dropping the old.
+            if online_checked.elapsed() >= Duration::from_secs(2) {
+                online_checked = std::time::Instant::now();
+                let now_on = online_cpus();
+                if now_on != online_prev {
+                    let mut reopened = 0usize;
+                    for &cpu in now_on.iter().filter(|c| **c != 0 && !online_prev.contains(c)) {
+                        let fresh: Vec<_> = tp_ids.iter().filter_map(|&id| open_tp_counter(id, cpu).map(|fd| (id, cpu, fd))).collect();
+                        tp_fds.retain(|(_, c, _)| *c != cpu);
+                        reopened += fresh.len();
+                        tp_fds.extend(fresh);
+                    }
+                    info!(online = now_on.len(), reopened, "CPUs changed: per-CPU tracepoint counters re-opened for CPUs that came online");
+                    online_prev = now_on;
+                }
             }
             if let Err(e) = rb.poll(Duration::from_millis(100)) {
                 error!("Poll error: {}", e);
@@ -905,6 +914,52 @@ mod connect_decode_tests {
 /// Standard channel size: GHOST_STD_CHANNEL (1000..=1000000), default 10000. Memory cost is one JSON value per slot.
 fn std_channel_capacity() -> usize {
     std::env::var("GHOST_STD_CHANNEL").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|n| (1000..=1_000_000).contains(n)).unwrap_or(10000)
+}
+
+/// One counting tracepoint event on `cpu` (see the LP#2170225 note in bpf_session); None if the CPU is offline or the open fails.
+fn open_tp_counter(id: u64, cpu: i32) -> Option<std::os::fd::OwnedFd> {
+    #[repr(C)]
+    struct PerfAttr {
+        type_: u32, size: u32, config: u64, sample_period: u64, sample_type: u64,
+        read_format: u64, flags: u64, wakeup_events: u32, bp_type: u32, config1: u64,
+    }
+    let attr = PerfAttr {
+        type_: 2, size: 64, config: id, sample_period: 0, sample_type: 0,
+        read_format: 0, flags: 0, wakeup_events: 0, bp_type: 0, config1: 0,
+    };
+    let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, &attr as *const PerfAttr, -1i32, cpu, -1i32, 8 as libc::c_ulong) };
+    if fd >= 0 { Some(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) }) } else { None }
+}
+
+/// Online CPU numbers from /sys/devices/system/cpu/online ("0-3,5"); empty when unreadable.
+fn online_cpus() -> Vec<i32> {
+    parse_cpu_list(&std::fs::read_to_string("/sys/devices/system/cpu/online").unwrap_or_default())
+}
+
+fn parse_cpu_list(s: &str) -> Vec<i32> {
+    let mut v = Vec::new();
+    for part in s.trim().split(',').filter(|p| !p.is_empty()) {
+        match part.split_once('-') {
+            Some((a, b)) => {
+                if let (Ok(a), Ok(b)) = (a.trim().parse::<i32>(), b.trim().parse::<i32>()) { v.extend(a..=b); }
+            }
+            None => { if let Ok(n) = part.trim().parse::<i32>() { v.push(n); } }
+        }
+    }
+    v
+}
+
+#[cfg(test)]
+mod hotplug_tests {
+    use super::parse_cpu_list;
+    #[test]
+    fn cpu_lists_parse() {
+        assert_eq!(parse_cpu_list("0-3,5\n"), vec![0, 1, 2, 3, 5]);
+        assert_eq!(parse_cpu_list("0-4"), vec![0, 1, 2, 3, 4]);
+        assert_eq!(parse_cpu_list("0"), vec![0]);
+        assert_eq!(parse_cpu_list(""), Vec::<i32>::new());
+        assert_eq!(parse_cpu_list("junk,2"), vec![2]);
+    }
 }
 
 static STD_CHAN_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
