@@ -590,10 +590,13 @@ class DetectionEngine:
         This method touches memory only."""
         poller = getattr(self, "_supp", None)
         if poller is None:
-            from supplemental import SupplementalPoller
-            poller = self._supp = SupplementalPoller(
-                self.api, headers={"X-Internal-Auth": _GHOST_INTERNAL_SECRET},
-                floor=getattr(self, "max_id_at_start", 0))
+            import supplemental as _sup
+            if os.environ.get("GHOST_SUPPLEMENTAL_SOURCE", "pipeline") == "topic":
+                poller = self._supp = _sup.SupplementalTopicReader.from_env(floor=getattr(self, "max_id_at_start", 0))
+            else:
+                poller = self._supp = _sup.SupplementalPoller(
+                    self.api, headers={"X-Internal-Auth": _GHOST_INTERNAL_SECRET},
+                    floor=getattr(self, "max_id_at_start", 0))
             poller.start()
         if poller.max_seen_id:
             self._max_seen_id = poller.max_seen_id

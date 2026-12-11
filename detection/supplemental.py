@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 import urllib.request
@@ -162,3 +163,86 @@ class SupplementalPoller:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+class SupplementalTopicReader(SupplementalPoller):
+    """Same interface as SupplementalPoller (start, stop, drain, degraded, stats) but reads the dedicated Redpanda topic the
+    storage lane fills with /tmp and /dev/shm file opens. No pipeline, no HTTP. Each event gets a stable id (partition and
+    offset) and is delivered once; a re-produced copy of the same event (event_uuid, or machine/pid/ts/file) is dropped."""
+
+    def __init__(self, consumer_factory, topic, floor=0, poll_cap=500, **kw):
+        super().__init__("topic://" + topic, floor=floor, get=lambda u, t: {}, **kw)
+        self._factory, self._consumer, self.poll_cap = consumer_factory, None, poll_cap
+        self._seen_keys: OrderedDict = OrderedDict()
+        self.stats.update({"malformed": 0, "duplicates": 0})
+
+    def _fail(self, ex):
+        self.stats["call_failures"] += 1
+        self._fails += 1
+        if self._fails >= self.breaker_fails and not self.degraded:
+            self._open_until = self._clock() + self.breaker_cooldown
+            self.stats["breaker_opens"] += 1
+            self._was_open = True
+            self._consumer = None
+            log.warning("supplemental topic reader degraded: %d consecutive failures (%s); pausing %.0fs. "
+                        "Main event stream is unaffected.", self._fails, ex, self.breaker_cooldown)
+
+    def poll_once(self) -> None:
+        if self.degraded:
+            return
+        if self._was_open:
+            self._was_open = False
+            log.warning("supplemental topic reader resuming after cooldown")
+        self.stats["polls"] += 1
+        if self._consumer is None:
+            try:
+                self._consumer = self._factory()
+            except Exception as ex:
+                self._fail(ex)
+                return
+        for n in range(self.poll_cap):
+            try:
+                msg = self._consumer.poll(0.5 if n == 0 else 0)
+            except Exception as ex:
+                self._fail(ex)
+                return
+            if msg is None:
+                break
+            err = msg.error()
+            if err:
+                if "PARTITION_EOF" in str(err):
+                    break
+                self._fail(err)
+                return
+            self._fails = 0
+            try:
+                e = json.loads(msg.value())
+                if not isinstance(e, dict):
+                    raise ValueError("not an object")
+            except Exception:
+                self.stats["malformed"] += 1
+                continue
+            key = e.get("event_uuid") or "%s:%s:%s:%s" % (e.get("machine_id"), e.get("pid"), e.get("ts"), e.get("file"))
+            if key in self._seen_keys:
+                self.stats["duplicates"] += 1
+                continue
+            self._seen_keys[key] = None
+            if len(self._seen_keys) > self._seen_cap:
+                self._seen_keys.popitem(last=False)
+            e["id"] = (int(msg.partition()) << 40) | int(msg.offset())
+            self._accept(e)
+
+    @classmethod
+    def from_env(cls, floor=0):
+        from confluent_kafka import Consumer
+        from alert_publisher import _kafka_sasl
+        brokers = os.environ.get("GHOST_BROKERS", "redpanda:9092")
+        topic = os.environ.get("GHOST_TOPIC_SUPPLEMENTAL", "ghost.events.supplemental.v1")
+        group = os.environ.get("GHOST_TOPIC_SUPP_GROUP", "ghost-detection-v1-supp")
+
+        def factory():
+            c = Consumer({**_kafka_sasl(), "bootstrap.servers": brokers, "group.id": group,
+                          "auto.offset.reset": "latest", "enable.auto.commit": True, "session.timeout.ms": 30000})
+            c.subscribe([topic])
+            return c
+        return cls(factory, topic, floor=floor)

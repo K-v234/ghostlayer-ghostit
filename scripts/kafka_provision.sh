@@ -12,6 +12,7 @@ done
 AP=$(cat "$PD/rpadmin.pass")
 ADM() { docker exec -i -e RPK_BROKERS=redpanda:9094 -e RPK_USER=rpadmin -e RPK_PASS="$AP" -e RPK_SASL_MECHANISM=SCRAM-SHA-256 "$C" rpk -X tls.enabled=true -X tls.ca=/etc/redpanda/certs/ca.crt "$@"; }
 E=ghost.events.v2; EC=ghost.events.critical.v2; A=ghost.alerts.v1
+S=ghost.events.supplemental.v1
 FAILS=0
 acl() { ADM security acl create --allow-principal "User:$1" "${@:2}" >/dev/null 2>&1 || { echo "ACL FAILED: $*"; FAILS=$((FAILS+1)); }; }
 acl svc-gateway    --operation write,describe --topic $E,$EC
@@ -39,5 +40,11 @@ acl svc-gcrf       --operation read,describe  --group gcrf-probe-readonly
 acl svc-gcrf       --operation describe       --cluster
 acl svc-deception  --operation write,describe --topic $A
 acl svc-deception  --operation idempotent_write --cluster
+# file opens under /tmp and /dev/shm for the detection supplemental reader (replaces the TCP forward into the old pipeline)
+ADM topic create "$S" -p 1 -r 1 -c retention.ms=86400000 >/dev/null 2>&1
+ADM topic describe "$S" >/dev/null 2>&1 || { echo "TOPIC MISSING: $S"; FAILS=$((FAILS+1)); }
+acl svc-storage    --operation write,describe --topic $S
+acl svc-storage    --operation idempotent_write --cluster
+acl svc-detection  --operation read,describe  --topic $S
 echo "provisioned: $(echo $USERS | wc -w) users, ACL failures: $FAILS"
 exit $FAILS

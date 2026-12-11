@@ -19,6 +19,7 @@ from collections import defaultdict
 from alert_forwarder import AlertForwarder
 from ghost_events import to_pipeline_event
 from topic_source import TopicSource
+from supplemental_sink import supplemental_needs
 
 log = logging.getLogger("storage_lane")
 
@@ -93,7 +94,7 @@ def process_once(src, fwd, stats):
     for ev in src.fetch_events():
         d = to_pipeline_event(ev)
         d["_archived"] = True  # persisted by the archive writer; the pipeline may keep it in its hot buffer only
-        if not pipeline_needs(d):
+        if not (supplemental_needs(d) if os.environ.get("GHOST_STORE_SINK", "tcp") == "topic" else pipeline_needs(d)):
             stats["filtered"] = stats.get("filtered", 0) + 1
             continue
         by_tenant[ev.tenant_id].append(d)
@@ -108,15 +109,21 @@ def process_once(src, fwd, stats):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [storage-lane] %(message)s")
     src = TopicSource.from_env(group="ghost-store-v1", offset_reset="earliest")
-    fwd = Forwarder(os.environ.get("GHOST_BR_PIPELINE_HOST", "pipeline"),
-                    int(os.environ.get("GHOST_BR_PIPELINE_PORT", "9000")),
-                    os.environ.get("GHOST_API_KEYS_PATH", "/etc/ghostit/secrets/api_keys.json"))
-    from confluent_kafka import Consumer
-    ac = Consumer({**_kafka_sasl(), "bootstrap.servers": os.environ.get("GHOST_BROKERS", "redpanda:9092"),
-                   "group.id": "ghost-alerts-store-v1", "enable.auto.commit": False,
-                   "auto.offset.reset": "earliest", "max.poll.interval.ms": 900000})
-    ac.subscribe([os.environ.get("GHOST_TOPIC_ALERTS", "ghost.alerts.v1")])
-    alerts = AlertForwarder(ac, fwd, os.environ.get("GHOST_ALERT_FALLBACK_TENANT", "customer-test-001"))
+    if os.environ.get("GHOST_STORE_SINK", "tcp") == "topic":
+        from supplemental_sink import TopicSink
+        fwd = TopicSink.from_env()
+        ac = alerts = None
+        log.info("storage lane sink: supplemental topic (the old pipeline is not used)")
+    else:
+        fwd = Forwarder(os.environ.get("GHOST_BR_PIPELINE_HOST", "pipeline"),
+                        int(os.environ.get("GHOST_BR_PIPELINE_PORT", "9000")),
+                        os.environ.get("GHOST_API_KEYS_PATH", "/etc/ghostit/secrets/api_keys.json"))
+        from confluent_kafka import Consumer
+        ac = Consumer({**_kafka_sasl(), "bootstrap.servers": os.environ.get("GHOST_BROKERS", "redpanda:9092"),
+                       "group.id": "ghost-alerts-store-v1", "enable.auto.commit": False,
+                       "auto.offset.reset": "earliest", "max.poll.interval.ms": 900000})
+        ac.subscribe([os.environ.get("GHOST_TOPIC_ALERTS", "ghost.alerts.v1")])
+        alerts = AlertForwarder(ac, fwd, os.environ.get("GHOST_ALERT_FALLBACK_TENANT", "customer-test-001"))
     stop = {"flag": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
@@ -126,7 +133,7 @@ def main():
     try:
         while not stop["flag"]:
             try:
-                alerts.step(timeout=0.005)  # alerts first (5 ms poll: an empty 0.2 s poll capped the lane at ~5 loops/s): they are few and must never wait behind telemetry
+                (alerts.step(timeout=0.005) if alerts is not None else None)  # alerts first (5 ms poll: an empty 0.2 s poll capped the lane at ~5 loops/s): they are few and must never wait behind telemetry
                 process_once(src, fwd, stats)
             except (OSError, ValueError) as e:
                 log.error("forward failed (%s); exiting so the batch is read again", e)
@@ -140,7 +147,8 @@ def main():
                          stats["forwarded"], stats["filtered"], stats["no_key"], src.stats["duplicates"], src.stats["malformed"])
     finally:
         src.close()
-        ac.close()
+        if ac is not None:
+            ac.close()
 
 
 if __name__ == "__main__":
