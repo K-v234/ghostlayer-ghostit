@@ -166,7 +166,7 @@ services:
       - ghostit-data:/data
       - /home/ubuntu/ghostlayer/data:/root/ghostlayer/data
     environment:
-      - PIPELINE_API=http://pipeline:8000
+      - PIPELINE_API=http://ghostit-sidestores:8000
       - GHOST_ALERT_WEBHOOK_TOKEN=${GHOST_ALERT_WEBHOOK_TOKEN:-}
     depends_on:
       pipeline:
