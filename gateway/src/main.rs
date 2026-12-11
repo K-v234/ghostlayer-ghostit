@@ -627,6 +627,7 @@ mod tests {
     struct MemPub {
         records: Mutex<Vec<(Lane, i32, Vec<u8>, Vec<Vec<u8>>)>>,
         fail: AtomicBool,
+        fail_standard: AtomicBool,
     }
 
     #[async_trait::async_trait]
@@ -634,6 +635,9 @@ mod tests {
         async fn publish(&self, lane: Lane, partition: i32, key: Vec<u8>, values: Vec<Vec<u8>>) -> Result<(), String> {
             if self.fail.load(Ordering::Relaxed) {
                 return Err("broker down".into());
+            }
+            if lane == Lane::Standard && self.fail_standard.load(Ordering::Relaxed) {
+                return Err("standard lane down".into());
             }
             self.records.lock().unwrap().push((lane, partition, key, values));
             Ok(())
@@ -797,6 +801,79 @@ mod tests {
         let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false), ev(2, false)]).await.unwrap();
         assert_eq!((ack.accepted, ack.duplicates), (2, 0)); // the failed attempt did not advance the window
         assert_eq!(p.events().len(), 2);
+    }
+
+    struct SlowPub(std::time::Duration);
+
+    #[async_trait::async_trait]
+    impl Publisher for SlowPub {
+        async fn publish(&self, _lane: Lane, _partition: i32, _key: Vec<u8>, _values: Vec<Vec<u8>>) -> Result<(), String> {
+            tokio::time::sleep(self.0).await;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn overload_is_refused_with_resource_exhausted_and_counted() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let slow = Arc::new(SlowPub(std::time::Duration::from_millis(1500)));
+        let gw = Gateway::new(slow, Config { max_batch: 100, max_inflight: 1, partitions: 3 });
+        let stats = gw.stats.clone();
+        let tls = tls_config(
+            std::fs::read(pki.dir.join("gateway.crt")).unwrap(),
+            std::fs::read(pki.dir.join("gateway.key")).unwrap(),
+            std::fs::read(pki.ca()).unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(
+            Server::builder().tls_config(tls).unwrap().add_service(IngestServer::new(gw)).serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        let ca = pki.ca();
+        let first = send(port, &ca, Some(pki.agent()), vec![ev(1, false)]);
+        let second = async {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            send(port, &ca, Some(pki.agent()), vec![ev(2, false)]).await
+        };
+        let (a, b) = tokio::join!(first, second);
+        assert!(a.is_ok(), "the request holding the permit must succeed: {:?}", a);
+        assert!(b.unwrap_err().starts_with("ResourceExhausted"), "second request must be refused while the first is in flight");
+        assert_eq!(stats.busy.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn batch_with_some_seen_events_publishes_only_the_new_ones() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, stats) = start(p.clone(), &pki, 100).await;
+        send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false), ev(2, false), ev(3, false)]).await.unwrap();
+        let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(2, false), ev(3, false), ev(4, false), ev(5, false)]).await.unwrap();
+        assert_eq!((ack.accepted, ack.duplicates, ack.accepted_through_sequence), (2, 2, 5));
+        let ids: Vec<String> = p.events().into_iter().map(|(_, e)| e.event_id).collect();
+        assert_eq!(ids, vec!["evt-1", "evt-2", "evt-3", "evt-4", "evt-5"]);
+        assert_eq!(stats.duplicates.load(Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    async fn failure_on_the_standard_lane_after_critical_was_written_is_retried_at_least_once() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, _) = start(p.clone(), &pki, 100).await;
+        let batch = vec![ev(1, true), ev(2, false)];
+        p.fail_standard.store(true, Ordering::Relaxed);
+        let r = send(port, &pki.ca(), Some(pki.agent()), batch.clone()).await;
+        assert!(r.unwrap_err().starts_with("Unavailable"));
+        assert_eq!(p.events().len(), 1, "the critical lane was already written when the standard lane failed");
+        p.fail_standard.store(false, Ordering::Relaxed);
+        let ack = send(port, &pki.ca(), Some(pki.agent()), batch).await.unwrap();
+        assert_eq!((ack.accepted, ack.duplicates), (2, 0), "the failed attempt did not advance the replay window");
+        let ids: Vec<String> = p.events().into_iter().map(|(_, e)| e.event_id).collect();
+        // at-least-once: the critical event is written twice, downstream must de-duplicate on event_id
+        assert_eq!(ids.iter().filter(|i| i.as_str() == "evt-1").count(), 2);
+        assert_eq!(ids.iter().filter(|i| i.as_str() == "evt-2").count(), 1);
     }
 
     #[tokio::test]
