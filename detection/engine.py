@@ -532,19 +532,23 @@ class DetectionEngine:
         """Get max event ID at startup — only detect events with higher IDs.
         Retries until pipeline is ready and returns events."""
         import time as _time
-        for attempt in range(10):
-            data2 = api_get(f"{self.api}/events?limit=1&offset=0&min_score=0")
-            events = data2.get("events", [])
-            if events:
-                self.max_id_at_start = events[0].get("id", 0)
-                break
-            log.info(f"Pipeline not ready yet (attempt {attempt+1}/10) — retrying in 3s")
-            _time.sleep(3)
-        else:
-            # Pipeline has no events yet — set to 0 but skip first 30s of detections
+        if os.environ.get("GHOST_LEGACY_PIPELINE", "1") == "0" and os.environ.get("GHOST_EVENT_SOURCE", "http") == "topic":
             self.max_id_at_start = 0
-            self._skip_until = _time.time() + 30
-            log.warning("Pipeline empty at startup — skipping detections for 30s")
+            log.info("legacy pipeline off and events come from the topics: no pipeline probe at start")
+        else:
+            for attempt in range(10):
+                data2 = api_get(f"{self.api}/events?limit=1&offset=0&min_score=0")
+                events = data2.get("events", [])
+                if events:
+                    self.max_id_at_start = events[0].get("id", 0)
+                    break
+                log.info(f"Pipeline not ready yet (attempt {attempt+1}/10) — retrying in 3s")
+                _time.sleep(3)
+            else:
+                # Pipeline has no events yet — set to 0 but skip first 30s of detections
+                self.max_id_at_start = 0
+                self._skip_until = _time.time() + 30
+                log.warning("Pipeline empty at startup — skipping detections for 30s")
         self.chain_tracker = ChainTracker()
         log.info(f"Max event ID at startup: {self.max_id_at_start}")
         # C2: Behavioral AI Engine

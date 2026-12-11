@@ -67,6 +67,8 @@ def _get_pid_from_pipeline(filepath: str, pipeline_host: str = "127.0.0.1",
     cases where C1's event hasn't landed in the pipeline yet (e.g.
     local testing without a full agent pipeline running).
     """
+    if __import__("os").environ.get("GHOST_LEGACY_PIPELINE", "1") == "0":
+        return 0, "unknown"   # the old pipeline is gone; the /proc scan is the lookup
     import urllib.request
     try:
         url = f"http://{pipeline_host}:{pipeline_port}/events?limit=200&min_score=0"
@@ -168,6 +170,8 @@ class FileEntropyMonitor:
                 log.error(f"C15 alert publish failed, falling back to the pipeline socket: {ex}")
         if not event:
             return
+        if __import__("os").environ.get("GHOST_LEGACY_PIPELINE", "1") == "0":
+            return   # plain telemetry had no reader after the pipeline; alerts already went to the durable alert path
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.settimeout(2)

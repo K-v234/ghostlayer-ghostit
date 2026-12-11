@@ -1,0 +1,7 @@
+# step 2 of retiring the old pipeline: detection no longer depends on it (events come from the topics)
+services:
+  detection:
+    command: ["python3", "detection/engine.py", "--api", "http://ghostit-sidestores:8000", "--poll-interval", "3",
+              "--pipeline-host", "ghostit-sidestores", "--pipeline-port", "9000", "--log-level", "DEBUG"]
+    environment:
+      GHOST_LEGACY_PIPELINE: "0"
