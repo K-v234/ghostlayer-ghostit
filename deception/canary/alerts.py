@@ -1,6 +1,6 @@
 """
 Ghost IT — Canary Alert Forwarder
-Sends canary hit events to the Ghost IT pipeline.
+Publishes canary hit events to the replicated alerts topic.
 Canary hits are ALWAYS score=100, alert=True — zero ambiguity.
 """
 from __future__ import annotations
@@ -27,13 +27,11 @@ class CanaryAlert:
 
 class AlertForwarder:
     """
-    Forwards canary hits to Ghost IT pipeline as score=100 events.
-    Falls back to local log if pipeline unavailable.
+    Publishes canary hits to the replicated alerts topic as score=100 events (durable: spooled on disk while the broker is down).
+    The old TCP send to the pipeline was removed; with no tenant configured a hit is logged at CRITICAL, never dropped silently.
     """
 
-    def __init__(self, host: str = "127.0.0.1", port: int = 9000):
-        self.host = host
-        self.port = port
+    def __init__(self):
         self._pub = None
 
     def _make_event(self, alert: CanaryAlert) -> dict:
@@ -78,7 +76,7 @@ class AlertForwarder:
         return self._pub
 
     def _send_durable(self, event: dict) -> bool:
-        """Durable alert path (replicated topic + on-disk spool). Needs the deployment's tenant; otherwise the keyed TCP send is used."""
+        """Durable alert path (replicated topic + on-disk spool). Needs the deployment's tenant (GHOST_DECEPTION_TENANT)."""
         tenant = os.environ.get("GHOST_DECEPTION_TENANT", "")
         if not tenant:
             return False
@@ -98,24 +96,6 @@ class AlertForwarder:
         if self._send_durable(event):
             log.warning(f"CANARY HIT [{alert.token_type}] {alert.description} | trigger={alert.hit_method} | by={alert.hit_by} (durable path)")
             return
-        # The pipeline's TCP port authenticates the connection by its first line (the customer API key).
-        key = os.environ.get("GHOST_API_KEY", "")
-        if not key:
-            log.critical("GHOST_API_KEY is not set: the pipeline will refuse this canary alert")
-        payload = (key + "\n").encode() + (json.dumps([event]) + "\n").encode()
-
-        try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(2)
-            s.connect((self.host, self.port))
-            s.sendall(payload)
-            s.close()
-            log.warning(
-                f"CANARY HIT [{alert.token_type}] {alert.description} "
-                f"| trigger={alert.hit_method} | by={alert.hit_by}"
-            )
-        except OSError:
-            log.critical(
-                f"CANARY HIT (pipeline down) [{alert.token_type}] "
-                f"{alert.description} | by={alert.hit_by}"
-            )
+        # No other path: the legacy TCP send to the pipeline was removed. Never lose a hit silently.
+        log.critical("CANARY HIT NOT DELIVERED (no durable path: set GHOST_DECEPTION_TENANT and the broker settings) "
+                     f"[{alert.token_type}] {alert.description} | by={alert.hit_by} | event={json.dumps(event)}")

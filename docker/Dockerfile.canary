@@ -18,7 +18,4 @@ ENV WORLDMODEL_DB_PATH=/data/world_model.duckdb
 ENV REPLAY_DB_PATH=/data/attack_replay.duckdb
 ENV EVOLUTION_DB_PATH=/data/self_evolution.duckdb
 
-CMD ["python3", "deception/canary/server.py", \
-     "--http-port", "8080", \
-     "--pipeline-host", "pipeline", \
-     "--pipeline-port", "9000"]
+CMD ["python3", "deception/canary/server.py", "--http-port", "8080"]

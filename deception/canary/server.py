@@ -11,7 +11,7 @@ Any hit = score 100 alert forwarded to pipeline immediately.
 
 Usage:
     python3 deception/canary/server.py
-    python3 deception/canary/server.py --http-port 8080 --pipeline-port 9000
+    python3 deception/canary/server.py --http-port 8080
 """
 import os
 import sys
@@ -46,10 +46,10 @@ CANARY_DIR = "/var/lib/ghostit/canary"
 
 
 class CanaryServer:
-    def __init__(self, http_port: int, pipeline_host: str, pipeline_port: int):
+    def __init__(self, http_port: int):
         self.http_port     = http_port
         self.registry      = TokenRegistry()
-        self.forwarder     = AlertForwarder(pipeline_host, pipeline_port)
+        self.forwarder     = AlertForwarder()
         self.watcher       = FileCanaryWatcher(self._on_file_hit)
         self._startup_time = _time.time()  # Suppress alerts for 10s after startup
 
@@ -86,21 +86,6 @@ class CanaryServer:
             hit_method  = event_type,
             extra       = {"filepath": filepath, "pid": pid, "comm": comm},
         ))
-        if pid:
-            try:
-                # HTTP-based contribution instead of direct DuckDB
-                # access -- see pipeline/server_v2.py's POST
-                # /cortex/contribute for full rationale (DuckDB
-                # single-writer concurrency conflicts when multiple
-                # separate Docker containers open the same file).
-                import urllib.request, urllib.parse
-                reason = urllib.parse.quote(f"canary_file:{token.description}"[:200])
-                url = (f"http://pipeline:8000/cortex/contribute?"
-                       f"pid={pid}&pillar=C3_deception&reason={reason}")
-                req = urllib.request.Request(url, method="POST")
-                urllib.request.urlopen(req, timeout=3)
-            except Exception as _ex:
-                log.debug(f"Cortex feed error: {_ex}")
 
     def _on_http_hit(self, path: str, client_ip: str, headers: dict):
         """Called when a canary HTTP endpoint is requested."""
@@ -252,11 +237,9 @@ class CanaryServer:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--http-port",      default=8080, type=int)
-    ap.add_argument("--pipeline-host",  default="127.0.0.1")
-    ap.add_argument("--pipeline-port",  default=9000, type=int)
     args = ap.parse_args()
 
-    server = CanaryServer(args.http_port, args.pipeline_host, args.pipeline_port)
+    server = CanaryServer(args.http_port)
     server.start()
 
 
