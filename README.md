@@ -15,22 +15,35 @@ Built by **Ghost Layer Technologies**, Chennai, India, for Indian small and mid-
 ## Architecture
 
 ```
- ENDPOINT                         SERVER
- ────────                         ──────────────────────────────────────────────────────────
- eBPF probes (agent/ebpf)         gateway (Rust, gRPC + mTLS)  ──►  Redpanda (replicated log)
-   │                                 Ingest.SendBatch                 ghost.events.v2 / .critical.v2
-   ▼                                 durable ack after broker ack     ghost.events.v1 / ghost.alerts.v1
- Rust agent (agent/rust)                                              │
-   critical lane ─► fsynced outbox     ┌──────────────┬───────────────┼───────────────┬───────────────┐
-   standard lane ─► bounded queue      ▼              ▼               ▼               ▼               ▼
-   (agent/sender)                  storage lane  ransomware lane  raw Parquet   alert enricher   detection engine
-        ▲                              │          (C15, no shed)   archive         / forwarder        │
-        │ signed commands              ▼                              │                                ▼
-        │                          ClickHouse + PostgreSQL        object store                    alerts / incidents
- control plane (control) ◄── GCRF (gcrf)                          (archive-replicator)                │
-   CheckIn / PollCommands /        self-healing                                                       ▼
-   ReportResult / GetTrust                                                          dashboard API ─► Ghost Command UI
+ ENDPOINT                              SERVER (Docker Compose, one host in the lab)
+ ────────                              ───────────────────────────────────────────────────────────────────────
+ eBPF probes (agent/ebpf)
+   │
+   ▼                                   gateway (Rust, gRPC)  ── mTLS, hybrid X25519MLKEM768, OTel spans (opt-in)
+ Rust agent (agent/rust)               Ingest.SendBatch: identity from the certificate, dedupe, durable ack
+   critical lane ─► fsynced outbox ──►        │ acks only after the broker confirms
+   standard lane ─► bounded queue             ▼
+   (agent/sender)                      Redpanda (TLS + SASL listener :9094, per-service ACLs)
+        ▲                                ghost.events.v2 · ghost.events.critical.v2 · ghost.alerts.v1
+        │ signed, expiring commands      ghost.events.supplemental.v1 (/tmp and /dev/shm file opens)
+        │                                      │
+        │      ┌───────────────┬───────────────┼────────────────┬───────────────────┐
+        │      ▼               ▼               ▼                ▼                   ▼
+        │  storage lane   ransomware lane  archive writers  alert enricher    detection engine
+        │  (ClickHouse +  (C15, never      (raw + alert     (async, adds        rules · behavioural AI
+        │   PostgreSQL)    sheds)           Parquet, 90 d /   context)           · detectors (C9/10/14/20)
+        │                                   365 d retention)                      │ reads the topics only
+        │                                          │                              ▼
+        │                                     object store               alerts ─► ghost.alerts.v1
+        │                                                                          │
+ control plane (control) ◄── GCRF (gcrf)         sidestores (DuckDB side stores:   ▼
+   CheckIn / PollCommands /     signed capsules,   Cortex, behavioural DNA,   dashboard API ─► Ghost Command UI
+   ReportResult / GetTrust      bounded healing     thresholds, replay, response,
+                                                    threat mesh) ◄── dashboard API proxy, alert enricher
+ Observability: Prometheus · Grafana · Tempo (OTLP/HTTP)         Federated learning (fl) over mTLS gRPC :9445
 ```
+
+Note: the old `pipeline` ingest service (DuckDB, TCP :9000) was retired on 11 Dec 2026. Nothing in the path above uses it.
 
 Key properties, all stated in the code:
 - **At-least-once delivery.** Consumers deduplicate on `event_id`; the gateway also drops events whose per-endpoint sequence is not new.
@@ -60,7 +73,7 @@ Key properties, all stated in the code:
 | `snn`, `model_pipeline` | Spiking-network shadow evaluation against conventional baselines; model training, registry and updater |
 | `deception` | Canary server and tokens, SSH honeypot, network isolation, moving-target rotation and decoy identity |
 | `compliance`, `db` | DPDP consent, breach notification (72 h), residency checks, PII flags, two-person erasure; PostgreSQL and ClickHouse access and migrations |
-| `pipeline` | The original ingestion/query service (DuckDB/Parquet era). Still present; the replicated-log path above replaces it |
+| `pipeline` | `server_v2.py`, which now runs only in the `sidestores` role (the DuckDB side stores); the original ingestion service was retired on 11 Dec 2026. Image: `docker/Dockerfile.sidestores` |
 | `dashboard/api` | FastAPI backend ("Ghost Core"): tenant-scoped, role-based, SSE live feed |
 | `dashboard/command` | **Ghost Command**: TypeScript/Vite operator console (investigation graph, deception, trust, erasure approvals, neuromorphic evidence) |
 | `observability` | Prometheus, Grafana, Tempo, a read-only service exporter |
@@ -101,9 +114,9 @@ sudo agent/rust/target/debug/ghost-agent
 ```
 
 Notes on the compose stack:
-- `docker-compose.yml` holds the original services (pipeline, redis, canary, detection, causal-engine, dashboard-api, prometheus, grafana). `docker-compose.blueprint.yml` adds the replicated-log path (redpanda, gateway, storage-lane, ransomware-lane, detection). Other overlays add the control plane, GCRF, federated learning, the honeypot, ClickHouse, PostgreSQL, the object store, authentication and TLS for the broker, and observability.
+- `docker-compose.yml` holds the original services (redis, canary, detection, causal-engine, dashboard-api, prometheus, grafana). The `sidestores` service is in `docker-compose.sidestores.yml`. `docker-compose.blueprint.yml` adds the replicated-log path (redpanda, gateway, storage-lane, ransomware-lane, detection). Other overlays add the control plane, GCRF, federated learning, the honeypot, ClickHouse, PostgreSQL, the object store, authentication and TLS for the broker, and observability.
 - Print rendered configuration only with `config -q`; the full output can contain secrets.
-- When recreating `control`, `detection` or `gcrf`, include `docker-compose.observability.yml`. When recreating the pipeline or `dashboard-api`, include the base file plus the control and GCRF overlays.
+- When recreating `control`, `detection` or `gcrf`, include `docker-compose.observability.yml`. When recreating `dashboard-api` or `sidestores`, include the base file plus the control and GCRF overlays. If `config -q` fails with "neither an image nor a build context", an overlay mentions a service whose file is missing from the list: build the list from all running containers' `com.docker.compose.project.config_files` labels.
 - `start.sh` is the original one-command start for the base stack only. It predates the overlays.
 - A static musl agent build is in `agent/rust/build-musl.sh`.
 
@@ -138,6 +151,7 @@ On Ubuntu kernels 7.0.0-38 and later (tested on 7.0.0-44), tracepoints for sysca
 | GraphSAGE | Code present; not trained on real labelled data |
 | Regional cells, Firecracker isolation, hardware HSM | Not possible on the single lab machine |
 | Backups | Local; no off-host copy configured yet |
+| Legacy pipeline | Retired 11 Dec 2026 (stopped, container and compose service removed); the DuckDB side stores run in `sidestores`. `causal-engine/ensemble.py` still polls the old pipeline API and is not running |
 
 `docs/TECHNICAL_DEBT.md` lists known gaps and why each was deferred. `docs/DISASTER_RECOVERY.md` records measured recovery numbers (dated; parts predate the current stack).
 
