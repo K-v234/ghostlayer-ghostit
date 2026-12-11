@@ -1,0 +1,8 @@
+# Incident bridge: detection also reads ghost.alerts.v1 and turns ransomware-lane (C15) and exfiltration (C20) alerts
+# into PostgreSQL alerts and incidents. Remove this file from the list and recreate detection to switch it off.
+services:
+  detection:
+    environment:
+      GHOST_INCIDENT_BRIDGE: "1"
+    volumes:
+      - ./detection/incident_bridge.py:/app/detection/incident_bridge.py:ro

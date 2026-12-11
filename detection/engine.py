@@ -588,6 +588,14 @@ class DetectionEngine:
             _alert_publisher().service()
         except Exception:
             pass
+        if os.environ.get("GHOST_INCIDENT_BRIDGE", "0") == "1" and not hasattr(self, "_incident_bridge"):
+            try:
+                import incident_bridge as _ib
+                self._incident_bridge = _ib.IncidentBridge.from_env()
+                self._incident_bridge.start()
+            except Exception as _ib_ex:
+                self._incident_bridge = None
+                log.warning("incident bridge not started: %s", _ib_ex)
         """Events that never pass through the gateway (auth log tailer, /tmp and /dev/shm opens).
         A background poller (supplemental.py) reads them from the pipeline store, so a slow
         pipeline can never stall this loop; each event id is delivered exactly once.

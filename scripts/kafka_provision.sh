@@ -19,6 +19,7 @@ acl svc-gateway    --operation write,describe --topic $E,$EC
 acl svc-detection  --operation read,describe  --topic $E,$EC
 acl svc-detection  --operation read,describe  --group ghost-detection-v1 --resource-pattern-type prefixed
 acl svc-detection  --operation write,describe --topic $A
+acl svc-detection  --operation read,describe  --topic $A
 acl svc-detection  --operation idempotent_write --cluster
 acl svc-ransom     --operation read,describe  --topic $E,$EC
 acl svc-ransom     --operation read,describe  --group ghost-ransom-v1 --resource-pattern-type prefixed
