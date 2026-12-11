@@ -1,9 +1,16 @@
-FROM ghostlayer-ghostit-pipeline
-COPY gateway/proto/ /tmp/proto/
-RUN pip install --no-cache-dir confluent-kafka==2.5.3 grpcio-tools \
- && mkdir -p /app/lanes \
- && python3 -m grpc_tools.protoc -I /tmp/proto --python_out=/app/lanes /tmp/proto/ingest.proto \
- && pip uninstall -y grpcio-tools grpcio \
- && rm -rf /tmp/proto
+# Standalone image for the raw archive writer: no dependency on the legacy pipeline image.
+# ingest_pb2 is generated in a build stage so protoc and grpc stay out of the final image.
+FROM python:3.11-slim AS proto
+WORKDIR /w
+RUN pip install --no-cache-dir --default-timeout=120 --retries 10 grpcio-tools
+COPY gateway/proto/ /proto/
+RUN mkdir /out && python3 -m grpc_tools.protoc -I /proto --python_out=/out /proto/ingest.proto
+
+FROM python:3.11-slim
 WORKDIR /app
+COPY docker/archive-requirements.txt /tmp/archive-requirements.txt
+RUN pip install --no-cache-dir --default-timeout=120 --retries 10 -r /tmp/archive-requirements.txt
+COPY db/ ./db/
+COPY lanes/ ./lanes/
+COPY --from=proto /out/ingest_pb2.py ./lanes/ingest_pb2.py
 ENV PYTHONPATH=/app/lanes
