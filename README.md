@@ -43,7 +43,7 @@ Key properties, all stated in the code:
 | Path | What it is |
 |---|---|
 | `agent/ebpf` | eBPF C probes (`ghost_agent.bpf.c`), self-watch probe, legacy Python forwarder and scorer |
-| `agent/rust` | Agent daemon: ring-buffer reader, coalescer, per-process rate limiter, self-protection, TLS pinning, hybrid release signing |
+| `agent/rust` | Agent daemon: ring-buffer reader, coalescer, per-process rate limiter, self-protection, hybrid release signing |
 | `agent/sender` | Durable outbox + mTLS gRPC delivery with exponential backoff |
 | `agent/control` | Agent-side command channel: signature check first, replay protection, bounded idempotent actions |
 | `agent/winsidecar`, `windows-agent` | Windows collector (C++ ETW + eBPF-for-Windows hook) and the Rust sidecar that forwards it |
@@ -101,7 +101,7 @@ sudo agent/rust/target/debug/ghost-agent
 ```
 
 Notes on the compose stack:
-- `docker-compose.yml` holds the original services (pipeline, redis, canary, detection, causal-engine, dashboard-api, dashboard, prometheus, grafana). `docker-compose.blueprint.yml` adds the replicated-log path (redpanda, gateway, storage-lane, ransomware-lane, detection). Other overlays add the control plane, GCRF, federated learning, the honeypot, ClickHouse, PostgreSQL, the object store, authentication and TLS for the broker, and observability.
+- `docker-compose.yml` holds the original services (pipeline, redis, canary, detection, causal-engine, dashboard-api, prometheus, grafana). `docker-compose.blueprint.yml` adds the replicated-log path (redpanda, gateway, storage-lane, ransomware-lane, detection). Other overlays add the control plane, GCRF, federated learning, the honeypot, ClickHouse, PostgreSQL, the object store, authentication and TLS for the broker, and observability.
 - Print rendered configuration only with `config -q`; the full output can contain secrets.
 - When recreating `control`, `detection` or `gcrf`, include `docker-compose.observability.yml`. When recreating the pipeline or `dashboard-api`, include the base file plus the control and GCRF overlays.
 - `start.sh` is the original one-command start for the base stack only. It predates the overlays.
@@ -109,7 +109,7 @@ Notes on the compose stack:
 
 ## Kernel note (eBPF agent)
 
-On Ubuntu kernels 7.0.0-38 and later (tested on 7.0.0-44), tracepoints for syscalls that take user pointers (execve, openat, rename and others) only run on the CPU the probe attached on, unless a perf event exists on every CPU (Launchpad LP#2170225). The agent opens plain counting events on all other CPUs at start-up to avoid this. Verify with `scripts/check_syscall_tp_cpus.sh`. CPUs hot-plugged after start-up are not covered.
+On Ubuntu kernels 7.0.0-38 and later (tested on 7.0.0-44), tracepoints for syscalls that take user pointers (execve, openat, rename and others) only run on the CPU the probe attached on, unless a perf event exists on every CPU (Launchpad LP#2170225). The agent opens plain counting events on all other CPUs at start-up to avoid this. Verify with `scripts/check_syscall_tp_cpus.sh`. A CPU that comes back online after start-up gets fresh counters within 2 s (the agent checks /sys/devices/system/cpu/online).
 
 ## Testing
 
