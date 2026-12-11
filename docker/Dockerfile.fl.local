@@ -1,6 +1,6 @@
-# Federation service image for hosts where PyPI is unreachable: numpy is taken from the already-built pipeline image,
+# Federation service image for hosts where PyPI is unreachable: numpy is taken from the already-built archive-writer image (the pipeline image is being retired),
 # everything else (grpc, protobuf, cryptography, psycopg) from the control image. No pip.
-FROM ghostlayer-ghostit-pipeline AS np
+FROM ghostlayer-ghostit-archive-writer AS np
 FROM ghostlayer-ghostit-control
 COPY --from=np /usr/local/lib/python3.11/site-packages/numpy /usr/local/lib/python3.11/site-packages/numpy
 COPY --from=np /usr/local/lib/python3.11/site-packages/numpy.libs /usr/local/lib/python3.11/site-packages/numpy.libs

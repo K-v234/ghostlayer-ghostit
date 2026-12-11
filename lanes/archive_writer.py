@@ -177,6 +177,21 @@ class ArchiveWriter:
         return len(events)
 
 
+def retention_settings(env=None):
+    """(raw_days, alert_days, every_s) from the environment, defaults as in the old pipeline thread (90, 365, hourly).
+    None when a value is not a sane number: refuse, never guess (0 days would delete the whole archive)."""
+    e = os.environ if env is None else env
+    try:
+        raw = int(e.get("GHOST_RETENTION_RAW_DAYS", "90"))
+        alert = int(e.get("GHOST_RETENTION_ALERT_DAYS", "365"))
+        every = int(e.get("GHOST_RETENTION_EVERY_S", "3600"))
+    except ValueError:
+        return None
+    if raw < 7 or alert < 7 or every < 60:
+        return None
+    return raw, alert, every
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [archive-writer] %(levelname)s %(message)s")
     brokers = os.environ.get("GHOST_BROKERS", "redpanda:9092")
@@ -197,6 +212,27 @@ def main():
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
     log.info("archive writer started: topic=%s group=%s root=%s", topic, group, root)
+    rs = retention_settings()
+    if rs is None:
+        log.error("retention NOT running: GHOST_RETENTION_* must be numbers (raw and alert days >= 7, interval >= 60 s)")
+    else:
+        raw_d, alert_d, every = rs
+        import threading as _th
+
+        def _retention_loop():
+            time.sleep(60)
+            while not stop:
+                n = event_sink.retention(root, raw_days=raw_d, alert_days=alert_d)
+                if n is None:
+                    log.warning("retention: catalogue unavailable, will retry")
+                elif n:
+                    log.info("retention: deleted %d files (raw > %d d, alerts > %d d)", n, raw_d, alert_d)
+                for _ in range(every):
+                    if stop:
+                        break
+                    time.sleep(1)
+        _th.Thread(target=_retention_loop, daemon=True).start()
+        log.info("retention on: raw %d d, alerts %d d, every %d s", raw_d, alert_d, every)
     last = time.monotonic()
     try:
         while not stop:
