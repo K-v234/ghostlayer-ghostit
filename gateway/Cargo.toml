@@ -4,7 +4,7 @@ version = "0.2.0"
 edition = "2021"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "time", "sync", "signal", "io-util"] }
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.13", default-features = false, features = ["router", "transport", "codegen", "prost", "tls-aws-lc"] }
 prost = "0.13"

@@ -35,6 +35,8 @@ use pb::{BatchAck, Event, EventBatch, Priority};
 
 /// rskafka's TLS feature switches on rustls' ring backend next to aws-lc-rs, so rustls can no longer
 /// choose a default provider on its own. Install aws-lc-rs process-wide (idempotent; a second call is a no-op).
+mod otel;
+
 fn install_crypto_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
@@ -327,18 +329,23 @@ pub struct Gateway {
     seen: Mutex<HashMap<String, (String, u64)>>,
     inflight: Semaphore,
     pub stats: Arc<Stats>,
+    pub otel: Option<Arc<otel::Otel>>,
 }
 
 impl Gateway {
     pub fn new(publisher: Arc<dyn Publisher>, cfg: Config) -> Self {
         let inflight = Semaphore::new(cfg.max_inflight);
-        Self { publisher, cfg, seen: Mutex::new(HashMap::new()), inflight, stats: Arc::new(Stats::default()) }
+        Self { publisher, cfg, seen: Mutex::new(HashMap::new()), inflight, stats: Arc::new(Stats::default()), otel: None }
+    }
+
+    pub fn with_otel(mut self, o: Option<Arc<otel::Otel>>) -> Self {
+        self.otel = o;
+        self
     }
 }
 
-#[tonic::async_trait]
-impl Ingest for Gateway {
-    async fn send_batch(&self, request: Request<EventBatch>) -> Result<Response<BatchAck>, Status> {
+impl Gateway {
+    async fn send_batch_inner(&self, request: Request<EventBatch>) -> Result<Response<BatchAck>, Status> {
         let _permit = self.inflight.try_acquire().map_err(|_| {
             self.stats.busy.fetch_add(1, Ordering::Relaxed);
             Status::resource_exhausted("gateway busy, retry with backoff")
@@ -438,6 +445,29 @@ impl Ingest for Gateway {
     }
 }
 
+#[tonic::async_trait]
+impl Ingest for Gateway {
+    async fn send_batch(&self, request: Request<EventBatch>) -> Result<Response<BatchAck>, Status> {
+        let span = self.otel.as_ref().and_then(|o| o.begin());
+        let events = request.get_ref().events.len() as i64;
+        let r = self.send_batch_inner(request).await;
+        if let (Some(o), Some(s)) = (self.otel.as_ref(), span) {
+            let mut attrs = vec![("events", otel::Attr::Int(events))];
+            match &r {
+                Ok(a) => {
+                    let a = a.get_ref();
+                    attrs.push(("accepted", otel::Attr::Int(a.accepted as i64)));
+                    attrs.push(("duplicates", otel::Attr::Int(a.duplicates as i64)));
+                    attrs.push(("code", otel::Attr::Str("Ok".to_string())));
+                }
+                Err(e) => attrs.push(("code", otel::Attr::Str(format!("{:?}", e.code())))),
+            }
+            o.end(s, "gateway.send_batch", attrs, r.is_err());
+        }
+        r
+    }
+}
+
 pub fn tls_config(cert_pem: Vec<u8>, key_pem: Vec<u8>, client_ca_pem: Vec<u8>) -> ServerTlsConfig {
     ServerTlsConfig::new()
         .identity(Identity::from_pem(cert_pem, key_pem))
@@ -528,7 +558,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             max_inflight: env_or("GHOST_GW_MAX_INFLIGHT", 256usize),
             partitions,
         },
-    );
+    )
+    .with_otel(otel::Otel::from_env());
     let stats = gateway.stats.clone();
     tokio::spawn(serve_metrics(env_or("GHOST_GW_METRICS_LISTEN", "0.0.0.0:9445".to_string()).parse()?, stats.clone()));
     tokio::spawn(async move {
@@ -874,6 +905,32 @@ mod tests {
         // at-least-once: the critical event is written twice, downstream must de-duplicate on event_id
         assert_eq!(ids.iter().filter(|i| i.as_str() == "evt-1").count(), 2);
         assert_eq!(ids.iter().filter(|i| i.as_str() == "evt-2").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn spans_carry_counts_but_no_identity() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let (rport, rx) = crate::otel::test_receiver().await;
+        let o = crate::otel::Otel::with_endpoint(format!("127.0.0.1:{rport}"), 1.0, Duration::from_millis(100));
+        let p = Arc::new(MemPub::default());
+        let gw = Gateway::new(p.clone(), Config { max_batch: 100, max_inflight: 64, partitions: 3 }).with_otel(Some(o));
+        let tls = tls_config(
+            std::fs::read(pki.dir.join("gateway.crt")).unwrap(),
+            std::fs::read(pki.dir.join("gateway.key")).unwrap(),
+            std::fs::read(pki.ca()).unwrap(),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(
+            Server::builder().tls_config(tls).unwrap().add_service(IngestServer::new(gw)).serve_with_incoming(TcpListenerStream::new(listener)),
+        );
+        let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false), ev(2, true)]).await.unwrap();
+        assert_eq!(ack.accepted, 2);
+        let req = tokio::time::timeout(Duration::from_secs(6), rx).await.expect("no span arrived").unwrap();
+        assert!(req.contains("gateway.send_batch"));
+        assert!(req.contains(r#""key":"accepted","value":{"intValue":"2"}"#), "{req}");
+        assert!(!req.contains("customer-test-001") && !req.contains("laptop-1"), "identities must not appear on spans");
     }
 
     #[tokio::test]
