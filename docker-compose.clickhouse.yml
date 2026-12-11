@@ -25,15 +25,5 @@ services:
       timeout: 3s
       retries: 30
 
-  # The pipeline ships events to ClickHouse and registers files in the PostgreSQL catalogue. Best effort and
-  # deliberately no depends_on: ingestion must neither wait for nor stop because of either database.
-  pipeline:
-    environment:
-      GHOST_PG_HOST: postgres
-      GHOST_PG_PASSWORD: ${GHOST_PG_PASSWORD:?set GHOST_PG_PASSWORD in .env}
-      GHOST_CH_HOST: clickhouse
-      GHOST_CH_PASSWORD: ${GHOST_CH_PASSWORD:?set GHOST_CH_PASSWORD in .env}
-      GHOST_CH_TIMEOUT: "10"
-
 volumes:
   ghostit-ch-data:

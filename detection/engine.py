@@ -246,7 +246,7 @@ from detectors.exfiltration_detector import ExfiltrationDetector
 
 # The side-store routes (Cortex, Behavioral DNA, adaptive thresholds, temporal memory) are served by ghostit-sidestores;
 # without GHOST_SIDESTORES_URL the old address (the main pipeline, which forwards them) is used.
-_SIDESTORES_BASE = os.environ.get("GHOST_SIDESTORES_URL", "http://ghostit-pipeline:8000").rstrip("/")
+_SIDESTORES_BASE = os.environ.get("GHOST_SIDESTORES_URL", "http://ghostit-sidestores:8000").rstrip("/")
 from detectors.ransomware_event_detector import EventRansomwareDetector
 from detectors.identity_detector import IdentityDetector
 from detectors.mitre_gap_detectors import (

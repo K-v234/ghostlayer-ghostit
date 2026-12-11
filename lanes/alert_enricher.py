@@ -16,7 +16,7 @@ import urllib.request
 from collections import OrderedDict
 
 log = logging.getLogger("alert_enricher")
-BASE = os.environ.get("GHOST_PIPELINE_URL", "http://ghostit-pipeline:8000")
+BASE = os.environ.get("GHOST_PIPELINE_URL", "http://ghostit-sidestores:8000")
 
 
 def _kafka_sasl():

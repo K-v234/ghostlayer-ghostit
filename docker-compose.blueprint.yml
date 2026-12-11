@@ -54,11 +54,8 @@ services:
     user: "${GHOST_UID}:${GHOST_GID}"
     depends_on:
       - redpanda
-      - pipeline
     environment:
       - GHOST_BROKERS=redpanda:9092
-      - GHOST_BR_PIPELINE_HOST=pipeline
-      - GHOST_BR_PIPELINE_PORT=9000
       - GHOST_API_KEYS_PATH=/etc/ghostit/secrets/api_keys.json
     volumes:
       - /etc/ghostit/secrets:/etc/ghostit/secrets:ro

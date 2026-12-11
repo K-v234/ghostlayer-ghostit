@@ -1,32 +1,6 @@
 
 services:
 
-  pipeline:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.pipeline
-    container_name: ghostit-pipeline
-    cap_add:
-      - SYS_PTRACE
-    env_file:
-      - /etc/ghostit/.env
-    ports:
-      - "8000:8000"
-      - "9000:9000"
-      - "9001:9001"
-    volumes:
-      - ghostit-data:/data
-      - /home/ubuntu/ghostlayer/agent-releases:/home/ubuntu/ghostlayer/agent-releases
-      - /etc/ghostit/secrets:/etc/ghostit/secrets:ro
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "python3", "-c",
-             "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-
   redis:
 
     image: redis:7-alpine
@@ -66,9 +40,6 @@ services:
       - "8080:8080"
     volumes:
       - ghostit-data:/data
-    depends_on:
-      pipeline:
-        condition: service_healthy
     restart: unless-stopped
 
     healthcheck:
@@ -100,8 +71,6 @@ services:
     volumes:
       - ghostit-data:/data
     depends_on:
-      pipeline:
-        condition: service_healthy
       redis:
         condition: service_healthy
     restart: unless-stopped
@@ -131,9 +100,6 @@ services:
       - /etc/ghostit/.env
     volumes:
       - ghostit-data:/data
-    depends_on:
-      pipeline:
-        condition: service_healthy
     restart: unless-stopped
 
     healthcheck:
@@ -168,9 +134,6 @@ services:
     environment:
       - PIPELINE_API=http://ghostit-sidestores:8000
       - GHOST_ALERT_WEBHOOK_TOKEN=${GHOST_ALERT_WEBHOOK_TOKEN:-}
-    depends_on:
-      pipeline:
-        condition: service_healthy
     restart: unless-stopped
 
     healthcheck:
@@ -193,9 +156,6 @@ services:
       - ghostit-prometheus-data:/prometheus
     ports:
       - "9090:9090"
-    depends_on:
-      pipeline:
-        condition: service_healthy
     restart: unless-stopped
   grafana:
     image: grafana/grafana:latest
