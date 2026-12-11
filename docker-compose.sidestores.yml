@@ -6,7 +6,7 @@ services:
   sidestores:
     build:
       context: .
-      dockerfile: docker/Dockerfile.pipeline
+      dockerfile: docker/Dockerfile.sidestores
     container_name: ghostit-sidestores
     env_file:
       - /etc/ghostit/.env

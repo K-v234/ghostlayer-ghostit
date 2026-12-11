@@ -1,0 +1,32 @@
+# Standalone image for the DuckDB side stores (Cortex, behavioural DNA, thresholds, temporal memory, world model,
+# replay, response, threat mesh, deception, evolution). Same code as before (pipeline/server_v2.py in the sidestores role),
+# own build, libraries pinned to the versions that run in production.
+FROM python:3.11-slim
+WORKDIR /app
+COPY docker/requirements.sidestores.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
+COPY pipeline/ ./pipeline/
+COPY db/ ./db/
+COPY integrations/threat_intel/ ./integrations/threat_intel/
+COPY causal-engine/ ./causal-engine/
+ENV PYTHONPATH=/app/db
+ENV CORTEX_DB_PATH=/data/cortex.duckdb
+ENV TEMPORAL_DB_PATH=/data/temporal_memory.duckdb
+ENV THRESHOLDS_DB_PATH=/data/adaptive_thresholds.duckdb
+ENV RESPONSE_DB_PATH=/data/autonomous_response.duckdb
+# SAFETY: simulation mode by default -- decisions logged, no real action executed.
+ENV GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED=false
+ENV GHOSTIT_SHADOW_DIR=/data/shadow_copies
+ENV MESH_DB_PATH=/data/threat_mesh.duckdb
+ENV GHOSTIT_DEPLOYMENT_ID=keerthivahanan-cloud-mumbai
+ENV WORLDMODEL_DB_PATH=/data/world_model.duckdb
+ENV REPLAY_DB_PATH=/data/attack_replay.duckdb
+ENV EVOLUTION_DB_PATH=/data/self_evolution.duckdb
+ENV GHOST_PIPELINE_ROLE=sidestores
+EXPOSE 8000 9000
+CMD ["python3", "pipeline/server_v2.py", \
+     "--tcp-host", "0.0.0.0", \
+     "--tcp-port", "9000", \
+     "--http-host", "0.0.0.0", \
+     "--http-port", "8000", \
+     "--parquet-dir", "/data/parquet"]
