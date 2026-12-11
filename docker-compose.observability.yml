@@ -32,6 +32,10 @@ services:
     environment:
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://ghostit-tempo:4318
       - GHOST_OTEL_SAMPLE=0.1
+  gateway:
+    environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://ghostit-tempo:4318
+      - GHOST_OTEL_SAMPLE=0.1
   control:
     environment:
       - OTEL_EXPORTER_OTLP_ENDPOINT=http://ghostit-tempo:4318
