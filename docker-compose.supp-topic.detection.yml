@@ -1,0 +1,5 @@
+# step 1 of retiring the old pipeline: detection reads the supplemental file opens from the topic, not from the pipeline
+services:
+  detection:
+    environment:
+      GHOST_SUPPLEMENTAL_SOURCE: topic

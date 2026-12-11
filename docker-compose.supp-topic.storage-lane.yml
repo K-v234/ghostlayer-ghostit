@@ -1,0 +1,7 @@
+# step 1 of retiring the old pipeline: the storage lane produces /tmp and /dev/shm file opens to a Redpanda topic
+services:
+  storage-lane:
+    environment:
+      GHOST_STORE_SINK: topic
+    volumes:
+      - ./lanes/supplemental_sink.py:/app/lanes/supplemental_sink.py:ro
