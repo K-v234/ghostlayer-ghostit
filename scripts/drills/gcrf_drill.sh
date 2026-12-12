@@ -1,11 +1,11 @@
 #!/bin/bash
-# Credentials come from the environment: GHOST_API_KEY and, for the GCRF drills, GCRF_DRILL_PASS. Nothing secret is stored in this file.
+# Credentials come from the environment: GHOST_API_KEY. Nothing secret is stored in this file.
 # §15 healing safety drill (live). Real fault: gateway paused -> endpoint telemetry silent while the agent stays alive.
 # Expected: GCRF detects, matches the signed capsule, takes a lease, sends restart_collector, the proof (fresh_telemetry) FAILS because
 # the gateway is paused, so it rolls back and NEVER reports the endpoint healthy. Cleanup always unpauses the gateway and turns autonomy off.
 mkdir -p /tmp/dr
 cd ~/ghostlayer-ghostit || exit 1
-PASS="${GCRF_DRILL_PASS:?set GCRF_DRILL_PASS in the environment before running}" FAIL=0
+PASS=0; FAIL=0
 ok()  { echo "PASS  $1"; PASS=$((PASS+1)); }
 bad() { echo "FAIL  $1"; FAIL=$((FAIL+1)); }
 PSQL() { docker exec ghostlayer-ghostit-postgres-1 psql -U ghostit -d ghostit -At -F '|' -c "$1" 2>&1; }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Credentials come from the environment: GHOST_API_KEY and, for the GCRF drills, GCRF_DRILL_PASS. Nothing secret is stored in this file.
+# Credentials come from the environment: GHOST_API_KEY. Nothing secret is stored in this file.
 set -u
 cd ~/ghostlayer-ghostit || exit 1
 sudo -v || exit 1

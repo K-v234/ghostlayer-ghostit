@@ -1,11 +1,11 @@
 #!/bin/bash
-# Credentials come from the environment: GHOST_API_KEY and, for the GCRF drills, GCRF_DRILL_PASS. Nothing secret is stored in this file.
+# Credentials come from the environment: GHOST_API_KEY. Nothing secret is stored in this file.
 # §15 GCRF COMMITTED-PATH drill (live). Real fault: the debug agent's built-in injector detaches the eBPF collector once
 # (the agent stays alive, telemetry goes silent). Expected: GCRF detects, probes (collector_up=false), matches the signed capsule,
 # takes a lease, sends restart_collector, verification passes (attached + fresh telemetry + channel roundtrip), state = committed.
 set -u
 mkdir -p /tmp/dr; REPO=$HOME/ghostlayer-ghostit; cd "$REPO" || exit 1
-PASS="${GCRF_DRILL_PASS:?set GCRF_DRILL_PASS in the environment before running}" FAIL=0
+PASS=0; FAIL=0
 ok()  { echo "PASS  $1"; PASS=$((PASS+1)); }
 bad() { echo "FAIL  $1"; FAIL=$((FAIL+1)); }
 PSQL() { docker exec ghostlayer-ghostit-postgres-1 psql -U ghostit -d ghostit -At -F '|' -c "$1" 2>&1; }
