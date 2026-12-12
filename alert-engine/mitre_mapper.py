@@ -69,6 +69,12 @@ class T:
     # Credential Access
     BRUTE_FORCE     = MitreTag("TA0006", "Credential Access",  "T1110", "Brute Force",                     "T1110.001", "Password Guessing")
 
+    # Behavioural reasons with clear technique evidence in the text
+    CRED_FILES      = MitreTag("TA0006", "Credential Access",  "T1552", "Unsecured Credentials",           "T1552.001", "Credentials In Files")
+    AUTOSTART       = MitreTag("TA0003", "Persistence",        "T1547", "Boot or Logon Autostart Execution", "T1547",   "Autostart location write")
+    SETUID          = MitreTag("TA0004", "Privilege Escalation","T1548", "Abuse Elevation Control Mechanism", "T1548.001", "Setuid and Setgid")
+    STAGING         = MitreTag("TA0009", "Collection",         "T1074", "Data Staged",                     "T1074.001", "Local Data Staging")
+
     # Unknown
     UNKNOWN         = MitreTag("TA0000", "Unknown",            "T0000", "Unknown Technique",               "",          "")
 
@@ -126,6 +132,13 @@ _REASON_MAP: list[tuple[str, MitreTag]] = [
     ("apc",          T.APC_INJECT),
     ("hollow",       T.HOLLOW),
     ("divergence",   T.PROCESS_INJECT),
+    # behavioural reasons with technique evidence (appended last so existing matches keep priority)
+    ("sensitive file access", T.CRED_FILES),
+    ("credential file access", T.CRED_FILES),
+    ("persistence location write", T.AUTOSTART),
+    ("t1547",        T.AUTOSTART),
+    ("setting uid to root", T.SETUID),
+    ("bulk file access", T.STAGING),
 ]
 
 
