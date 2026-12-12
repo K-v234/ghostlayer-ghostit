@@ -317,8 +317,8 @@ def _top_source(limit):
                                    "host": r.get("host") or "linux"} for r in rows]}
         return _JsonBody(_dash_cached(("top", limit), 5.0, q))
     except Exception as ex:
-        log.warning("ClickHouse process list failed (%s); falling back to the pipeline store", ex)
-        return _pipeline_urlopen(f"{PIPELINE_API}/top/detailed?limit={limit}", timeout=5)
+        log.warning("ClickHouse process list failed (%s); returning 503", ex)
+        raise HTTPException(503, "ClickHouse unavailable")
 
 
 def _stats_source():
@@ -338,8 +338,8 @@ def _stats_source():
                     "last_seen": datetime.now(timezone.utc).astimezone().isoformat(), "source": "clickhouse"}
         return _JsonBody(_dash_cached(("stats",), 5.0, q))
     except Exception as ex:
-        log.warning("ClickHouse stats failed (%s); falling back to the pipeline store", ex)
-        return _pipeline_urlopen(f"{PIPELINE_API}/stats", timeout=5)
+        log.warning("ClickHouse stats failed (%s); returning 503", ex)
+        raise HTTPException(503, "ClickHouse unavailable")
 
 
 def _fetch_alerts_pipeline(limit: int = 50) -> list[dict]:
