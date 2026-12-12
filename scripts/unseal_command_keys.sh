@@ -8,6 +8,7 @@ S="${GHOST_KEYS_DIR:-$HOME/.ghostit-keys}"
 D="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/ghostit"
 H="${GHOST_HSM_DIR:-$HOME/.ghostit-hsm}"
 mkdir -p -m 700 "$D"
+[ "$(stat -c %U "$D")" = "$(id -un)" ] || sudo chown "$(id -un):$(id -gn)" "$D"   # Docker creates it as root when a bind source is missing after a reboot
 for n in command2.key command2.key.mldsa; do
   # Docker creates a directory when a bind-mounted file is missing at container start (after a reboot): clear it
   [ -d "$D/$n" ] && sudo rmdir "$D/$n"
