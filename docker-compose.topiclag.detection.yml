@@ -1,0 +1,4 @@
+services:
+  detection:
+    environment:
+      GHOST_TOPIC_MAX_LAG: "150000"
