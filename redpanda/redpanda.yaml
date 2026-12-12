@@ -1,4 +1,4 @@
-# Redpanda node config: trusted listener (open; anonymous is denied everything once authorization is on); the plaintext SASL listener :9093 was removed,
+# Redpanda node config: the open :9092 listener was removed on 12 Dec 2026 (no client used it); the plaintext SASL listener :9093 was removed,
 # SASL over TLS listener :9094 (certificate from the Ghost IT CA, /etc/ghostit/kafka/tls mounted at /etc/redpanda/certs).
 redpanda:
   data_directory: /var/lib/redpanda/data
@@ -7,10 +7,8 @@ redpanda:
   advertised_rpc_api: {address: redpanda, port: 33145}
   admin: [{address: 0.0.0.0, port: 9644}]
   kafka_api:
-    - {name: internal, address: 0.0.0.0, port: 9092, authentication_method: none}
     - {name: tls, address: 0.0.0.0, port: 9094, authentication_method: sasl}
   advertised_kafka_api:
-    - {name: internal, address: redpanda, port: 9092}
     - {name: tls, address: redpanda, port: 9094}
   kafka_api_tls:
     - name: tls

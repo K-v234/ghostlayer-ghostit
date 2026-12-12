@@ -11,10 +11,6 @@ services:
       - --reserve-memory=0M
       - --node-id=0
       - --check=false
-      - --kafka-addr=PLAINTEXT://0.0.0.0:9092
-      - --advertise-kafka-addr=PLAINTEXT://redpanda:9092
-    ports:
-      - "127.0.0.1:9092:9092"
     volumes:
       - ghostit-redpanda-data:/var/lib/redpanda/data
     networks:                 # stays on the deception network: the canary reaches only the broker through it
