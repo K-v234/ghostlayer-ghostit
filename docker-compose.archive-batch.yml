@@ -1,0 +1,4 @@
+services:
+  archive-writer:
+    volumes:
+      - ./lanes/archive_writer.py:/app/lanes/archive_writer.py:ro

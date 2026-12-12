@@ -99,11 +99,13 @@ def write_parquet(events, path):
 
 
 class ArchiveWriter:
-    def __init__(self, consumer, root, sink, fallback_tenant="", clock=time.time, max_batch=2000, seen_cap=50000):
+    def __init__(self, consumer, root, sink, fallback_tenant="", clock=time.time, max_batch=2000, seen_cap=50000, max_age=0.0):
         self.consumer, self.root, self.sink = consumer, root, sink
         self.fallback_tenant, self.clock, self.max_batch = fallback_tenant, clock, max_batch
         self._seen = OrderedDict()
         self._seen_cap = seen_cap
+        self.max_age = float(max_age)          # 0 = write every batch at once; > 0 = hold alerts up to this many seconds per file
+        self._pending, self._pending_ids, self._first = [], set(), None
         self._last_id = 0
         self._files = 0
         self.stats = {"rows": 0, "files": 0, "duplicates": 0, "malformed": 0, "ship_errors": 0}
@@ -130,7 +132,7 @@ class ArchiveWriter:
         return os.path.join(self.root, "alerts", dt.strftime("%Y/%m/%d/%H"),
                             "batch_%d_%d_%d.parquet" % (int(now * 1000), os.getpid(), self._files))
 
-    def step(self, timeout=0.5):
+    def step(self, timeout=0.5, force=False):
         """Process one batch. Returns rows written. Raises (without committing) if the Parquet file cannot be written."""
         msgs = self.consumer.consume(num_messages=self.max_batch, timeout=timeout)
         alerts, ids, got = [], set(), False
@@ -148,20 +150,30 @@ class ArchiveWriter:
                 self.stats["malformed"] += 1
                 continue
             aid = a.get("alert_id")
-            if aid and (aid in self._seen or aid in ids):
+            if aid and (aid in self._seen or aid in ids or aid in self._pending_ids):
                 self.stats["duplicates"] += 1
                 continue
             if aid:
                 ids.add(aid)
             alerts.append(a)
-        if not alerts:
+        if alerts:
+            if not self._pending:
+                self._first = self.clock()
+            self._pending.extend(alerts)
+            self._pending_ids |= ids
+        if not self._pending:
             if got:
                 self.consumer.commit(asynchronous=False)
             return 0
         now = self.clock()
+        if (not force and self.max_age > 0 and len(self._pending) < self.max_batch
+                and now - self._first < self.max_age):
+            return 0                                    # keep holding; offsets are committed only after the file is written
+        alerts, ids = self._pending, self._pending_ids
         events = [self._event(a, now) for a in alerts]
         path = self._path(now)
         write_parquet(events, path)                     # durable copy first; failure -> no commit -> redelivery
+        self._pending, self._pending_ids, self._first = [], set(), None
         for aid in ids:
             self._seen[aid] = True
         while len(self._seen) > self._seen_cap:
@@ -207,7 +219,7 @@ def main():
                   "auto.offset.reset": os.environ.get("GHOST_ARCHIVE_OFFSET_RESET", "latest"),
                   "max.poll.interval.ms": 900000})
     c.subscribe([topic], on_assign=lambda _c, parts: log.info("assigned partitions %s", [p.partition for p in parts]))
-    w = ArchiveWriter(c, root, event_sink, fallback)
+    w = ArchiveWriter(c, root, event_sink, fallback, max_age=float(os.environ.get("GHOST_ARCHIVE_ALERT_MAX_AGE", "10")))
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
@@ -245,6 +257,10 @@ def main():
                 last = time.monotonic()
                 log.info("stats %s", w.stats)
     finally:
+        try:
+            w.step(timeout=0, force=True)
+        except Exception as ex:
+            log.error("final flush failed (alerts stay uncommitted and are redelivered): %s", ex)
         c.close()
         log.info("archive writer stopped: %s", w.stats)
 
