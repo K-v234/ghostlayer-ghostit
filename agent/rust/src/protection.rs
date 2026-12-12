@@ -9,12 +9,7 @@
 //! Ghost Layer Technologies — CONFIDENTIAL
 
 use anyhow::Result;
-use ed25519_dalek::{SigningKey, Signer};
-use rand::rngs::OsRng;
 use std::process;
-use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncWriteExt;
-use tokio::net::TcpStream;
 use tracing::{info, warn, error};
 use crate::config::AgentConfig;
 

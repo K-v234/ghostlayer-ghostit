@@ -2,14 +2,13 @@
 //! Loads BPF, attaches 47 programs, reads ring buffers,
 //! forwards events to pipeline via channel.
 
-use anyhow::{Result, Context};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn, info, error};
 use crate::config::AgentConfig;
 use crate::pipeline::PipelineForwarder;
 #[cfg(target_os = "linux")]
 use libbpf_rs::{ObjectBuilder, RingBufferBuilder, MapCore, MapFlags};
-use std::mem;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -405,7 +404,7 @@ pub async fn run_event_loop(
         }
 
         let mut builder = ObjectBuilder::default();
-        let mut obj = match builder.open_file(&bpf_path) {
+        let obj = match builder.open_file(&bpf_path) {
             Ok(o) => match o.load() {
                 Ok(loaded) => loaded,
                 Err(e) => { error!("BPF load failed: {}", e); return; }
