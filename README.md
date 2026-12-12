@@ -131,7 +131,7 @@ On Ubuntu kernels 7.0.0-38 and later (tested on 7.0.0-44), tracepoints for sysca
 - `dashboard/command` uses Vitest (`npm test`).
 - **Never run the Ghost Core test suite against a live database.**
 - Lab detection validation (ransomware by process id, connect rules, C20, scan, load test): `scripts/validation/`.
-- CI: `.github/workflows/model_pipeline.yml` trains, signs and deploys models on `model-v*` tags and weekly; `release.yml` builds the static agent on `v*` tags, signs it with cosign and generates SLSA level 3 provenance.
+- CI: `.github/workflows/ci.yml` runs the Python unit tests (`scripts/ci_python_tests.sh`) and `cargo test --locked` on every push and pull request; `.github/workflows/model_pipeline.yml` trains, signs and deploys models on `model-v*` tags and weekly; `release.yml` builds the static agent on `v*` tags, signs it with cosign and generates SLSA level 3 provenance.
 
 ## Security model
 
