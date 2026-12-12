@@ -52,10 +52,12 @@ class Sources(unittest.TestCase):
         self.assertEqual(len(ns["_fetch_alerts"](50)), 1); ns["_fetch_alerts"](50)
         self.assertEqual(len(calls), 1)
 
-    def test_clickhouse_failure_falls_back_to_the_pipeline(self):
+    def test_clickhouse_failure_returns_503_not_the_retired_pipeline(self):
         def boom(n): raise RuntimeError("down")
-        ns = _load(_ch_alerts=boom, _fetch_alerts_pipeline=lambda n: ["pipeline"])
-        self.assertEqual(ns["_fetch_alerts"](5), ["pipeline"])
+        ns = _load(_ch_alerts=boom, HTTPException=_HX, _fetch_alerts_pipeline=lambda n: self.fail("the retired pipeline must not be used"))
+        with self.assertRaises(_HX) as cm:
+            ns["_fetch_alerts"](5)
+        self.assertEqual(cm.exception.status_code, 503)
 
     def test_switch_restores_the_pipeline_path(self):
         ns = _load(source="pipeline", _ch_alerts=lambda n: self.fail("clickhouse must not be used"), _fetch_alerts_pipeline=lambda n: ["pipeline"])

@@ -106,7 +106,13 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     async def stream(request: Request, s=Depends(verify_session)):
         last = request.headers.get("last-event-id", "")
         t = authz.require_tenant(s, "alerts:read")
-        return StreamingResponse(stream_events(lambda: scope_alerts(fetch_alerts(50), t), int(last) if last.isdigit() else 0, t, poll=poll),
+        def _stream_fetch():
+            try:
+                return scope_alerts(fetch_alerts(50), t)
+            except Exception as ex:
+                __import__("logging").getLogger("ghostcore").warning("alert stream: source unavailable (%s); no new alerts this poll", ex)
+                return []
+        return StreamingResponse(stream_events(_stream_fetch, int(last) if last.isdigit() else 0, t, poll=poll),
                                  media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"})
 

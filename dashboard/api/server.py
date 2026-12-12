@@ -298,8 +298,8 @@ def _fetch_alerts(limit: int = 50) -> list[dict]:
         rows = _dash_cached(("alerts", limit), 2.0, lambda: _ch_alerts(limit))
         return _alert_noise_filter(rows)
     except Exception as ex:
-        log.warning("ClickHouse alerts failed (%s); falling back to the pipeline store", ex)
-        return _fetch_alerts_pipeline(limit)
+        log.warning("ClickHouse alerts failed (%s); returning 503", ex)
+        raise HTTPException(503, "ClickHouse unavailable")
 
 
 def _top_source(limit):
@@ -370,7 +370,11 @@ async def _sse_generator(last_id: int, tenant: str) -> AsyncGenerator[str, None]
         if now - last_hb >= HEARTBEAT_INTERVAL:
             yield f": heartbeat {int(now)}\n\n"
             last_hb = now
-        alerts = _scope_alerts(_fetch_alerts(50), tenant)
+        try:
+            alerts = _scope_alerts(_fetch_alerts(50), tenant)
+        except Exception as ex:
+            log.warning("alert stream: source unavailable (%s); no new alerts this poll", ex)
+            alerts = []
         new_alerts = sorted(
             [a for a in alerts if a.get("id", 0) > seen_id],
             key=lambda a: a.get("id", 0)
