@@ -4,7 +4,7 @@
 # The password comes from GHOST_CH_PASSWORD in .env (never committed). Not published on any host port.
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:24.8-alpine
+    image: clickhouse/clickhouse-server:24.8-alpine@sha256:b002e56ed5c16e224c312527f6fcba7e77216fec5d7a88a7828f59efc614feb5
     restart: unless-stopped
     environment:
       CLICKHOUSE_DB: ghostit

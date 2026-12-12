@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.archive.raw
-    image: ghostlayer-ghostit-archive-raw
+    image: ghostlayer-ghostit-archive-raw@sha256:47a13d931466dd5a9613a791ed608211bc5e15bdec0799439ad4f50064c6ccd1
     container_name: ghostit-archive-writer-raw
     env_file:
       - /etc/ghostit/.env

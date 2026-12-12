@@ -3,7 +3,7 @@ services:
 
   redis:
 
-    image: redis:7-alpine
+    image: redis:7-alpine@sha256:8da19c7399dca900c6822a1cf30f9d2285585e2c4b457ff4095b0f4500054d3f
 
     container_name: ghostit-redis
 
@@ -149,7 +149,7 @@ services:
       retries: 5
 
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:latest@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
     container_name: ghostit-prometheus
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml
@@ -158,7 +158,7 @@ services:
       - "9090:9090"
     restart: unless-stopped
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:latest@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205
     container_name: ghostit-grafana
     ports:
       - "3001:3000"
