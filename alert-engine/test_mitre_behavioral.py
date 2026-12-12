@@ -11,6 +11,7 @@ CASES = [
     ("Persistence Location Write; T1547", "TA0003"),
     ("Behavioral anomaly: User process setting UID to root", "TA0004"),
     ("Bulk file access: 400 files in 60s", "TA0009"),
+    ("Internal fan-out: 3 private hosts on admin ports in 3600s", "TA0008"),
 ]
 
 

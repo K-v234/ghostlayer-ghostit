@@ -74,6 +74,7 @@ class T:
     AUTOSTART       = MitreTag("TA0003", "Persistence",        "T1547", "Boot or Logon Autostart Execution", "T1547",   "Autostart location write")
     SETUID          = MitreTag("TA0004", "Privilege Escalation","T1548", "Abuse Elevation Control Mechanism", "T1548.001", "Setuid and Setgid")
     STAGING         = MitreTag("TA0009", "Collection",         "T1074", "Data Staged",                     "T1074.001", "Local Data Staging")
+    LATERAL_FANOUT  = MitreTag("TA0008", "Lateral Movement",   "T1021", "Remote Services",                 "T1021",     "Admin-service fan-out")
 
     # Unknown
     UNKNOWN         = MitreTag("TA0000", "Unknown",            "T0000", "Unknown Technique",               "",          "")
@@ -139,6 +140,7 @@ _REASON_MAP: list[tuple[str, MitreTag]] = [
     ("t1547",        T.AUTOSTART),
     ("setting uid to root", T.SETUID),
     ("bulk file access", T.STAGING),
+    ("internal fan-out", T.LATERAL_FANOUT),
 ]
 
 

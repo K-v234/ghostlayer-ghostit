@@ -1,0 +1,5 @@
+services:
+  detection:
+    volumes:
+      - ./detection/engine.py:/app/detection/engine.py:ro
+      - ./detectors/internal_fanout_detector.py:/app/detectors/internal_fanout_detector.py:ro

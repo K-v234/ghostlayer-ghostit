@@ -243,6 +243,7 @@ from detection.ransomware.file_entropy_monitor import FileEntropyMonitor
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), '..'))
 from detectors.lolbin_detector import LOLBinDetector
 from detectors.exfiltration_detector import ExfiltrationDetector
+from detectors.internal_fanout_detector import InternalFanoutDetector
 
 # The side-store routes (Cortex, Behavioral DNA, adaptive thresholds, temporal memory) are served by ghostit-sidestores;
 # without GHOST_SIDESTORES_URL the old address (the main pipeline, which forwards them) is used.
@@ -470,6 +471,7 @@ class DetectionEngine:
         self._exfil = ExfiltrationDetector() if os.environ.get("GHOST_EXFIL_IN_ENGINE", "1") != "0" else None
         # the dedicated ransomware lane runs this detector without load shedding; set GHOST_RANSOM_IN_ENGINE=0 to avoid duplicate alerts
         self._ransom_events = EventRansomwareDetector() if os.environ.get("GHOST_RANSOM_IN_ENGINE", "1") != "0" else None
+        self._fanout = InternalFanoutDetector() if os.environ.get("GHOST_FANOUT_IN_ENGINE", "1") != "0" else None
         self._identity   = IdentityDetector()
         self._memory_exploit = MemoryExploitDetector()
         self._doh = DoHBehavioralAnalyzer()
@@ -1273,6 +1275,21 @@ class DetectionEngine:
                     _observe_threshold("C20_exfiltration", 90 if xf.severity == "critical" else 75)
                 else:
                     _observe_threshold("C20_exfiltration", 0)
+                # C21: internal fan-out (one process, many private hosts on remote-admin ports)
+                try:
+                    fo = self._fanout.check_event(e) if self._fanout is not None else None
+                except Exception as _ex_fo:
+                    log.error(f"Internal fan-out detector crashed: {_ex_fo}")
+                    fo = None
+                if fo:
+                    detections.append(Detection(
+                        rule_id     = "C21_INTERNAL_FANOUT",
+                        severity    = fo.severity,
+                        title       = f"Internal fan-out: {fo.peers} private hosts on admin ports in {fo.window_sec}s",
+                        description = f"Internal fan-out: process {fo.comm} (pid {fo.pid}) connected to {fo.peers} distinct private hosts on ports {fo.ports} ({', '.join(fo.sample)}) -- possible lateral movement",
+                        confidence  = 55 if fo.severity == "medium" else 80,
+                        evidence    = [e],
+                    ))
                 # C15 (event-based): mass write-then-rename-with-new-extension from endpoint file events
                 try:
                     rw = self._ransom_events.check_event(e) if self._ransom_events is not None else None
