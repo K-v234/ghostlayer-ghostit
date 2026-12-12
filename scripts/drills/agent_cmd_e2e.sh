@@ -1,5 +1,6 @@
 #!/bin/bash
 # Credentials come from the environment (or ./.env): GHOST_API_KEY. Nothing secret is stored in this file.
+# STALE: this helper signs with ghost-command-key-1 (/keys/command.key), which expired on 2026-11-26; that key file was retired on 2026-12-12. Its own end-to-end run needs a key-2 signing path (key-2 is HSM-sealed). The REPO, PKI and BPF values the drills read from it are unaffected.
 sudo -v || exit 1
 set -u
 REPO=~/ghostlayer-ghostit
