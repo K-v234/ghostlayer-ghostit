@@ -84,7 +84,7 @@ class RoundTrip(unittest.TestCase):
         self.assertEqual(c.save(), 4)
         b = engine()
         res = make(b, store)[0].load()
-        self.assertEqual(res, {"ransomware": len(a._ransomware.trackers), "chains": 1, "pid_comm": 3, "t1110": 1, "c9": "none"})
+        self.assertEqual(res, {"ransomware": len(a._ransomware.trackers), "chains": 1, "pid_comm": 3, "t1110": 1, "c9": "none", "fanout": "none"})
         for f, t in a._ransomware.trackers.items():
             u = b._ransomware.trackers[f]
             self.assertEqual((u.ema, u.var, u.n), (t.ema, t.var, t.n))

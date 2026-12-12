@@ -1,6 +1,6 @@
 """Checkpointed detector state.
 
-Five pieces of in-memory detector state are written to PostgreSQL (table detector_state) every
+Six pieces of in-memory detector state are written to PostgreSQL (table detector_state) every
 CHECKPOINT_INTERVAL seconds when they changed, and on SIGTERM, and are loaded when the engine starts:
 
   ransomware  EMA/variance/sample count of each ransomware feature (the learned baseline)
@@ -8,6 +8,7 @@ CHECKPOINT_INTERVAL seconds when they changed, and on SIGTERM, and are loaded wh
   pid_comm    pid -> process-name cache (order kept: it is evicted first-in-first-out)
   t1110       failed-login timestamps per source IP
   c9          per-program exec-memory baselines (a program's normal is a fixed property: no expiry)
+  fanout      C21 internal fan-out: peers, ports and last alert per (host, pid), so a restart keeps the window
 
 Rules: the detection loop never waits on or fails because of the database. Any store error is logged,
 trips a backoff, and detection carries on. An empty component is never written, so a failed load can
@@ -180,12 +181,79 @@ def _restore_c9(eng, payload, age_s, now):
     return n
 
 
+# ---- C21 internal fan-out ------------------------------------------------------------------------------
+FANOUT_MAX_KEYS = 2048
+FANOUT_MAX_PEERS = 64
+
+
+def _dump_fanout(eng):
+    st = getattr(getattr(eng, "_fanout", None), "_state", None)
+    if not st:
+        return {}
+    out = []
+    for key, v in list(st.items())[-FANOUT_MAX_KEYS:]:
+        try:
+            machine, pid = key
+            peers = {str(ip): float(t) for ip, t in list(v["peers"].items())[-FANOUT_MAX_PEERS:] if _num(t)}
+            alerted = v.get("alerted")
+            alerted = float(alerted) if _num(alerted) else None
+            if not peers and alerted is None:
+                continue
+            last = v.get("last")
+            last = float(last) if _num(last) else max(list(peers.values()) + ([alerted] if alerted is not None else []))
+            out.append([str(machine), int(pid), peers, sorted(int(p) for p in v["ports"] if _num(p)), alerted, last])
+        except Exception:
+            continue
+    return {"entries": out} if out else {}
+
+
+def _restore_fanout(eng, payload, age_s, now):
+    """Peers older than the detector's own window are dropped, so a long outage restores nothing."""
+    fo = getattr(eng, "_fanout", None)
+    st = getattr(fo, "_state", None)
+    if fo is None or st is None or not isinstance(payload, dict):
+        return 0
+    entries = payload.get("entries")
+    if not isinstance(entries, list):
+        return 0
+    window = float(getattr(fo, "window_sec", 3600))
+    if age_s > window:
+        return 0
+    mod = sys.modules.get(type(fo).__module__)
+    max_keys = int(getattr(mod, "MAX_KEYS", FANOUT_MAX_KEYS))
+    max_peers = int(getattr(mod, "MAX_PEERS_PER_KEY", FANOUT_MAX_PEERS))
+    cutoff = now - window
+    n = 0
+    for ent in entries:
+        try:
+            machine, pid, peers, ports, alerted, last = ent
+            if not isinstance(machine, str) or isinstance(pid, bool) or not isinstance(pid, int):
+                continue
+            if not isinstance(peers, dict) or not isinstance(ports, list):
+                continue
+            keep = {ip: float(t) for ip, t in peers.items() if isinstance(ip, str) and _num(t) and cutoff <= t <= now + 60}
+            keep = dict(list(keep.items())[-max_peers:])
+            al = float(alerted) if _num(alerted) and cutoff <= alerted <= now + 60 else None
+            if not keep and al is None:
+                continue
+            key = (machine, pid)
+            if key in st or len(st) >= max_keys:
+                continue
+            lv = float(last) if _num(last) and last <= now + 60 else max(list(keep.values()) + ([al] if al is not None else []))
+            st[key] = {"peers": keep, "ports": {int(p) for p in ports if _num(p)}, "alerted": al, "last": lv}
+            n += 1
+        except Exception:
+            continue
+    return n
+
+
 COMPONENTS = (
     ("ransomware", 1, _dump_ransomware, _restore_ransomware),
     ("chains", 1, _dump_chains, _restore_chains),
     ("pid_comm", 1, _dump_pid_comm, _restore_pid_comm),
     ("t1110", 1, _dump_t1110, _restore_t1110),
     ("c9", 1, _dump_c9, _restore_c9),
+    ("fanout", 1, _dump_fanout, _restore_fanout),
 )
 
 
