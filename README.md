@@ -56,7 +56,7 @@ Key properties, all stated in the code:
 | Path | What it is |
 |---|---|
 | `agent/ebpf` | eBPF C probes (`ghost_agent.bpf.c`), self-watch probe, legacy Python forwarder and scorer |
-| `agent/rust` | Agent daemon: ring-buffer reader, coalescer, per-process rate limiter, self-protection, hybrid release signing |
+| `agent/rust` | Agent daemon: ring-buffer reader, coalescer, per-process rate limiter, self-protection |
 | `agent/sender` | Durable outbox + mTLS gRPC delivery with exponential backoff |
 | `agent/control` | Agent-side command channel: signature check first, replay protection, bounded idempotent actions |
 | `agent/winsidecar`, `windows-agent` | Windows collector (C++ ETW + eBPF-for-Windows hook) and the Rust sidecar that forwards it |
@@ -114,7 +114,7 @@ sudo agent/rust/target/debug/ghost-agent
 ```
 
 Notes on the compose stack:
-- `docker-compose.yml` holds the original services (redis, canary, detection, causal-engine, dashboard-api, prometheus, grafana). The `sidestores` service is in `docker-compose.sidestores.yml`. `docker-compose.blueprint.yml` adds the replicated-log path (redpanda, gateway, storage-lane, ransomware-lane, detection). Other overlays add the control plane, GCRF, federated learning, the honeypot, ClickHouse, PostgreSQL, the object store, authentication and TLS for the broker, and observability.
+- `docker-compose.yml` holds the original services (canary, detection, causal-engine, dashboard-api, prometheus, grafana). The `sidestores` service is in `docker-compose.sidestores.yml`. `docker-compose.blueprint.yml` adds the replicated-log path (redpanda, gateway, storage-lane, ransomware-lane, detection). Other overlays add the control plane, GCRF, federated learning, the honeypot, ClickHouse, PostgreSQL, the object store, authentication and TLS for the broker, and observability.
 - Print rendered configuration only with `config -q`; the full output can contain secrets.
 - When recreating `control`, `detection` or `gcrf`, include `docker-compose.observability.yml`. When recreating `dashboard-api` or `sidestores`, include the base file plus the control and GCRF overlays. If `config -q` fails with "neither an image nor a build context", an overlay mentions a service whose file is missing from the list: build the list from all running containers' `com.docker.compose.project.config_files` labels.
 - `start.sh` is the original one-command start for the base stack only. It predates the overlays.
@@ -145,7 +145,7 @@ On Ubuntu kernels 7.0.0-38 and later (tested on 7.0.0-44), tracepoints for sysca
 | Area | State |
 |---|---|
 | Detection (ransomware, connect rules, C20, scan) | Validated on labelled workloads, one run each, on one VM |
-| Load behaviour | Partly met: agent memory stays bounded and no container restarts, but consumer-recovery within 300 s is not met |
+| Load behaviour | One run on the current stack passed 8/8 (11 Dec: about 10.8k events/s for 80 s, every consumer drained 147 s after the load ended, same agent process, no container restarts). Earlier runs missed the 300 s recovery criterion until an idle alert-forwarder consumer group was found and fixed. Single VM, one run |
 | Windows agent | Compiles and type-checks; never run end to end on Windows |
 | Federated learning | Built and tested with simulations and real telemetry slices; no live round with many participants |
 | GraphSAGE | Code present; not trained on real labelled data |
