@@ -468,6 +468,10 @@ impl Ingest for Gateway {
     }
 }
 
+/// Message size limits of the ingest service. main() and the test server both use these.
+pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = 64 * 1024;
+
 pub fn tls_config(cert_pem: Vec<u8>, key_pem: Vec<u8>, client_ca_pem: Vec<u8>) -> ServerTlsConfig {
     ServerTlsConfig::new()
         .identity(Identity::from_pem(cert_pem, key_pem))
@@ -587,8 +591,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(Duration::from_secs(15))
         .add_service(
             IngestServer::new(gateway)
-                .max_decoding_message_size(4 * 1024 * 1024)
-                .max_encoding_message_size(64 * 1024),
+                .max_decoding_message_size(MAX_REQUEST_BYTES)
+                .max_encoding_message_size(MAX_RESPONSE_BYTES),
         )
         .serve_with_shutdown(listen, async {
             let _ = tokio::signal::ctrl_c().await;
@@ -701,7 +705,7 @@ mod tests {
             Server::builder()
                 .tls_config(tls)
                 .unwrap()
-                .add_service(IngestServer::new(gw))
+                .add_service(IngestServer::new(gw).max_decoding_message_size(crate::MAX_REQUEST_BYTES).max_encoding_message_size(crate::MAX_RESPONSE_BYTES))
                 .serve_with_incoming(TcpListenerStream::new(listener)),
         );
         (port, stats)
@@ -740,6 +744,22 @@ mod tests {
             .await
             .map(|r| r.into_inner())
             .map_err(|s| format!("{:?}: {}", s.code(), s.message()))
+    }
+
+    #[tokio::test]
+    async fn oversize_message_is_rejected_with_the_production_limit_and_the_server_stays_up() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, _stats) = start(p.clone(), &pki, 100).await;
+        let mut big = ev(1, false);
+        big.event_id = "x".repeat(crate::MAX_REQUEST_BYTES + 1024);
+        let err = send(port, &pki.ca(), Some(pki.agent()), vec![big]).await.expect_err("an oversize batch must be rejected");
+        assert!(err.contains("OutOfRange") || err.contains("ResourceExhausted") || err.contains("too large"), "unexpected error: {err}");
+        assert_eq!(p.events().len(), 0);
+        let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false)]).await.unwrap();
+        assert!(ack.durable);
+        assert_eq!(ack.accepted, 1);
     }
 
     #[tokio::test]
