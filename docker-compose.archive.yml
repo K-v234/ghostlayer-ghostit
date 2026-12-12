@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: docker/Dockerfile.archive
-    image: ghostlayer-ghostit-archive-writer@sha256:0ce9f0af6de8f6bb411a8725404349721467172611af4fdcf8e437834ace1d52
+    image: ghostlayer-ghostit-archive-writer
     container_name: ghostit-archive-writer
     env_file:
       - /etc/ghostit/.env
