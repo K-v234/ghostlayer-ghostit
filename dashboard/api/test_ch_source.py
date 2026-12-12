@@ -6,6 +6,11 @@ SRC = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")
 NAMES = {"_JsonBody", "_dash_cached", "_ch_alert_row", "_alert_noise_filter", "_fetch_alerts", "_top_source", "_stats_source"}
 
 
+class _HX(Exception):
+    def __init__(self, status_code, detail=None):
+        super().__init__(detail); self.status_code, self.detail = status_code, detail
+
+
 def _load(source="clickhouse", **stubs):
     keep = []
     for n in ast.parse(SRC).body:
@@ -62,7 +67,7 @@ class Sources(unittest.TestCase):
             p = json.loads(r.read())["processes"][0]
         self.assertEqual((p["comm"], p["pid"], p["total"], p["alerts"], p["host"]), ("bash", 4, 9, 1, "linux"))
 
-    def test_stats_keep_their_keys_and_fall_back_on_error(self):
+    def test_stats_keep_their_keys_and_return_503_on_error(self):
         def rows(sql):
             return [{"n": 100, "a": 2, "up": 5, "uc": 6}] if "countIf" in sql else [{"t": 118000000}]
         ns = _load(_ch_rows=rows)
@@ -70,8 +75,17 @@ class Sources(unittest.TestCase):
             d = json.loads(r.read())
         self.assertEqual((d["total"], d["alerts"], d["unique_pids"], d["unique_procs"], d["hot_buffer"]), (118000000, 2, 5, 6, 100))
         def boom(sql): raise RuntimeError("x")
-        ns2 = _load(_ch_rows=boom, _pipeline_urlopen=lambda u, timeout=5: "pipeline-response")
-        self.assertEqual(ns2["_stats_source"](), "pipeline-response")
+        ns2 = _load(_ch_rows=boom, HTTPException=_HX, _pipeline_urlopen=lambda u, timeout=5: self.fail("the pipeline must not be called"))
+        with self.assertRaises(_HX) as cm:
+            ns2["_stats_source"]()
+        self.assertEqual(cm.exception.status_code, 503)
+
+    def test_process_list_returns_503_when_clickhouse_fails(self):
+        def boom(sql): raise RuntimeError("x")
+        ns = _load(_ch_rows=boom, HTTPException=_HX, _pipeline_urlopen=lambda u, timeout=5: self.fail("the pipeline must not be called"))
+        with self.assertRaises(_HX) as cm:
+            ns["_top_source"](50)
+        self.assertEqual(cm.exception.status_code, 503)
 
 
 if __name__ == "__main__":
