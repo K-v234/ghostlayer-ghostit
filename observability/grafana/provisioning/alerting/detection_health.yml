@@ -1,0 +1,129 @@
+{
+ "apiVersion": 1,
+ "groups": [
+  {
+   "orgId": 1,
+   "name": "Detection Health",
+   "folder": "Ghost IT Alerts",
+   "interval": "1m",
+   "rules": [
+    {
+     "uid": "ghostit-detection-shed",
+     "title": "Detection shed events from the topic",
+     "condition": "C",
+     "for": "0s",
+     "noDataState": "OK",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "warning"
+     },
+     "annotations": {
+      "summary": "The detection engine skipped events because it fell behind the topic (GHOST_TOPIC_MAX_LAG). The skipped events stay in storage but were not judged live. Check engine CPU and the topic lag."
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "sum(increase(ghostit_detection_topic_shed_total[10m]))",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "gt",
+           "params": [
+            0
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "uid": "ghostit-detection-down",
+     "title": "Detection metrics target is down",
+     "condition": "C",
+     "for": "2m",
+     "noDataState": "Alerting",
+     "execErrState": "Error",
+     "labels": {
+      "severity": "critical"
+     },
+     "annotations": {
+      "summary": "Prometheus cannot scrape the detection engine on :9111 for 2 minutes: the engine is down, restarting or its metrics endpoint is broken."
+     },
+     "data": [
+      {
+       "refId": "A",
+       "relativeTimeRange": {
+        "from": 600,
+        "to": 0
+       },
+       "datasourceUid": "PBFA97CFB590B2093",
+       "model": {
+        "expr": "min(up{job=\"ghostit-detection\"})",
+        "instant": true,
+        "refId": "A"
+       }
+      },
+      {
+       "refId": "B",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "reduce",
+        "expression": "A",
+        "reducer": "last",
+        "refId": "B"
+       }
+      },
+      {
+       "refId": "C",
+       "datasourceUid": "__expr__",
+       "model": {
+        "type": "threshold",
+        "expression": "B",
+        "refId": "C",
+        "conditions": [
+         {
+          "evaluator": {
+           "type": "lt",
+           "params": [
+            1
+           ]
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
