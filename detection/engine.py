@@ -527,6 +527,11 @@ class DetectionEngine:
         log.info("C15 FileEntropyMonitor started")
         # Stage D: restore the detector state the last run checkpointed (never blocks or fails start-up)
         self._ckpt = Checkpointer(self)
+        try:
+            from detection import metrics_server as _metrics_server
+            _metrics_server.start(self)
+        except Exception as _e:  # the metrics endpoint must never stop detection
+            log.warning("metrics endpoint not started: %s", _e)
         self._ckpt.load()
         log.info(f"Engine ready — starting at offset {self.last_offset}")
 

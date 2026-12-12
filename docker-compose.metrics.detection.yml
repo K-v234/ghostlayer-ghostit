@@ -1,0 +1,4 @@
+services:
+  detection:
+    volumes:
+      - ./detection/metrics_server.py:/app/detection/metrics_server.py:ro
