@@ -1,5 +1,5 @@
 #!/bin/bash
-# Credentials come from the environment: GHOST_API_KEY. Nothing secret is stored in this file.
+# Credentials come from the environment (or ./.env): GHOST_API_KEY. Nothing secret is stored in this file.
 # §15 GCRF COMMITTED-PATH drill (live). Real fault: the debug agent's built-in injector detaches the eBPF collector once
 # (the agent stays alive, telemetry goes silent). Expected: GCRF detects, probes (collector_up=false), matches the signed capsule,
 # takes a lease, sends restart_collector, verification passes (attached + fresh telemetry + channel roundtrip), state = committed.
@@ -32,7 +32,7 @@ sudo env GHOST_TRANSPORT=grpc GHOST_BPF_OBJ="$BPF" \
   GHOST_OUTBOX_DIR=/tmp/agent-outbox-v2 GHOST_CONTROL_URL=https://localhost:9444 \
   GHOST_COMMAND_TRUST=$REPO/control/trust/command_trust.json GHOST_CONTROL_STATE_DIR=/tmp/agent-control-state \
   GHOST_IGNORE_CGROUPS_FILE=/etc/ghostit/ignored_cgroups.list \
-  GHOST_API_KEY="${GHOST_API_KEY:?set GHOST_API_KEY in the environment before running}" GHOST_CUSTOMER_ID=customer-test-001 RUST_LOG=info GHOST_FAULT_DETACH_AFTER_S=90 \
+  GHOST_API_KEY="${GHOST_API_KEY:?set GHOST_API_KEY in the environment (or ./.env) before running}" GHOST_CUSTOMER_ID=customer-test-001 RUST_LOG=info GHOST_FAULT_DETACH_AFTER_S=90 \
   timeout -s KILL 1500 $REPO/agent/rust/target/debug/ghost-agent --interactive > /tmp/agent_fault.log 2>&1 &
 sleep 15
 pgrep -x ghost-agent >/dev/null && ok "agent running with the fault injector armed (90 s)" || { bad "agent did not start; see /tmp/agent_fault.log"; exit 1; }

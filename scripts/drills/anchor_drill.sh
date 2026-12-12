@@ -1,5 +1,5 @@
 #!/bin/bash
-# Credentials come from the environment: GHOST_API_KEY. Nothing secret is stored in this file.
+# Credentials come from the environment (or ./.env): GHOST_API_KEY. Nothing secret is stored in this file.
 set -u
 cd ~/ghostlayer-ghostit || exit 1
 sudo -v || exit 1
@@ -28,7 +28,7 @@ start_agent() {
     GHOST_OUTBOX_DIR=/tmp/agent-outbox-v2 GHOST_CONTROL_URL=https://localhost:9444 \
     GHOST_COMMAND_TRUST=$T GHOST_COMMAND_TRUST_ANCHOR=$ANCHOR GHOST_CONTROL_STATE_DIR=/tmp/agent-control-state \
     GHOST_IGNORE_CGROUPS_FILE=/etc/ghostit/ignored_cgroups.list \
-    GHOST_API_KEY="${GHOST_API_KEY:?set GHOST_API_KEY in the environment before running}" GHOST_CUSTOMER_ID=customer-test-001 RUST_LOG=info \
+    GHOST_API_KEY="${GHOST_API_KEY:?set GHOST_API_KEY in the environment (or ./.env) before running}" GHOST_CUSTOMER_ID=customer-test-001 RUST_LOG=info \
     timeout -s KILL 1500 $REPO/agent/rust/target/debug/ghost-agent --interactive > "$1" 2>&1 &
   sleep 14
 }

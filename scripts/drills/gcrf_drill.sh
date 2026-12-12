@@ -1,5 +1,5 @@
 #!/bin/bash
-# Credentials come from the environment: GHOST_API_KEY. Nothing secret is stored in this file.
+# Credentials come from the environment (or ./.env): GHOST_API_KEY. Nothing secret is stored in this file.
 # §15 healing safety drill (live). Real fault: gateway paused -> endpoint telemetry silent while the agent stays alive.
 # Expected: GCRF detects, matches the signed capsule, takes a lease, sends restart_collector, the proof (fresh_telemetry) FAILS because
 # the gateway is paused, so it rolls back and NEVER reports the endpoint healthy. Cleanup always unpauses the gateway and turns autonomy off.
