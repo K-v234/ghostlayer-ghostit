@@ -114,7 +114,7 @@ sudo agent/rust/target/debug/ghost-agent
 ```
 
 Notes on the compose stack:
-- `docker-compose.yml` holds the original services (canary, detection, causal-engine, dashboard-api, prometheus, grafana). The `sidestores` service is in `docker-compose.sidestores.yml`. `docker-compose.blueprint.yml` adds the replicated-log path (redpanda, gateway, storage-lane, ransomware-lane, detection). Other overlays add the control plane, GCRF, federated learning, the honeypot, ClickHouse, PostgreSQL, the object store, authentication and TLS for the broker, and observability.
+- `docker-compose.yml` holds the original services (canary, detection, dashboard-api, prometheus, grafana). The `sidestores` service is in `docker-compose.sidestores.yml`. `docker-compose.blueprint.yml` adds the replicated-log path (redpanda, gateway, storage-lane, ransomware-lane, detection). Other overlays add the control plane, GCRF, federated learning, the honeypot, ClickHouse, PostgreSQL, the object store, authentication and TLS for the broker, and observability.
 - Print rendered configuration only with `config -q`; the full output can contain secrets.
 - When recreating `control`, `detection` or `gcrf`, include `docker-compose.observability.yml`. When recreating `dashboard-api` or `sidestores`, include the base file plus the control and GCRF overlays. If `config -q` fails with "neither an image nor a build context", an overlay mentions a service whose file is missing from the list: build the list from all running containers' `com.docker.compose.project.config_files` labels.
 - `start.sh` is the original one-command start for the base stack only. It predates the overlays.
