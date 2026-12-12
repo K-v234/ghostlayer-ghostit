@@ -500,6 +500,8 @@ class DetectionEngine:
 
         try:
 
+            if os.environ.get("GHOST_EVENT_SOURCE", "http") == "topic":
+                raise RuntimeError("events come from the topics; the Redis wake trigger is not used")
             self._redis = redis.Redis(host=redis_host, port=redis_port, decode_responses=True, socket_connect_timeout=2)
 
             self._redis.ping()
