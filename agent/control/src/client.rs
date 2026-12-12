@@ -243,6 +243,7 @@ fn enforce_serial_floor(dir: &std::path::Path, serial: u64) -> Result<(), String
     Ok(())
 }
 
+#[cfg(test)]
 fn load_trust(path: &std::path::Path, anchor: Option<&envelope::Anchor>) -> Result<Trust, String> {
     load_trust_serial(path, anchor).map(|(t, _)| t)
 }
