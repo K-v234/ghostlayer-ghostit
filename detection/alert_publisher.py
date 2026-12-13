@@ -55,7 +55,7 @@ class AlertPublisher:
                              "linger.ms": 5, "message.timeout.ms": 30000,
                              "queue.buffering.max.messages": 100000})
         return cls(factory, os.environ.get("GHOST_TOPIC_ALERTS", "ghost.alerts.v1"),
-                   os.environ.get("GHOST_ALERT_SPOOL", "/tmp/ghost_alert_spool.jsonl"),
+                   os.environ.get("GHOST_ALERT_SPOOL", "/data/ghost_alert_spool.jsonl"),
                    int(os.environ.get("GHOST_ALERT_SPOOL_MAX", str(50 * 1024 * 1024))))
 
     def publish(self, alert):
@@ -94,6 +94,8 @@ class AlertPublisher:
                     return
                 with open(self._spool, "a", encoding="utf-8") as f:
                     f.write(json.dumps({"k": key, "v": value}) + "\n")
+                    f.flush()
+                    os.fsync(f.fileno())
                 self.stats["spooled"] += 1
             except OSError as e:
                 self.stats["spool_dropped"] += 1

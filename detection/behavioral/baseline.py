@@ -79,6 +79,14 @@ class EWMAFeatureTracker:
         z   = abs(value - self.ema) / std
         return z, self.ema
 
+    def peek(self, value: float) -> float:
+        """z-score of value against the current state WITHOUT changing it (scoring must not train the baseline)."""
+        if self.ema is None:
+            return 0.0
+        ema = self.alpha * value + (1 - self.alpha) * self.ema
+        var = self.alpha * (value - self.ema) ** 2 + (1 - self.alpha) * self.var
+        return abs(value - ema) / max(math.sqrt(var), 1e-6)
+
     @property
     def is_warmed_up(self) -> bool:
         return self.n >= 20  # 20 windows = 5 minutes of data
@@ -131,7 +139,7 @@ class EntityBaseline:
         for f, v in fv.items():
             tracker = self.trackers.get(f)
             if tracker and tracker.is_warmed_up:
-                z, _ = tracker.update(v)
+                z = tracker.peek(v)
                 # Normalize: z=3 → 1.0, z=0 → 0.0
                 scores.append(min(z / 3.0, 1.0))
         return sum(scores) / max(len(scores), 1)
