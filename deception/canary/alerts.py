@@ -82,7 +82,8 @@ class AlertForwarder:
             return False
         try:
             e = dict(event)
-            e["customer_id"], e["machine_id"], e["source_ts"] = tenant, e.get("machine_id") or "", e.get("ts")
+            machine = e.get("machine_id") or os.environ.get("GHOST_DECEPTION_MACHINE") or socket.gethostname()
+            e["customer_id"], e["machine_id"], e["source_ts"] = tenant, machine, e.get("ts")
             pub = self._publisher()
             pub.publish(e)
             pub.service()

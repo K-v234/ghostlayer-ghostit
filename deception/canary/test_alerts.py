@@ -42,6 +42,20 @@ class T(unittest.TestCase):
             f.send(A())
         self.assertIn("NOT DELIVERED", cm.output[0])
 
+    def test_alert_carries_machine_id(self):
+        os.environ["GHOST_DECEPTION_TENANT"] = "acme"
+        try:
+            os.environ["GHOST_DECEPTION_MACHINE"] = "laptop-7"
+            f = alerts.AlertForwarder(); f._pub = Fake()
+            f.send(A())
+            self.assertEqual(f._pub.sent[0]["machine_id"], "laptop-7")
+            os.environ.pop("GHOST_DECEPTION_MACHINE")
+            f = alerts.AlertForwarder(); f._pub = Fake()
+            f.send(A())
+            self.assertTrue(f._pub.sent[0]["machine_id"])
+        finally:
+            os.environ.pop("GHOST_DECEPTION_MACHINE", None)
+
     def test_no_pipeline_arguments_any_more(self):
         with self.assertRaises(TypeError):
             alerts.AlertForwarder("127.0.0.1", 9000)
