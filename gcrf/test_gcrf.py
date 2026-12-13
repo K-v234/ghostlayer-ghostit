@@ -70,11 +70,11 @@ class Sim(Adapter):
     component = "sim"
 
     def __init__(self, classification="benign_failure", signals=("svc_down",), impact=None, witnesses=None,
-                 fail_action=None, rollback_ok=True):
+                 fail_action=None, rollback_ok=True, isolate_ok=True):
         self.classification, self.signals = classification, set(signals)
         self._impact = impact or {"criticality_score": 10, "blast_radius_count": 1, "unknown_dependencies": False}
         self.witnesses = witnesses or {"probe_ok": ("functional", True), "heartbeat_fresh": ("control_plane", True)}
-        self.fail_action, self.rollback_ok = fail_action, rollback_ok
+        self.fail_action, self.rollback_ok, self.isolate_ok = fail_action, rollback_ok, isolate_ok
         self.calls, self.cmds, self.on_action = [], [], None
 
     def supported_actions(self): return {"stage_config", "restart_service"}
@@ -103,7 +103,7 @@ class Sim(Adapter):
 
     def isolate(self, ctx):
         self.calls.append("isolate")
-        return True
+        return self.isolate_ok
 
 
 def engine(**kw):
@@ -240,6 +240,16 @@ class Transaction(Base):
         self.assertEqual(r.outcome, "isolated")
         self.assertEqual(a.calls[-2:], ["rollback", "isolate"])
 
+    def test_failed_rollback_and_failed_isolation_is_escalated_never_reported_isolated(self):
+        publish(manifest())
+        a = Sim(fail_action="restart_service", rollback_ok=False, isolate_ok=False)
+        r = engine().run("t", "svc:agent", a)
+        self.assertEqual(r.outcome, "escalated")
+        self.assertEqual(a.calls[-2:], ["rollback", "isolate"])
+        row = sql("SELECT state, stages FROM gcrf_recoveries WHERE recovery_id = %s", r.recovery_id)[0]
+        self.assertEqual(row["state"], "escalated")
+        self.assertEqual([st["ok"] for st in row["stages"] if st["name"] == "isolate"], [False])
+
     def test_lost_lease_stops_everything_and_does_not_roll_back(self):
         publish(manifest())
         a = Sim()
@@ -263,6 +273,29 @@ class Safety(Base):
         self.assertEqual(r.outcome, "isolated")
         self.assertEqual(a.calls, ["isolate"])
         self.assertNotIn("restart_service", a.calls)
+
+    def test_compromise_whose_isolation_fails_is_escalated_not_isolated(self):
+        a = Sim(classification="tampering", signals=("svc_down", "binary_hash_mismatch"), isolate_ok=False)
+        r = engine().run("t", "svc:agent", a)
+        self.assertEqual(r.outcome, "escalated")
+        self.assertEqual(a.calls, ["isolate"])
+        self.assertEqual(sql("SELECT state FROM gcrf_recoveries WHERE recovery_id = %s", r.recovery_id)[0]["state"], "escalated")
+
+    def test_only_gcrf_actions_enabled_arms_gcrf(self):
+        from gcrf import engine as E
+        saved = {k: os.environ.pop(k, None) for k in ("GCRF_ACTIONS_ENABLED", "GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED")}
+        try:
+            os.environ["GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED"] = "true"
+            self.assertFalse(E.actions_enabled(), "the old shared switch must not arm GCRF")
+            self.assertTrue(Engine(trust=TRUST, holder="x").simulate)
+            for v, want in (("true", True), ("1", True), ("YES", True), ("false", False), ("", False), ("maybe", False)):
+                os.environ["GCRF_ACTIONS_ENABLED"] = v
+                self.assertEqual(E.actions_enabled(), want, v)
+        finally:
+            for k, v in saved.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
 
     def test_compromise_in_simulation_only_plans_isolation(self):
         a = Sim(classification="compromise")

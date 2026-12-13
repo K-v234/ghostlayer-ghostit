@@ -16,7 +16,7 @@ cleanup() {
   docker unpause ghostit-gateway >/dev/null 2>&1
   docker compose $ARGS up -d --no-deps --force-recreate gcrf >/dev/null 2>&1
   sleep 5
-  echo "autonomy now: $(docker inspect ghostit-gcrf --format '{{range .Config.Env}}{{println .}}{{end}}' | grep GHOSTIT_AUTONOMOUS)"
+  echo "autonomy now: $(docker inspect ghostit-gcrf --format '{{range .Config.Env}}{{println .}}{{end}}' | grep GCRF_ACTIONS)"
   echo "gateway: $(docker inspect -f '{{.State.Status}}' ghostit-gateway)"
 }
 trap cleanup EXIT
@@ -34,7 +34,7 @@ cat > /tmp/dr/act.yml <<EOF
 services:
   gcrf:
     environment:
-      GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED: "true"
+      GCRF_ACTIONS_ENABLED: "true"
 EOF
 docker compose $ARGS -f /tmp/dr/act.yml up -d --no-deps --force-recreate gcrf >/dev/null 2>&1
 sleep 8

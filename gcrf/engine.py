@@ -120,7 +120,9 @@ def _vkey(v):
 
 
 def actions_enabled():
-    return os.environ.get("GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED", "false").lower() in ("1", "true", "yes")
+    """GCRF's own switch. The old GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED is ignored on purpose: it was shared with the retired
+    causal-engine action path, so one setting armed both. Unset, empty or anything else means simulation."""
+    return os.environ.get("GCRF_ACTIONS_ENABLED", "false").strip().lower() in ("1", "true", "yes")
 
 
 class Engine:
@@ -242,8 +244,18 @@ class Engine:
                 store.finish(rid, "simulated", "would isolate and preserve evidence")
                 log.critical("GCRF (simulation) would isolate %s: %s", resource, diag.classification)
                 return Result("simulated", rid, "would isolate")
-            ok = adapter.isolate(ctx)
-            store.log_stage(rid, 8, "isolate", ok, {"evidence_preserved": ok})
+            try:
+                ok = bool(adapter.isolate(ctx))
+                err = ""
+            except LeaseLost:
+                raise
+            except Exception as e:
+                ok, err = False, str(e)
+            store.log_stage(rid, 8, "isolate", ok, {"evidence_preserved": ok, "error": err})
+            if not ok:
+                store.finish(rid, "escalated", "tampering/compromise: isolation FAILED, nothing restored, escalate to a human. " + err)
+                log.critical("GCRF could NOT isolate %s (%s): escalate to a human %s", resource, diag.classification, err)
+                return Result("escalated", rid, "isolation failed")
             store.finish(rid, "isolated", "tampering/compromise: isolated, evidence preserved, escalated")
             log.critical("GCRF isolated %s (%s): escalate to a human", resource, diag.classification)
             return Result("isolated", rid, diag.classification)
@@ -333,10 +345,15 @@ class Engine:
             log.error("GCRF rolled back %s: %s", ctx.resource, why)
             return Result("rolled_back", rid, why)
         try:
-            adapter.isolate(ctx)
+            iso = bool(adapter.isolate(ctx))
         except Exception as e:
+            iso = False
             why += "; isolate error: %s" % e
-        store.log_stage(rid, 8, "isolate", True, {"reason": "rollback failed: trust uncertain"})
+        store.log_stage(rid, 8, "isolate", iso, {"reason": "rollback failed: trust uncertain"})
+        if not iso:
+            store.finish(rid, "escalated", "rollback failed and isolation FAILED or is not available: escalate to a human. " + why)
+            log.critical("GCRF could neither roll back nor isolate %s: escalate. %s", ctx.resource, why)
+            return Result("escalated", rid, why)
         store.finish(rid, "isolated", "rollback failed, trust uncertain: isolated and escalated. " + why)
         log.critical("GCRF could not roll back %s: isolated, escalate. %s", ctx.resource, why)
         return Result("isolated", rid, why)

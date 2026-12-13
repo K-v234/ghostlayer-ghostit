@@ -13,7 +13,7 @@ cleanup() {
   echo "== cleanup: GCRF autonomy back to OFF"
   docker compose $ARGS up -d --no-deps --force-recreate gcrf >/dev/null 2>&1
   sleep 5
-  echo "autonomy now: $(docker inspect ghostit-gcrf --format '{{range .Config.Env}}{{println .}}{{end}}' | grep GHOSTIT_AUTONOMOUS)"
+  echo "autonomy now: $(docker inspect ghostit-gcrf --format '{{range .Config.Env}}{{println .}}{{end}}' | grep GCRF_ACTIONS)"
   echo "agent still running: $(pgrep -x ghost-agent >/dev/null && echo yes || echo no)"
 }
 trap cleanup EXIT
@@ -43,7 +43,7 @@ PING=$(docker exec -w /app ghostit-gcrf python -c "from gcrf.executor import Com
 case "$PING" in NOKEY*|*Error*|*error*|*Traceback*|"") echo "ABORT: command channel does not work: $PING"; exit 1;; esac
 ok "command channel works"
 echo "== 2. GCRF autonomy ON (GCRF container only)"
-printf 'services:\n  gcrf:\n    environment:\n      GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED: "true"\n' > /tmp/dr/act.yml
+printf 'services:\n  gcrf:\n    environment:\n      GCRF_ACTIONS_ENABLED: "true"\n' > /tmp/dr/act.yml
 docker compose $ARGS -f /tmp/dr/act.yml up -d --no-deps --force-recreate gcrf >/dev/null 2>&1; sleep 8
 docker logs --tail 40 ghostit-gcrf 2>&1 | grep -q "ACTIONS ENABLED" && ok "GCRF restarted with actions enabled" || { bad "GCRF did not start with actions enabled"; exit 1; }
 echo "== 3. fault #1: wait for the FIRST committed repair (about 3-5 min)"

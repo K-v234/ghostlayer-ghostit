@@ -15,7 +15,7 @@ cleanup() {
   echo "== cleanup: GCRF autonomy back to OFF"
   docker compose $ARGS up -d --no-deps --force-recreate gcrf >/dev/null 2>&1
   sleep 5
-  echo "autonomy now: $(docker inspect ghostit-gcrf --format '{{range .Config.Env}}{{println .}}{{end}}' | grep GHOSTIT_AUTONOMOUS)"
+  echo "autonomy now: $(docker inspect ghostit-gcrf --format '{{range .Config.Env}}{{println .}}{{end}}' | grep GCRF_ACTIONS)"
   echo "agent still running: $(pgrep -x ghost-agent >/dev/null && echo yes || echo no)"
 }
 trap cleanup EXIT
@@ -44,7 +44,7 @@ case "$PING" in NOKEY*|*Error*|*error*|*Traceback*|"") echo "ABORT: the command 
 ok "command channel works end to end"
 
 echo "== 2. GCRF autonomy ON (GCRF container only)"
-printf 'services:\n  gcrf:\n    environment:\n      GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED: "true"\n' > /tmp/dr/act.yml
+printf 'services:\n  gcrf:\n    environment:\n      GCRF_ACTIONS_ENABLED: "true"\n' > /tmp/dr/act.yml
 docker compose $ARGS -f /tmp/dr/act.yml up -d --no-deps --force-recreate gcrf >/dev/null 2>&1
 sleep 8
 docker logs --tail 40 ghostit-gcrf 2>&1 | grep -q "ACTIONS ENABLED" && ok "GCRF restarted with actions enabled" || { bad "GCRF did not start with actions enabled"; exit 1; }

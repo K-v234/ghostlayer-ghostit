@@ -15,7 +15,7 @@ cleanup() {
   docker compose $ARGS up -d --no-deps --force-recreate gcrf >/dev/null 2>&1
   sleep 5
   echo "endpoint status: $(PSQL "select status from endpoints where tenant_id='customer-test-001' and endpoint_id='vm-test'")"
-  echo "autonomy now: $(docker inspect ghostit-gcrf --format '{{range .Config.Env}}{{println .}}{{end}}' | grep GHOSTIT_AUTONOMOUS)"
+  echo "autonomy now: $(docker inspect ghostit-gcrf --format '{{range .Config.Env}}{{println .}}{{end}}' | grep GCRF_ACTIONS)"
   echo "agent still running: $(pgrep -x ghost-agent >/dev/null && echo yes || echo no)"
 }
 trap cleanup EXIT
@@ -24,7 +24,7 @@ set -a; . ./.env; set +a
 eval "$(grep -E '^(REPO|PKI|BPF)=' ~/agent_cmd_e2e.sh)"
 T0=$(PSQL "select now()")
 echo "== 1. rebuild GCRF with the compromise signal, autonomy ON (GCRF container only)"
-printf 'services:\n  gcrf:\n    environment:\n      GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED: "true"\n' > /tmp/dr/act5.yml
+printf 'services:\n  gcrf:\n    environment:\n      GCRF_ACTIONS_ENABLED: "true"\n' > /tmp/dr/act5.yml
 docker compose $ARGS -f /tmp/dr/act5.yml up -d --build --no-deps --force-recreate gcrf >/tmp/dr/build5.log 2>&1 || { echo "ABORT: build failed"; tail -5 /tmp/dr/build5.log; exit 1; }
 sleep 8
 docker logs --tail 40 ghostit-gcrf 2>&1 | grep -q "ACTIONS ENABLED" && ok "GCRF rebuilt, actions enabled" || { bad "GCRF not running with actions enabled"; exit 1; }

@@ -1,5 +1,5 @@
 """GCRF controller: observes the configured resources, runs recovery transactions, resumes approved ones.
-Environment: GCRF_RESOURCES (JSON list), GCRF_POLL_S (30), GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED (false = simulation).
+Environment: GCRF_RESOURCES (JSON list), GCRF_POLL_S (30), GCRF_ACTIONS_ENABLED (false = simulation; the old GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED is ignored).
 Example resource: {"tenant":"default","kind":"consumer","group":"ghost-detection-v1-standard","topic":"ghost.events.v2",
                    "critical_group":"ghost-detection-v1-critical","critical_topic":"ghost.events.critical.v2"}"""
 import json

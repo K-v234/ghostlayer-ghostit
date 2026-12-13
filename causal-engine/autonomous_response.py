@@ -36,10 +36,12 @@ import duckdb
 
 log = logging.getLogger(__name__)
 
-# THE SAFETY SWITCH. Defaults to False. Must be explicitly enabled
-# via environment variable -- never flip this casually, and never as
-# a default for a new deployment. See module docstring.
-ACTIONS_ENABLED = os.environ.get("GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED", "false").lower() == "true"
+# RETIRED 13 Dec 2026: this server-side path can never act. It ran inside the sidestores container, signalled pids that
+# belong to remote endpoints, and its host repairs (cron/systemd deletion, service restarts, ufw) were meant for a single
+# host. It used to share the GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED switch with GCRF, so arming GCRF would have armed this too.
+# Decisions are still computed and logged as simulations. Real repairs go only through GCRF (gcrf/), which has its own
+# switch (GCRF_ACTIONS_ENABLED), signed capsules, leases, independent verification and the approval rules.
+ACTIONS_ENABLED = False
 
 RESPONSE_DB_PATH = os.environ.get("RESPONSE_DB_PATH",
     os.path.expanduser("~/ghostlayer/data/autonomous_response.duckdb"))
@@ -200,6 +202,10 @@ class AutonomousResponseEngine:
         return result
 
     def _execute_action(self, entity_id: str, tier_def: dict):
+        # Retired path (see ACTIONS_ENABLED): refuse whatever the caller or environment says.
+        log.critical("[AutonomousResponse] retired action path: refusing to execute %s for %s (use GCRF)",
+                     tier_def.get("name"), entity_id)
+        return
 
         import signal
 
