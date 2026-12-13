@@ -1368,7 +1368,14 @@ class DetectionEngine:
                 log.warning(
                     f"[{d.severity.upper()}] {d.rule_id} — {d.title} ({d.confidence}%){mitre_str}"
                 )
-                self.chain_tracker.process(d.rule_id, d.title, d.confidence)
+                try:
+                    _x = (getattr(d, "evidence", None) or [{}])[0]
+                    _ev = dict(_x) if isinstance(_x, dict) else {}
+                    _IDENTITY.stamp([_ev], time.time())
+                    _ent = self.chain_tracker.entity_of(_ev)
+                except Exception:
+                    _ent = ""
+                self.chain_tracker.process(d.rule_id, d.title, d.confidence, entity=_ent)
 
             active = self.chain_tracker.active_chains()
             if active:

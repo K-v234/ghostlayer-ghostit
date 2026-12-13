@@ -33,6 +33,7 @@ class AttackChain:
     chain_id:   str
     started_at: float
     events:     list[ChainEvent] = field(default_factory=list)
+    entity:     str = ""      # tenant:machine this chain belongs to; chains never mix entities
 
     @property
     def stages(self) -> list[KillChainStage]:
@@ -68,6 +69,7 @@ class AttackChain:
     def summary(self) -> dict:
         return {
             "chain_id":      self.chain_id,
+            "entity":        self.entity,
             "started_at":    self.started_at,
             "duration_s":    int(time.time() - self.started_at),
             "event_count":   len(self.events),
@@ -90,7 +92,15 @@ class ChainTracker:
     def __init__(self):
         self.chains: dict[str, AttackChain] = {}
 
-    def process(self, rule_id: str, title: str, confidence: int) -> AttackChain:
+    @staticmethod
+    def entity_of(event) -> str:
+        """tenant:machine of an event dict; empty when the event carries neither."""
+        if not isinstance(event, dict):
+            return ""
+        c, m = str(event.get("customer_id") or ""), str(event.get("machine_id") or "")
+        return f"{c}:{m}" if (c or m) else ""
+
+    def process(self, rule_id: str, title: str, confidence: int, entity: str = "") -> AttackChain:
         """Add a detection to the appropriate chain."""
         tag = get_mitre_tag(rule_id)
         if not tag:
@@ -108,7 +118,7 @@ class ChainTracker:
         )
 
         # Find active chain or create new one
-        active = self._find_active_chain(now)
+        active = self._find_active_chain(now, entity)
         if active:
             active.events.append(event)
             chain = active
@@ -117,6 +127,7 @@ class ChainTracker:
                 chain_id   = str(uuid.uuid4())[:8],
                 started_at = now,
                 events     = [event],
+                entity     = entity,
             )
             self.chains[chain.chain_id] = chain
 
@@ -137,11 +148,11 @@ class ChainTracker:
         self._expire_chains(now)
         return chain
 
-    def _find_active_chain(self, now: float) -> Optional[AttackChain]:
+    def _find_active_chain(self, now: float, entity: str = "") -> Optional[AttackChain]:
         """Find most recently active chain within timeout window."""
         candidates = [
             c for c in self.chains.values()
-            if now - c.last_seen() < CHAIN_TIMEOUT
+            if now - c.last_seen() < CHAIN_TIMEOUT and c.entity == entity
         ]
         if not candidates:
             return None

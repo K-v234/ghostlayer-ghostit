@@ -64,7 +64,7 @@ def _restore_ransomware(eng, payload, age_s, now):
 def _dump_chains(eng):
     out = []
     for c in eng.chain_tracker.chains.values():
-        out.append({"chain_id": c.chain_id, "started_at": c.started_at,
+        out.append({"chain_id": c.chain_id, "started_at": c.started_at, "entity": c.entity,
                     "events": [{"rule_id": e.rule_id, "title": e.title, "tactic": e.tactic,
                                 "technique": e.technique, "stage": int(e.stage),
                                 "timestamp": e.timestamp, "confidence": int(e.confidence)}
@@ -88,7 +88,7 @@ def _restore_chains(eng, payload, age_s, now):
             if cid in eng.chain_tracker.chains:
                 continue
             eng.chain_tracker.chains[cid] = AttackChain(chain_id=cid, started_at=float(c["started_at"]),
-                                                        events=events)
+                                                        events=events, entity=str(c.get("entity", "")))
             n += 1
         except (KeyError, TypeError, ValueError):
             continue
