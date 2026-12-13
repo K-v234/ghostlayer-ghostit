@@ -6,6 +6,7 @@ pub mod pb {
 pub mod client;
 pub mod envelope;
 pub mod exec;
+pub mod isolation;
 pub mod state;
 pub mod vitals;
 

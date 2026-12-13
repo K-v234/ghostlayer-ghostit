@@ -205,7 +205,7 @@ pub async fn process_clocked(
 
 /// Read the trust file; with an anchor it must carry a valid hybrid signature (<file>.trust.sig) from the anchored signer.
 /// The agent's state directory (same rule as Config::from_env).
-fn state_dir() -> PathBuf {
+pub(crate) fn state_dir() -> PathBuf {
     PathBuf::from(env("GHOST_CONTROL_STATE_DIR").or_else(|| env("GHOST_OUTBOX_DIR").map(|d| format!("{d}/control"))).unwrap_or_else(|| "/var/lib/ghostit/control".to_string()))
 }
 
@@ -430,6 +430,7 @@ pub async fn run(cfg: Config) {
         Err(e) => return error!(error = %e, path = %cfg.state_path.display(), "command channel disabled: cannot open execution state"),
     };
     let started = Instant::now();
+    tokio::spawn(crate::isolation::watchdog()); // keeps an isolation alive across restarts and enforces its deadline
     let mut backoff = Duration::from_secs(1);
     loop {
         if let Err(e) = session(&cfg, &me, &mut store, started, &mut backoff).await {
@@ -507,7 +508,7 @@ mod tests {
         assert_eq!(reason(run1(&cmd("other", &good), &mut s).await), "id_mismatch");
         assert_eq!(reason(run1(&cmd("c3", &env_text("c3", "ping", "2026-01-01T00:02:00Z", "laptop-7")), &mut s).await), "expired");
         assert_eq!(reason(run1(&cmd("c4", &env_text("c4", "ping", "2026-01-01T00:15:00Z", "someone-else")), &mut s).await), "wrong_target");
-        assert_eq!(reason(run1(&cmd("c5", &env_text("c5", "isolate_network", "2026-01-01T00:15:00Z", "laptop-7")), &mut s).await), "unsupported_action");
+        assert_eq!(reason(run1(&cmd("c5", &env_text("c5", "format_disk", "2026-01-01T00:15:00Z", "laptop-7")), &mut s).await), "unsupported_action");
         assert!(s.contains("c3") && s.contains("c5")); // legitimate refusals are recorded and re-reportable
     }
 

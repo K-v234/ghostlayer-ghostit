@@ -4,6 +4,7 @@
 //!   probe_collector   run a harmless process and see whether the collector observes events: separates a quiet
 //!                     machine from a broken collector
 //!   restart_collector detach and re-attach the eBPF programs, then prove it with a fresh probe
+//!   isolate_network / release_isolation  nftables isolation that keeps the management path open (see isolation.rs)
 use crate::envelope::Envelope;
 use crate::pb::Outcome;
 use crate::vitals::{Vitals, VITALS};
@@ -12,6 +13,9 @@ use sha2::{Digest, Sha256};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+pub const SUPPORTED: &[&str] = &["ping", "report_status", "probe_collector", "restart_collector", "isolate_network", "release_isolation"];
+#[cfg(not(target_os = "linux"))]
 pub const SUPPORTED: &[&str] = &["ping", "report_status", "probe_collector", "restart_collector"];
 
 const COMEBACK_WAIT: Duration = Duration::from_secs(15);
@@ -67,7 +71,9 @@ pub async fn execute_with(env: &Envelope, agent_version: &str, started: Instant,
             };
             (ok, json!({ "pong": echo }).to_string())
         }
-        "report_status" => (
+        "report_status" => {
+            let isolation = tokio::task::spawn_blocking(|| crate::isolation::Isolation::from_env().status()).await.unwrap_or(Value::Null);
+            (
             ok,
             json!({
                 "agent_version": agent_version,
@@ -77,9 +83,20 @@ pub async fn execute_with(env: &Envelope, agent_version: &str, started: Instant,
                 "platform": "linux",
                 "collector": collector_json(v),
                 "binary_sha256": binary_sha256(),
+                "isolation": isolation,
             })
             .to_string(),
-        ),
+            )
+        }
+        "isolate_network" | "release_isolation" => {
+            let (id, params, release) = (env.command_id.clone(), env.parameters.clone(), env.action_class == "release_isolation");
+            let now = chrono::Utc::now().timestamp();
+            let run = tokio::task::spawn_blocking(move || {
+                let iso = crate::isolation::Isolation::from_env();
+                if release { iso.release(&id, &params, now) } else { iso.isolate(&id, &params, now) }
+            });
+            run.await.unwrap_or_else(|_| (Outcome::Failed as i32, json!({ "reason": "internal_error" }).to_string()))
+        }
         "probe_collector" => {
             let seen = probe(v, PROBE_WAIT).await;
             let s = v.snapshot();
@@ -159,6 +176,15 @@ mod tests {
         assert_eq!((r.0, j["agent_version"].as_str()), (Outcome::Succeeded as i32, Some("9.9")));
         assert_eq!((j["collector"]["up"].as_bool(), j["collector"]["attached"].as_u64()), (Some(true), Some(49)));
         assert_eq!(j["binary_sha256"].as_str().unwrap().len(), 64);
+    }
+
+    #[tokio::test]
+    async fn isolation_actions_need_a_fencing_token() {
+        let v = Vitals::new();
+        for a in ["isolate_network", "release_isolation"] {
+            let r = execute_with(&env(a), "1", Instant::now(), &v).await;
+            assert_eq!((r.0, js(&r)["reason"].as_str()), (Outcome::Rejected as i32, Some("fencing_token_required")));
+        }
     }
 
     #[tokio::test]
