@@ -1,16 +1,26 @@
-name: Ghost IT Model Pipeline
+name: Ghost IT Model Pipeline (CI check only)
+
+# Checks that the training, ONNX export, signing and verification code still work.
+# It signs with a THROWAWAY key generated inside the runner for this job only: no production key is ever given to CI,
+# nothing here is trusted by any Ghost IT deployment, and no model is uploaded or released.
+# Production models are trained on real telemetry and signed on the release machine (see docs/MODEL_SIGNING.md).
 
 on:
-  push:
-    tags:
-      - 'model-v*'
-  schedule:
-    - cron: '0 2 * * 0'  # Weekly retrain every Sunday 2AM
+  pull_request:
+    paths:
+      - 'model_pipeline/**'
+      - 'inference/**'
+      - 'detection/behavioral/features.py'
+      - '.github/workflows/model_pipeline.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  train-sign-deploy:
+  train-sign-verify-check:
     runs-on: ubuntu-22.04
+    timeout-minutes: 20
 
     steps:
       - name: Checkout
@@ -26,44 +36,45 @@ jobs:
           pip install scikit-learn onnx onnxruntime skl2onnx \
             cryptography numpy
 
-      - name: Setup signing keys
-        env:
-          MODEL_SIGNING_KEY: ${{ secrets.MODEL_SIGNING_KEY }}
-          MODEL_SIGNING_PUB: ${{ secrets.MODEL_SIGNING_PUB }}
+      - name: Create a throwaway CI-only signing key (never trusted by any deployment)
         run: |
-          mkdir -p ~/ghostlayer/data/model_keys
-          # Decode base64-encoded PEM keys from secrets
-          echo "$MODEL_SIGNING_KEY" | base64 -d > ~/ghostlayer/data/model_keys/model_signing.key
-          echo "$MODEL_SIGNING_PUB" | base64 -d > ~/ghostlayer/data/model_keys/model_signing.pub
-          chmod 600 ~/ghostlayer/data/model_keys/model_signing.key
+          mkdir -p "$RUNNER_TEMP/ci_keys"
+          python3 - <<'PY'
+          import os
+          from cryptography.hazmat.primitives import serialization
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+          d = os.path.join(os.environ["RUNNER_TEMP"], "ci_keys")
+          k = Ed25519PrivateKey.generate()
+          open(os.path.join(d, "model_signing.key"), "wb").write(k.private_bytes(
+              serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+          open(os.path.join(d, "model_signing.pub"), "wb").write(k.public_key().public_bytes(
+              serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+          PY
+          chmod 600 "$RUNNER_TEMP/ci_keys/model_signing.key"
 
-      - name: Train + export + sign model
+      - name: Train + export + sign (throwaway key) + verify + test inference
+        env:
+          GHOST_MODEL_KEYS_DIR: ${{ runner.temp }}/ci_keys
         run: |
           python3 model_pipeline/train.py \
-            --output-dir ./models \
+            --output-dir "$RUNNER_TEMP/models" \
             --model-name isolation_forest \
             --verify
 
-      - name: Collect the signed model files
+      - name: The production public key must not verify a CI-signed model
+        env:
+          GHOST_MODEL_KEYS_DIR: ${{ github.workspace }}/data/model_keys
         run: |
-          # the exporter writes to ~/ghostlayer/data/models, not to --output-dir
-          mkdir -p models
-          cp ~/ghostlayer/data/models/isolation_forest.onnx ~/ghostlayer/data/models/isolation_forest.onnx.sig models/
-
-      - name: Upload signed model artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: ghostit-models
-          path: |
-            models/isolation_forest.onnx
-            models/isolation_forest.onnx.sig
-            models/training_metadata.json
-
-      - name: Create model release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v1
-        with:
-          files: |
-            models/isolation_forest.onnx
-            models/isolation_forest.onnx.sig
-            models/training_metadata.json
+          python3 - <<'PY'
+          import os, sys
+          sys.path.insert(0, os.getcwd())
+          from inference.signing import verify_model, SecurityError
+          p = os.path.expanduser("~/ghostlayer/data/models/isolation_forest.onnx")
+          try:
+              verify_model(p)
+          except SecurityError as e:
+              print("OK: production key refuses the CI model:", e)
+              sys.exit(0)
+          print("FAIL: a CI-signed model verified against the production public key")
+          sys.exit(1)
+          PY
