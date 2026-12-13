@@ -173,8 +173,7 @@ class RansomwareEMADetector:
         Returns RansomwareAlert if threshold crossed, None otherwise.
         """
         self._update_counters(event)
-        self._maybe_flush_window()
-        return None  # Window-based — alerts fire on flush
+        return self._maybe_flush_window()  # window-based: the alert comes from the flush
 
     @staticmethod
     def _trust_weight(event: dict) -> float:

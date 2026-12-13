@@ -272,7 +272,7 @@ class CADEDriftDetector:
     """
 
     REFERENCE_DAYS    = 14
-    REFERENCE_WINDOWS = REFERENCE_DAYS * 24 * 4  # 15-sec windows
+    REFERENCE_WINDOWS = REFERENCE_DAYS * 24 * 240  # 15-sec windows: 240 per hour
     CHECK_EVERY       = 50    # Check drift every 50 windows
     ADVERSARIAL_THRESH = 0.85  # Gini > 0.85 = adversarial
     ORGANIC_THRESH     = 0.60  # Cosine dist > 0.6 = organic drift
