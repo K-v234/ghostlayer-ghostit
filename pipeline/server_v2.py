@@ -1809,7 +1809,7 @@ def _cortex_singleton():
 
 
 @app.post("/cortex/contribute")
-def cortex_contribute(pid: int, pillar: str, reason: str):
+def cortex_contribute(pid: int, pillar: str, reason: str, entity: str = ""):
     """
     HTTP-based Cortex contribution endpoint. Fixes a real concurrency
     bug: DuckDB only allows one process to hold a write lock on a
@@ -1831,10 +1831,11 @@ def cortex_contribute(pid: int, pillar: str, reason: str):
     from cortex import CortexContribution
     from correlation import check_curiosity, observe_world_model
     from decision import decide_and_act
-    result = cortex.contribute(CortexContribution(f"pid:{pid}", pillar, reason))
-    check_curiosity(pid, pillar, result["score"], result["distinct_pillars"])
-    observe_world_model(pid, pillar)
-    decide_and_act(pid, pillar, reason, result)
+    eid = (entity or "")[:200] or f"pid:{pid}"   # full identity from detection; legacy pid key when absent
+    result = cortex.contribute(CortexContribution(eid, pillar, reason))
+    check_curiosity(eid, pillar, result["score"], result["distinct_pillars"])
+    observe_world_model(eid, pillar)
+    decide_and_act(eid, pillar, reason, result)
     return JSONResponse(result)
 @app.post("/worldmodel/observe")
 def worldmodel_observe(entity_id: str, host: str, comm: str, parent_id: str = Query(None), event_type: str = Query("")):

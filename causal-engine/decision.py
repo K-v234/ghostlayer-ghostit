@@ -29,6 +29,8 @@ import logging
 
 
 
+from entity_key import entity_id
+
 log = logging.getLogger(__name__)
 
 
@@ -45,7 +47,7 @@ def decide_and_act(pid: int, pillar: str, reason: str, result: dict) -> None:
 
         decision = engine.decide(
 
-            f"pid:{pid}", result["score"], result["pillars"],
+            entity_id(pid), result["score"], result["pillars"],
 
             f"triggered by new contribution from {pillar}: {reason}"
 
@@ -81,13 +83,13 @@ def _run_safety_governor(pid: int, decision: dict) -> None:
 
     try:
 
-        assessment = WorldModel().what_breaks_if_isolated(f"pid:{pid}")
+        assessment = WorldModel().what_breaks_if_isolated(entity_id(pid))
 
         verdict = govern(decision["tier"], decision.get("action", ""), assessment)
 
         if verdict["verdict"] != "approved":
 
-            log.warning(f"[Governor] Decision for pid:{pid} {verdict['verdict']}: {verdict['reasons']}")
+            log.warning(f"[Governor] Decision for {entity_id(pid)} {verdict['verdict']}: {verdict['reasons']}")
 
             decision["governor_verdict"] = verdict
 
@@ -111,7 +113,7 @@ def _run_contradiction_check(pid: int, result: dict) -> None:
 
         if contradiction.get("contradiction_detected") and contradiction.get("severity") == "critical":
 
-            log.warning(f"[Contradiction] CRITICAL contradiction for pid:{pid}: {contradiction['conclusion']}")
+            log.warning(f"[Contradiction] CRITICAL contradiction for {entity_id(pid)}: {contradiction['conclusion']}")
 
     except Exception as ex:
 
@@ -151,7 +153,7 @@ def _inject_active_deception(pid: int, reason: str, result: dict) -> None:
 
     try:
 
-        ActiveDeception().generate_injection(f"pid:{pid}", reason, result["score"])
+        ActiveDeception().generate_injection(entity_id(pid), reason, result["score"])
 
     except Exception as ex:
 

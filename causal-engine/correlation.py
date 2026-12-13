@@ -25,6 +25,8 @@ import logging
 
 
 
+from entity_key import entity_id
+
 log = logging.getLogger(__name__)
 
 
@@ -39,9 +41,9 @@ def check_curiosity(pid: int, pillar: str, score: float, distinct_pillars: int) 
 
         if should_investigate(score, distinct_pillars):
 
-            plan = build_investigation_plan(f"pid:{pid}", pillar, score)
+            plan = build_investigation_plan(entity_id(pid), pillar, score)
 
-            log.info(f"[Curiosity] Investigation triggered for pid:{pid}: {plan['reasoning']}")
+            log.info(f"[Curiosity] Investigation triggered for {entity_id(pid)}: {plan['reasoning']}")
 
     except Exception as ex:
 
@@ -57,7 +59,7 @@ def observe_world_model(pid: int, pillar: str) -> None:
 
     try:
 
-        WorldModel().observe(f"pid:{pid}", "unknown", pillar, event_type="cortex_contribution")
+        WorldModel().observe(entity_id(pid), "unknown", pillar, event_type="cortex_contribution")
 
     except Exception as ex:
 

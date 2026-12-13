@@ -37,6 +37,7 @@ _OBS_Q = _queue.Queue(maxsize=100000)
 _POST_Q = _queue.Queue(maxsize=10000)
 _BG = {"obs_sent": 0, "obs_dropped": 0, "batches_failed": 0, "post_dropped": 0}
 _BG_LOCK = _threading.Lock()
+_CX = _threading.local()   # the event being analysed on this thread: gives Cortex contributions their full identity
 _BG_STARTED = False
 
 
@@ -94,6 +95,22 @@ def _post_async(url: str):
         _BG["post_dropped"] += 1
 
 
+def _cortex_entity_q(pid) -> str:
+    """&entity=tenant:machine:boot:pid:start for the event being analysed, so Cortex never mixes endpoints that reuse a PID.
+    Empty when the event carries no tenant or machine (legacy http source) or belongs to another pid."""
+    try:
+        e = getattr(_CX, "event", None)
+        if not e or e.get("pid") != pid:
+            return ""
+        c, m = e.get("customer_id"), e.get("machine_id")
+        if not c or not m:
+            return ""
+        import urllib.parse
+        return "&entity=" + urllib.parse.quote(f"{c}:{m}:{e.get('boot_id') or ''}:{pid}:{e.get('proc_start_ns') or 0}")
+    except Exception:
+        return ""
+
+
 def _feed_cortex(pid: int, pillar: str, reason: str):
     """
     Report a finding to the Cortex via HTTP -- see
@@ -110,7 +127,7 @@ def _feed_cortex(pid: int, pillar: str, reason: str):
     try:
         import urllib.parse
         url = (f"{_SIDESTORES_BASE}/cortex/contribute?"
-               f"pid={pid}&pillar={urllib.parse.quote(pillar)}&reason={urllib.parse.quote(reason[:200])}")
+               f"pid={pid}&pillar={urllib.parse.quote(pillar)}&reason={urllib.parse.quote(reason[:200])}" + _cortex_entity_q(pid))
         _post_async(url)
     except Exception as ex:
         log.debug(f"Cortex feed error: {ex}")
@@ -701,6 +718,7 @@ class DetectionEngine:
                 # Every event teaches the cache its own PID's current name,
                 # so future children can resolve this event's PID as a parent.
                 e_pid = e.get("pid", 0)
+                _CX.event = e
                 e_comm = e.get("comm", "")
                 if e_pid and e_comm:
                     if len(self._pid_comm_cache) >= self._PID_CACHE_MAX:
