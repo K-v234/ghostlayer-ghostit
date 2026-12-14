@@ -11,6 +11,8 @@
 #                           command_trust.json, command_trust.anchor.json (+ command_trust.json.trust.sig)
 # Required: GHOST_CUSTOMER_ID GHOST_ENDPOINT_ID GHOST_GW_URL GHOST_CONTROL_URL
 # Optional: GHOST_GW_DOMAIN (default: host of GHOST_GW_URL)
+#           GHOST_ISOLATION_ALLOW=ip[/prefix],...  extra addresses that stay reachable while the machine is network-isolated
+#                           (for example the admin's SSH jump host). The control service and gateway are always kept open.
 #           GHOST_COSIGN_IDENTITY_REGEXP (default: this repository's workflows)
 #           GHOST_ALLOW_UNSIGNED=1 (lab only)   GHOST_INSTALL_ROOT=/dir (staging, no systemctl)
 set -euo pipefail
@@ -56,6 +58,15 @@ done
 GW_HOST="${GHOST_GW_URL#https://}"; GW_HOST="${GW_HOST%%[:/]*}"
 GW_DOMAIN="${GHOST_GW_DOMAIN:-$GW_HOST}"
 [[ "$GW_DOMAIN" =~ $NAME_RE ]] || die "GHOST_GW_DOMAIN has characters that are not allowed"
+ALLOW="${GHOST_ISOLATION_ALLOW:-}"; ALLOW="${ALLOW// /}"
+ALLOW_LINE=""
+if [ -n "$ALLOW" ]; then
+  IFS=, read -ra _al <<< "$ALLOW"
+  for a in "${_al[@]}"; do
+    [[ "$a" =~ ^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$ ]] || die "GHOST_ISOLATION_ALLOW has an entry that is not an ip or ip/prefix: $a"
+  done
+  ALLOW_LINE="Environment=GHOST_ISOLATION_ALLOW=$ALLOW"
+fi
 command -v sha256sum >/dev/null || die "sha256sum is required"
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
@@ -153,7 +164,8 @@ Environment=GHOST_CONTROL_URL=$GHOST_CONTROL_URL
 Environment=GHOST_COMMAND_TRUST=$CONF/command_trust.json
 Environment=GHOST_COMMAND_TRUST_ANCHOR=$CONF/command_trust.anchor.json
 Environment=GHOST_CONTROL_STATE_DIR=/var/lib/ghostit/agent-control-state
-Environment=GHOST_CUSTOMER_ID=$GHOST_CUSTOMER_ID
+${ALLOW_LINE:+$ALLOW_LINE
+}Environment=GHOST_CUSTOMER_ID=$GHOST_CUSTOMER_ID
 Environment=MALLOC_ARENA_MAX=2
 Environment=GHOST_RATE_LIMIT_PER_PID=1000
 Environment=RUST_LOG=info
