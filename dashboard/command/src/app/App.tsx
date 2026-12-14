@@ -10,6 +10,7 @@ import type { Me } from "../lib/types";
 const lazyNamed = <T extends Record<string, React.ComponentType<any>>>(f: () => Promise<T>, k: keyof T) => lazy(async () => ({ default: (await f())[k] }));
 const CommandCentre = lazyNamed(() => import("../features/command/CommandCentre"), "CommandCentre");
 const Investigation = lazyNamed(() => import("../features/investigation/Investigation"), "Investigation");
+const ResponseDesk = lazyNamed(() => import("../features/response/Response"), "ResponseDesk");
 const Endpoints = lazyNamed(() => import("../features/endpoints/Endpoints"), "Endpoints");
 const Deception = lazyNamed(() => import("../features/deception/Deception"), "Deception");
 const Neuromorphic = lazyNamed(() => import("../features/neuromorphic/Neuromorphic"), "Neuromorphic");
@@ -33,6 +34,7 @@ export const routes = [{
     { index: true, element: <Home /> },
     { path: "operator", element: wrap(<Operator />) },
     { path: "investigation", element: wrap(<Investigation />) },
+    { path: "response", element: wrap(<ResponseDesk />) },
     { path: "endpoints", element: wrap(<Endpoints />) },
     { path: "defence", element: wrap(<Defence />) },
     { path: "collective", element: wrap(<Collective />) },

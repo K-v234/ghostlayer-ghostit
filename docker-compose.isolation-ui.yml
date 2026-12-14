@@ -1,0 +1,5 @@
+# Isolation approvals screen: the dashboard API runs gcrf.isolation_desk / gcrf.outcomes, which need control/ (commands, policy) as well as gcrf/.
+services:
+  dashboard-api:
+    volumes:
+      - ./control:/app/control:ro

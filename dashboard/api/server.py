@@ -487,6 +487,66 @@ def explain_incident(incident_id: str, session=Depends(_verify_session)):
     except _explain.ExplainError:
         raise HTTPException(404, "no such incident")
 
+import isolation_review   # tenant-scoped read side for isolation proposals; the decisions go through gcrf.isolation_desk
+from pydantic import BaseModel as _BaseModel, Field as _Field
+
+
+class _IsolationNote(_BaseModel):
+    note: str = _Field("", max_length=500)
+
+
+class _IsolationVerdict(_BaseModel):
+    verdict: str = _Field(..., max_length=20)
+    note: str = _Field("", max_length=500)
+
+
+@app.get("/api/isolation/proposals")
+def isolation_proposals(status: str = None, limit: int = 50, session=Depends(_verify_session)):
+    _tenant = authz.require_tenant(session, "incidents:read")
+    with _pg() as conn:
+        return isolation_review.list_cases(conn, _tenant, status, limit)
+
+
+def _isolation_decide(session, proposal_id, note, approve):
+    tenant = authz.require_tenant(session, "approvals:decide")
+    who = session.get("username")
+    with _pg() as conn:
+        mine = isolation_review.proposal_in_tenant(conn, tenant, proposal_id)
+    if not mine:
+        raise HTTPException(404, "no such proposal")
+    from gcrf import isolation_desk as _desk
+    try:
+        (_desk.approve if approve else _desk.deny)(proposal_id, who, note)
+    except _desk.DeskError as ex:
+        raise HTTPException(409, str(ex))
+    return {"proposal_id": proposal_id, "status": "approved" if approve else "denied", "by": who}
+
+
+@app.post("/api/isolation/proposals/{proposal_id}/approve")
+def isolation_approve(proposal_id: str, body: _IsolationNote, session=Depends(_verify_session)):
+    return _isolation_decide(session, proposal_id, body.note, True)
+
+
+@app.post("/api/isolation/proposals/{proposal_id}/deny")
+def isolation_deny(proposal_id: str, body: _IsolationNote, session=Depends(_verify_session)):
+    return _isolation_decide(session, proposal_id, body.note, False)
+
+
+@app.post("/api/isolation/outcomes/{outcome_id}/verdict")
+def isolation_verdict(outcome_id: str, body: _IsolationVerdict, session=Depends(_verify_session)):
+    tenant = authz.require_tenant(session, "incidents:update")
+    who = session.get("username")
+    from gcrf import outcomes as _outcomes
+    with _pg() as conn:
+        if not isolation_review.outcome_in_tenant(conn, tenant, outcome_id):
+            raise HTTPException(404, "no such case")
+        try:
+            _outcomes.set_verdict(conn, outcome_id, who, body.verdict, body.note)
+        except _outcomes.OutcomeError as ex:
+            raise HTTPException(409, str(ex))
+    return {"outcome_id": outcome_id, "verdict": body.verdict, "by": who}
+
+
 @app.get("/api/endpoints")
 def get_endpoints(session=Depends(_verify_session)):
     if _scope(session) is not None:       # the process list is host-wide and carries no tenant: operators only

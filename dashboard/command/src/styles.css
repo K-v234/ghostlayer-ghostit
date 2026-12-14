@@ -67,3 +67,4 @@ canvas { background: var(--bg); border: 1px solid var(--line); border-radius: 6p
 .spark { width: 100%; max-width: 480px; height: 56px; display: block }
 .spark .bar { fill: var(--accent, #4aa3ff) }
 .story p { margin: 0 0 10px; line-height: 1.5; } .story h3 { font-size: 13px; margin: 14px 0 4px; color: var(--muted); }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }

@@ -92,3 +92,9 @@ export interface IncidentStory {
   timeline: { at: string; what: string }[];
   response: { outcome: string; decision: string | null; decided_by: string | null; verdict: string | null; verdict_by: string | null; witnesses: string[] } | null;
 }
+
+export interface IsolationCase { outcome_id: string; outcome: string; why: string; verdict: string | null; verdict_by: string | null; verdict_note: string; history: { note?: string; advice?: string } | null }
+export interface IsolationProposal {
+  proposal_id: string; endpoint_id: string; incident_id: string | null; source: string; severity: string; reason: string; status: string; requested_by: string;
+  created_at: string; expires_at: string; decided_by: string | null; decided_at: string | null; decision_note: string; case: IsolationCase | null;
+}

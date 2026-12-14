@@ -19,6 +19,7 @@ export const WORKSPACES = [
   { to: "/operator", label: "Operator", operatorOnly: true },
   { to: "/", label: "Command Centre", end: true, tenantOnly: true },
   { to: "/investigation", label: "Investigation Studio", tenantOnly: true },
+  { to: "/response", label: "Response Desk", tenantOnly: true },
   { to: "/endpoints", label: "Endpoint Intelligence", tenantOnly: true },
   { to: "/deception", label: "Deception Operations" },
   { to: "/defence", label: "Autonomous Defence" },
