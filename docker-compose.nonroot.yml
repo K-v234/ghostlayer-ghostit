@@ -1,0 +1,12 @@
+# Item 9b: services that run as an unprivileged user (1000:1000). The ghostit-data volume is owned by 1000:1000.
+# sidestores stays root for now: it shares adaptive_thresholds.duckdb with the root detection container (root-owned .wal).
+# Revert one service by removing its block (data volume stays readable by root).
+services:
+  alert-enricher:
+    user: "1000:1000"
+  archive-writer:
+    user: "1000:1000"
+  archive-writer-raw:
+    user: "1000:1000"
+  exporter:
+    user: "1000:1000"
