@@ -84,11 +84,16 @@ def erasures_for(conn, customer_id):
 
 
 def erase_customer(conn, customer_id) -> dict:
-    """Delete a customer's alerts, incidents and consent records in ONE transaction (all or nothing).
+    """Delete a customer's alerts, incidents, consent records, isolation cases and GCRF recovery records in ONE transaction (all or nothing).
     Alerts and incidents belong to a customer through tenant_id; the host column is a machine name and says nothing about ownership.
-    Breach records and the erasure audit trail are deliberately kept: they are legal records."""
+    Isolation cases (proposals and their outcomes: machine, reason, approver, verdict) and recovery records are the customer's response history: erased.
+    Kept on purpose: breach records and the erasure audit trail (legal records), the endpoint list and the command audit (security records; the
+    erasure record lists them as retained)."""
     with conn.transaction():
         a = conn.execute("DELETE FROM alerts WHERE tenant_id = %s", (customer_id,)).rowcount
         i = conn.execute("DELETE FROM incidents WHERE tenant_id = %s", (customer_id,)).rowcount
         c = conn.execute("DELETE FROM consent_records WHERE customer_id = %s", (customer_id,)).rowcount
-    return {"alerts": a, "incidents": i, "consents": c}
+        o = conn.execute("DELETE FROM response_outcomes WHERE tenant_id = %s", (customer_id,)).rowcount        # before proposals (foreign key)
+        p = conn.execute("DELETE FROM isolation_proposals WHERE tenant_id = %s", (customer_id,)).rowcount
+        r = conn.execute("DELETE FROM gcrf_recoveries WHERE tenant_id = %s", (customer_id,)).rowcount
+    return {"alerts": a, "incidents": i, "consents": c, "isolation_outcomes": o, "isolation_proposals": p, "recoveries": r}

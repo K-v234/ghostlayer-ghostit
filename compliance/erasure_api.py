@@ -3,14 +3,15 @@
 # Ghost Layer Technologies - Chennai
 #
 # What this does, store by store, and what it does not:
-#   PostgreSQL   alerts, incidents and consent records of the customer (matched on tenant_id), in ONE transaction.
+#   PostgreSQL   alerts, incidents, consent records, isolation cases (proposals and outcomes) and GCRF recovery records of the customer
+#                (matched on tenant_id), in ONE transaction.
 #   ClickHouse   every telemetry row tagged with the customer's customer_id; counted before and after, a mismatch is a failure.
 #   Old DuckDB   exact customer_id match only (never a substring); reported as not present / cannot attribute when it cannot be done safely.
 #   Parquet      rewrites the archive files that hold the customer's rows (db/parquet_erase.py), when configured.
 #   Object store every version, delete marker and manifest under the customer's prefix in the replicated archive (db/objstore_erase.py), when configured.
 # NOT covered, and recorded as such on every erasure: message-broker topic retention, backups, telemetry rows that carry no customer tag
-# (they are archived under _untenanted), and the Parquet archive when its eraser is not configured. Breach records and the erasure audit
-# trail are kept: legal records.
+# (they are archived under _untenanted), the Parquet archive when its eraser is not configured, and the endpoint list with the command audit
+# (kept as security records). Breach records and the erasure audit trail are kept: legal records.
 # The record is 'complete' only if every store that is configured succeeded; otherwise 'failed' with the per-store detail.
 
 import os
@@ -35,6 +36,7 @@ NOT_COVERED = [
     "message-broker topic retention (events expire with the topic retention period)",
     "backups",
     "telemetry rows that carry no customer tag",
+    "endpoint list and command audit (kept as security records: which machines were enrolled and which signed commands were sent to them)",
 ]
 
 
@@ -164,7 +166,7 @@ class ErasureAPI:
         try:
             with self._conn() as con:
                 gone = cs.erase_customer(con, cid)
-            return {"status": "done", **gone}, gone["alerts"] + gone["incidents"] + gone["consents"]
+            return {"status": "done", **gone}, sum(gone.values())
         except Exception as ex:
             log.error(f"PostgreSQL erasure failed: {ex}")
             return {"status": "failed", "reason": str(ex)[:300]}, 0

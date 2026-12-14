@@ -127,5 +127,37 @@ class T(unittest.TestCase):
         r = self.api(Ch()).request_erasure("cust")
         self.assertEqual(r.status, "failed"); self.assertEqual(self.n("incidents", "tenant_id = 'cust'"), 2)   # nothing half-deleted
 
+    def seed_response(self):
+        for t in ("cust", "other"):
+            self.c.execute("INSERT INTO endpoints (tenant_id, endpoint_id, hostname) VALUES (%s, 'e1', 'h')", (t,))
+            pid = self.c.execute("INSERT INTO isolation_proposals (tenant_id, endpoint_id, incident_id, source, reason, requested_by, expires_at) "
+                                 "VALUES (%s, 'e1', %s, 'operator', 'r', 'bob', now() + interval '1 hour') RETURNING proposal_id", (t, "inc-" + t)).fetchone()["proposal_id"]
+            self.c.execute("INSERT INTO response_outcomes (tenant_id, endpoint_id, proposal_id, trigger) VALUES (%s, 'e1', %s, 'operator')", (t, pid))
+            self.c.execute("INSERT INTO gcrf_recoveries (tenant_id, resource, state) VALUES (%s, %s, 'isolated')", (t, "endpoint:%s/e1" % t))
+            self.c.execute("INSERT INTO command_audit (tenant_id, endpoint_id, event) VALUES (%s, 'e1', 'enqueued')", (t,))
+        self.c.commit()
+
+    def test_isolation_cases_and_recoveries_are_erased_for_that_customer_only(self):
+        self.seed_response()
+        r = self.api(Ch()).request_erasure("cust")
+        for table in ("isolation_proposals", "response_outcomes", "gcrf_recoveries"):
+            self.assertEqual((self.n(table, "tenant_id = 'cust'"), self.n(table, "tenant_id = 'other'")), (0, 1), table)
+        d = self.detail(r.erasure_id)["postgres"]
+        self.assertEqual((d["isolation_proposals"], d["isolation_outcomes"], d["recoveries"]), (1, 1, 1))
+        self.assertEqual(r.rows_deleted, 2 + 2 + 1 + 3)                                  # incidents, alerts, consent, and the three response tables
+
+    def test_the_endpoint_list_and_command_audit_are_kept_and_the_record_says_so(self):
+        self.seed_response()
+        r = self.api(Ch()).request_erasure("cust")
+        self.assertEqual((self.n("endpoints", "tenant_id = 'cust'"), self.n("command_audit", "tenant_id = 'cust'")), (1, 1))
+        self.assertTrue(any("endpoint list and command audit" in x for x in self.detail(r.erasure_id)["not_covered"]))
+
+    def test_a_failure_in_the_last_step_rolls_back_the_response_history_too(self):
+        self.seed_response()
+        self.c.execute("ALTER TABLE gcrf_recoveries RENAME TO gcrf_gone"); self.c.commit()
+        r = self.api(Ch()).request_erasure("cust")
+        self.assertEqual(r.status, "failed")
+        self.assertEqual((self.n("isolation_proposals", "tenant_id = 'cust'"), self.n("response_outcomes", "tenant_id = 'cust'"), self.n("alerts", "tenant_id = 'cust'")), (1, 1, 2))
+
 if __name__ == "__main__":
     unittest.main()
