@@ -1,0 +1,7 @@
+# Alert latency: the alerts archive writer held each batch up to 10 s before writing the file and shipping it to ClickHouse,
+# so a canary hit was searchable only about 10 s later. 3 s meets the 5 s target; the cost is at most one small Parquet file per 3 s
+# while alerts are arriving continuously. Remove this file from the list and recreate archive-writer to go back to 10 s.
+services:
+  archive-writer:
+    environment:
+      GHOST_ARCHIVE_ALERT_MAX_AGE: "3"
