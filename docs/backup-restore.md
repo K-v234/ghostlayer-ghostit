@@ -15,7 +15,7 @@ The key
 
 Objectives (honest status)
 - Recovery point: at most 6 hours of PostgreSQL changes can be lost (cron interval), as long as the job is running; the VM runs in sessions, so check `~/tr/backup.log` for the last `backup ok` line.
-- Recovery time: the automatic restore test of the 52 MB database takes seconds. A full restore into the live system has not been timed in a drill; do one and write the time here.
+- Recovery time: the automatic restore test of the 52 MB database takes seconds. A restore drill on 14 Dec 2026 (`scripts/drills/restore_drill_postgres.sh`: decrypt the newest backup, restore it into a throwaway database, compare row counts, drop it) took 0.1 s to decrypt and 2.4 s to restore the 53 MB database (3.5 s together); the restored copy had all 31 tables, and the only differences from the live database were more rows in the live one (added after the backup was taken). The extra time of a real restore into the live system (stopping and starting the services that use PostgreSQL) has not been measured; do that during a planned window and write the time here.
 
 Restore into the live system
 1. Stop every service that connects to PostgreSQL (dashboard-api, control, gcrf, alert-enricher, the archive writers, and any other that shows a Postgres connection).
