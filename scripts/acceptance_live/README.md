@@ -26,3 +26,10 @@ Windows endpoint are not part of these runs; the isolation uses this VM's own fi
   incident has its proposal. Result of the 14 Dec 2026 run: 25 of 25 (report `~/tr/acceptance_live_prod_agent.json`). Its first run failed
   14 of 25 because the installed agent binary predated the isolation code; rebuild it with `cargo build --release --locked` in
   `agent/rust` and install it before running.
+
+- `part_c_screen_decision.sh`: the operator makes the decisions on the dashboard's Response screen. A decoy read gives a new incident
+  and a proposal; the script then waits (5 minutes) while a named person logs in at `http://localhost:8001/command/` and presses
+  Approve isolation; the desk executes on the installed agent; release is by command line; the script waits again (3 minutes) for the
+  verdict to be clicked on the same screen. Open the screen and log in before starting. Needs `~/tr/p100_prod.sh` (the production-agent
+  variant of part A) for its helper functions, and the same VM-only files as part A. Result of the 14 Dec 2026 run: 16 of 16
+  (report `~/tr/acceptance_live_ui_decision.json`). The first attempt timed out because nobody opened the screen.
