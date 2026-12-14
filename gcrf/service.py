@@ -9,6 +9,7 @@ import time
 
 import ghost_otel
 from . import engine as E
+from . import isolation_desk
 from . import store
 from .adapters import ConsumerLagAdapter, RedpandaProbe
 from .endpoint import EndpointAdapter
@@ -39,6 +40,10 @@ def build(resources):
 
 
 def cycle(eng, adapters, last):
+    try:
+        isolation_desk.cycle(adapters, eng.simulate)
+    except Exception as e:                              # the desk must never stop the repair loop
+        log.error("isolation desk: %s", e)
     for key, (tenant, adapter) in adapters.items():
         res = eng.run(tenant, key, adapter)
         if last.get(key) != (res.outcome, res.reason):

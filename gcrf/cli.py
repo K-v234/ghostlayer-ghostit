@@ -3,6 +3,7 @@
   sign MANIFEST.json --key FILE                        writes MANIFEST.signed.json (offline, on the signing machine)
   publish SIGNED.json                                  verifies against the trust file, then stores the capsule
   list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID WHO | clear RESOURCE
+  isolation-list [N] | isolation-propose TENANT ENDPOINT REASON --by WHO | isolation-approve ID WHO [NOTE] | isolation-deny ID WHO [NOTE]
   release-isolation TENANT ENDPOINT                    lift a network isolation (new repair lease; the agent must confirm)"""
 import argparse
 import json
@@ -24,6 +25,10 @@ def main(argv=None):
     st = sub.add_parser("status"); st.add_argument("n", nargs="?", type=int, default=10)
     a = sub.add_parser("approve"); a.add_argument("recovery_id"); a.add_argument("who")
     c = sub.add_parser("clear"); c.add_argument("resource")
+    il = sub.add_parser("isolation-list"); il.add_argument("n", nargs="?", type=int, default=20)
+    ip_ = sub.add_parser("isolation-propose"); ip_.add_argument("tenant"); ip_.add_argument("endpoint"); ip_.add_argument("reason"); ip_.add_argument("--by", required=True)
+    ia = sub.add_parser("isolation-approve"); ia.add_argument("proposal_id"); ia.add_argument("who"); ia.add_argument("note", nargs="?", default="")
+    idn = sub.add_parser("isolation-deny"); idn.add_argument("proposal_id"); idn.add_argument("who"); idn.add_argument("note", nargs="?", default="")
     ri = sub.add_parser("release-isolation"); ri.add_argument("tenant"); ri.add_argument("endpoint")
     args = ap.parse_args(argv)
 
@@ -68,6 +73,24 @@ def main(argv=None):
                     print(r_["started_at"].strftime("%H:%M:%S"), r_["state"], "(sim)" if r_["simulated"] else "", r_["resource"], r_["recovery_id"], r_["reason"][:90])
         elif args.cmd == "approve":
             print("approved" if store.approve(args.recovery_id, args.who) else "not awaiting approval")
+        elif args.cmd.startswith("isolation-"):
+            from . import isolation_desk as D
+            try:
+                if args.cmd == "isolation-list":
+                    for r_ in D.listing(args.n):
+                        print(r_["created_at"].strftime("%d %b %H:%M:%S"), r_["status"].ljust(9), r_["source"].ljust(8), "%s/%s" % (r_["tenant_id"], r_["endpoint_id"]),
+                              r_["proposal_id"], "by", r_["requested_by"], ("approved by " + r_["decided_by"]) if r_["decided_by"] else "", "|", r_["reason"][:80])
+                elif args.cmd == "isolation-propose":
+                    pid, created = D.propose(args.tenant, args.endpoint, args.by, args.reason, "operator")
+                    print(("proposed " if created else "already open: ") + pid)
+                elif args.cmd == "isolation-approve":
+                    D.approve(args.proposal_id, args.who, args.note)
+                    print("approved: GCRF will isolate the endpoint on its next cycle (simulation mode only records it)")
+                else:
+                    D.deny(args.proposal_id, args.who, args.note)
+                    print("denied")
+            except D.DeskError as e:
+                sys.exit("refused: %s" % e)
         elif args.cmd == "release-isolation":
             from .endpoint import EndpointAdapter
             from .executor import CommandChannel

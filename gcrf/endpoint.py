@@ -34,6 +34,7 @@ def _key(*parts):
 
 class EndpointAdapter(Adapter):
     component = "endpoint_agent"
+    isolation_requires_approval = True      # isolating a real machine waits for a human (gcrf/isolation_desk.py)
 
     def __init__(self, tenant, endpoint, channel, telemetry, silence_s=None, sustain=2, fresh_wait_s=45, clock=time.time, wait_s=25, prober=None):
         self.tenant, self.endpoint, self.channel, self.telemetry, self.prober = tenant, endpoint, channel, telemetry, prober

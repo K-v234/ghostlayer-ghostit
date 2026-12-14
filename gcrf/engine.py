@@ -70,6 +70,7 @@ class Ctx:
 class Adapter:
     """Platform adapter. Declares which action types it can perform; capsules only name them."""
     component = ""
+    isolation_requires_approval = False    # an adapter whose isolation is a real action sets this: the engine then proposes and waits for a human
 
     def supported_actions(self):
         return set()
@@ -126,12 +127,14 @@ def actions_enabled():
 
 
 class Engine:
-    def __init__(self, trust=None, limits=None, simulate=None, autonomy_tier=None, holder=None):
+    def __init__(self, trust=None, limits=None, simulate=None, autonomy_tier=None, holder=None, isolation_approval=None):
         self.trust = C.load_trust() if trust is None else trust
         self.limits = limits or governor.Limits()
         self.simulate = (not actions_enabled()) if simulate is None else simulate
         self.autonomy_tier = int(os.environ.get("GCRF_AUTONOMY_TIER", 1)) if autonomy_tier is None else autonomy_tier
         self.holder = holder or "%s-%s" % (socket.gethostname(), uuid.uuid4().hex[:8])
+        # a machine is isolated only after a human approves (GCRF_ISOLATION_APPROVAL=off is the explicit opt-out)
+        self.isolation_approval = (os.environ.get("GCRF_ISOLATION_APPROVAL", "required").strip().lower() != "off") if isolation_approval is None else isolation_approval
 
     # ---- stage 4 ------------------------------------------------------------------------------------
     def select_capsule(self, adapter, resource, obs, diag):
@@ -232,6 +235,8 @@ class Engine:
     def _isolate_only(self, tenant, resource, adapter, diag, obs, fp):
         if store.recent_state(resource, ("simulated", "isolated"), 900):
             return Result("denied", "", "cooldown")
+        if self.isolation_approval and not self.simulate and getattr(adapter, "isolation_requires_approval", False):
+            return self._propose_isolation(tenant, resource, adapter, diag, fp)
         token = store.acquire_lease(resource, self.holder, 60)
         if token is None:
             return Result("lease_busy")
@@ -261,6 +266,21 @@ class Engine:
             return Result("isolated", rid, diag.classification)
         finally:
             store.release_lease(resource, self.holder, token)
+
+    def _propose_isolation(self, tenant, resource, adapter, diag, fp):
+        from . import isolation_desk as D
+        try:
+            pid, created = D.propose(adapter.tenant, adapter.endpoint, "gcrf-engine", "tampering or compromise: %s" % diag.classification, "engine",
+                                     evidence={"diagnosis": fp["diagnosis"], "observation": fp["observation"]})
+        except D.DeskError as e:
+            return Result("denied", "", str(e))
+        if not created:
+            return Result("awaiting_approval", "", "isolation already proposed (%s)" % pid)
+        rid = store.new_recovery(tenant, resource, None, fp, False, state="awaiting_approval",
+                                 reason="tampering or compromise: isolation proposed, waiting for an operator's approval")
+        store.log_stage(rid, 8, "isolation_proposed", True, {"proposal_id": pid})
+        log.critical("GCRF: %s looks compromised (%s): isolation proposed (%s), waiting for an operator", resource, diag.classification, pid)
+        return Result("awaiting_approval", rid, "isolation needs an operator's approval: proposal %s" % pid)
 
     def _execute(self, rid, tenant, resource, adapter, m, obs, diag):
         ttl = m["recovery_budget"]["lease_ttl_seconds"]

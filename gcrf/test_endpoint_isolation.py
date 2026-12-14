@@ -76,6 +76,12 @@ class Iso(Base):
         token = store.acquire_lease(RES, holder, 60)
         return Ctx("rec-1", T, RES, {"capsule_id": None}, holder, token, {}, Diagnosis("compromise"))
 
+    def auto_engine(self):
+        """The explicit opt-out (GCRF_ISOLATION_APPROVAL=off): these tests exercise the isolation mechanism itself, not the approval desk."""
+        from gcrf.engine import Engine
+        from gcrf.test_endpoint import CTRUST
+        return Engine(trust=CTRUST, simulate=False, holder="t1", isolation_approval=False)
+
     def status(self):
         with G.connect() as c:
             return c.execute("SELECT status FROM endpoints WHERE tenant_id = %s AND endpoint_id = %s", (T, E)).fetchone()["status"]
@@ -213,7 +219,7 @@ class EngineIntegration(Iso):
     def test_a_compromise_is_really_isolated_by_the_engine(self):
         ag = self.iso_agent()
         self.tel.canary_hits = lambda tenant, window: 2
-        res = self.engine().run(T, RES, self.adapter())
+        res = self.auto_engine().run(T, RES, self.adapter())
         self.assertEqual(res.outcome, "isolated", res.reason)
         self.assertEqual(ag.seen, ["isolate_network", "report_status"])
         self.assertTrue(ag.iso)
@@ -222,7 +228,7 @@ class EngineIntegration(Iso):
     def test_a_compromise_whose_isolation_cannot_be_proven_is_escalated_not_called_isolated(self):
         self.iso_agent(live_hash="x" * 64)
         self.tel.canary_hits = lambda tenant, window: 2
-        res = self.engine().run(T, RES, self.adapter())
+        res = self.auto_engine().run(T, RES, self.adapter())
         self.assertEqual(res.outcome, "escalated")
         self.assertEqual(self.status(), "active")
 
