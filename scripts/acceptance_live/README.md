@@ -18,3 +18,11 @@ the unsealed command keys under /run/user/UID/ghostit (run `bash ~/tr/gcrf_up.sh
 
 Honest limits: the probe is a container on the docker bridge, not a machine off the host; steps for the model pipeline and a
 Windows endpoint are not part of these runs; the isolation uses this VM's own firewall, not a separate namespace.
+
+- `part_a_production_agent.sh`: the same run as part A, but against the installed `ghostit-agent` service instead of a debug agent
+  (the service is never stopped or killed; detection is not restarted). Run `bash ~/tr/p95.sh` first so the service has the current
+  management addresses in `GHOST_ISOLATION_ALLOW`; the script aborts if they differ. If a real alert on the live agent makes the desk
+  propose for another incident first, that proposal is denied (actor `acceptance-run`) and the desk cycles again until the canary
+  incident has its proposal. Result of the 14 Dec 2026 run: 25 of 25 (report `~/tr/acceptance_live_prod_agent.json`). Its first run failed
+  14 of 25 because the installed agent binary predated the isolation code; rebuild it with `cargo build --release --locked` in
+  `agent/rust` and install it before running.
