@@ -102,7 +102,7 @@ services:
     image: grafana/grafana:latest@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205
     container_name: ghostit-grafana
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
       - GHOST_ALERT_WEBHOOK_TOKEN=${GHOST_ALERT_WEBHOOK_TOKEN:-}
