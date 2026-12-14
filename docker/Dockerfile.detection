@@ -14,6 +14,8 @@ RUN pip install --no-cache-dir requests duckdb pytz "psycopg[binary]>=3.2,<4" "p
  && pip uninstall -y grpcio-tools grpcio
 RUN pip install --no-cache-dir onnxruntime cryptography "dilithium-py==1.5.1"
 RUN pip install --no-cache-dir opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
+# Runs as 1000:1000 (docker-compose.nonroot-core.yml): the code finds and creates its files under ~/ghostlayer/data (HOME=/root), so /root belongs to 1000.
+RUN mkdir -p /root/ghostlayer/data/models && chown -R 1000:1000 /root && chmod 755 /root
 ENV PYTHONPATH=/app:/app/lanes:/app/db
 ENV CHAIN_STATE_PATH=/data/chain_state.json
 ENV CORTEX_DB_PATH=/data/cortex.duckdb

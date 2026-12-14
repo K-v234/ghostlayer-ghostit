@@ -5,6 +5,8 @@ COPY deception/canary/ ./deception/canary/
 COPY deception/mtd/ ./deception/mtd/
 COPY causal-engine/ ./causal-engine/
 RUN pip install --no-cache-dir duckdb confluent-kafka
+# Runs as 1000:1000 (docker-compose.nonroot-canary.yml): the registry lives under ~/ghostlayer/data (HOME=/root) and the decoy files are written to /var/lib/ghostit/canary.
+RUN mkdir -p /root/ghostlayer/data /var/lib/ghostit/canary && chown -R 1000:1000 /root /var/lib/ghostit && chmod 755 /root
 ENV CORTEX_DB_PATH=/data/cortex.duckdb
 ENV TEMPORAL_DB_PATH=/data/temporal_memory.duckdb
 ENV THRESHOLDS_DB_PATH=/data/adaptive_thresholds.duckdb
