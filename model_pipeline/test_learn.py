@@ -115,6 +115,44 @@ class Build(Base):
         self.assertEqual(rep["metrics"]["incumbent_sha256"], L._sha(inc))
 
 
+class AgentProbes(Base):
+    def test_a_supplied_probe_file_replaces_the_built_in_probes_and_is_recorded(self):
+        pf = os.path.join(self.d, "p.json")
+        write(pf, [json.dumps({"probes": [{"name": "huge", NAMES[0]: 1000.0, NAMES[1]: 1000.0}, {"name": "huge2", NAMES[2]: 900.0, NAMES[3]: 900.0}]})])
+        c, rep = self.built(probes_path=pf)
+        self.assertEqual(rep["probes"]["count"], 2)
+        self.assertEqual(rep["probes"]["file"], pf)
+        self.assertEqual(rep["probes"]["sha256"], L._sha(pf))
+        self.assertEqual(rep["metrics"]["probe_detect_rate"], 1.0)
+
+    def test_the_built_in_probes_stay_the_default(self):
+        c, rep = self.built()
+        self.assertEqual(rep["probes"]["file"], "built-in")
+        self.assertEqual(rep["probes"]["count"], 10)
+
+    def test_agent_probes_keep_only_features_that_vary_and_scale_to_twice_the_largest_quiet_value(self):
+        X = np.zeros((50, len(NAMES)))
+        X[:, NAMES.index("proc_spawn_rate")] = np.linspace(0, 100, 50)
+        X[:, NAMES.index("network_conn_rate")] = np.linspace(0, 30, 50)
+        doc = L.agent_probes(X, NAMES)
+        by = {p["name"]: p for p in doc["probes"]}
+        self.assertEqual(by["reverse_shell_staging"], {"name": "reverse_shell_staging", "network_conn_rate": 60.0, "proc_spawn_rate": 200.0})
+        self.assertNotIn("exfil_burst", by)                  # network_bytes_out never varied: one feature left, probe dropped
+        self.assertIn("exfil_burst", doc["dropped"])
+        for p in doc["probes"]:
+            self.assertGreaterEqual(len(p) - 1, 2)
+            for k in p:
+                self.assertTrue(k == "name" or k in ("proc_spawn_rate", "network_conn_rate"))
+
+    def test_agent_probes_command_writes_a_file_a_build_can_use(self):
+        write(self.fv, rows(1500, BASE))
+        out = os.path.join(self.d, "agent.json")
+        self.assertEqual(L.main(["agent-probes", "--fv-log", self.fv, "--out", out]), 0)
+        c, rep = L.build(self.fv, self.out, now=BASE + 1510, probes_path=out)
+        self.assertEqual(rep["probes"]["count"], 10)
+        self.assertTrue(rep["gates"]["probe_detect_ok"])
+
+
 class Shadow(Base):
     def test_only_rows_logged_after_the_build_count(self):
         cand, rep = self.built()

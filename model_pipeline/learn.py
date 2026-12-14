@@ -99,10 +99,36 @@ def split(X):
     return X[~mask], X[mask]
 
 
-def probes(names):
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_probes.json")) as f:
+BUILTIN_PROBES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "eval_probes.json")
+
+
+def probes(names, path=None):
+    with open(path or BUILTIN_PROBES) as f:
         ps = json.load(f)["probes"]
     return np.array([[float(p.get(n, 0.0)) for n in names] for p in ps], dtype=np.float32)
+
+
+AGENT_PROBE_FACTOR = 2.0
+
+
+def agent_probes(X, names, factor=AGENT_PROBE_FACTOR):
+    """Probe set matched to what THIS agent records. Fixed rule, decided before any candidate was looked at: take the built-in probes,
+    keep only the features that vary in the quiet data (max > 0), set each to `factor` x the largest value seen in quiet data, drop a
+    probe left with fewer than 2 features. It tests that a model reacts to clearly out-of-range behaviour on features the agent
+    really produces; it is not a measure of real attack recall."""
+    with open(BUILTIN_PROBES) as f:
+        base = json.load(f)["probes"]
+    mx = {n: float(X[:, i].max()) for i, n in enumerate(names)} if len(X) else {}
+    out, dropped = [], []
+    for p in base:
+        feats = {k: round(factor * mx[k], 6) for k in p if k != "name" and mx.get(k, 0.0) > 0.0}
+        if len(feats) >= 2:
+            out.append(dict(name=p["name"], **feats))
+        else:
+            dropped.append(p["name"])
+    return {"note": "Derived from this agent's quiet data: only features that vary there, each at %gx the largest quiet value; probes left with fewer than 2 features dropped (%s). "
+                    "A floor for 'reacts to extreme out-of-range behaviour', not a measure of real attack recall." % (factor, ", ".join(dropped) or "none"),
+            "probes": out, "dropped": dropped}
 
 
 def _train(X):
@@ -140,7 +166,7 @@ def _dataset_sha(X):
     return hashlib.sha256(np.ascontiguousarray(X).tobytes()).hexdigest()
 
 
-def build(fv_log, out_dir, windows=(), incumbent=None, margin_s=3600.0, min_samples=MIN_SAMPLES, now=None):
+def build(fv_log, out_dir, windows=(), incumbent=None, margin_s=3600.0, min_samples=MIN_SAMPLES, now=None, probes_path=None):
     names = features()
     X, st = load_vectors(fv_log, len(names), windows, margin_s)
     now = now or time.time()
@@ -158,7 +184,8 @@ def build(fv_log, out_dir, windows=(), incumbent=None, margin_s=3600.0, min_samp
         _write(cand, rep)
         return cand, rep
     model = _train(train)
-    P = probes(names)
+    P = probes(names, probes_path)
+    rep["probes"] = {"file": probes_path or "built-in", "sha256": _sha(probes_path or BUILTIN_PROBES), "count": int(len(P))}
     onnx_path = os.path.join(cand, "candidate.onnx")
     _export(model, len(names), onnx_path)
     held_rate = float(_flags(model, held).mean())
@@ -293,14 +320,24 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Ghost IT controlled learning loop")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build"); b.add_argument("--fv-log", required=True); b.add_argument("--out", required=True)
-    b.add_argument("--incidents"); b.add_argument("--incumbent"); b.add_argument("--margin-s", type=float, default=3600.0)
+    b.add_argument("--incidents"); b.add_argument("--incumbent"); b.add_argument("--margin-s", type=float, default=3600.0); b.add_argument("--probes")
+    ap_ = sub.add_parser("agent-probes"); ap_.add_argument("--fv-log", required=True); ap_.add_argument("--out", required=True)
+    ap_.add_argument("--incidents"); ap_.add_argument("--margin-s", type=float, default=3600.0)
     s = sub.add_parser("shadow"); s.add_argument("cand"); s.add_argument("--fv-log", required=True); s.add_argument("--incidents"); s.add_argument("--incumbent")
     p = sub.add_parser("promote"); p.add_argument("cand"); p.add_argument("--by", required=True); p.add_argument("--model-name", required=True); p.add_argument("--models-dir", required=True)
     r = sub.add_parser("rollback"); r.add_argument("--by", required=True); r.add_argument("--model-name", required=True); r.add_argument("--models-dir", required=True)
     a = ap.parse_args(argv)
     try:
+        if a.cmd == "agent-probes":
+            names = features()
+            X, st = load_vectors(a.fv_log, len(names), _windows(a.incidents), a.margin_s)
+            doc = agent_probes(X, names)
+            with open(a.out, "w") as f:
+                json.dump(doc, f, indent=1)
+            print("agent probes: %d kept, %d dropped (%s) from %d quiet rows -> %s" % (len(doc["probes"]), len(doc["dropped"]), ", ".join(doc["dropped"]) or "none", st["used"], a.out))
+            return 0 if doc["probes"] else 1
         if a.cmd == "build":
-            c, rep = build(a.fv_log, a.out, _windows(a.incidents), a.incumbent, a.margin_s)
+            c, rep = build(a.fv_log, a.out, _windows(a.incidents), a.incumbent, a.margin_s, probes_path=a.probes)
             print(c, "PASSED" if rep["passed"] else "FAILED", json.dumps({"data": rep["data"], "metrics": rep["metrics"], "gates": rep["gates"]}))
             return 0 if rep["passed"] else 1
         if a.cmd == "shadow":
