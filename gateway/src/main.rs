@@ -23,6 +23,8 @@ use tokio::sync::Semaphore;
 use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
 use tonic::{Request, Response, Status};
 
+mod revoked;
+
 pub mod pb {
     tonic::include_proto!("ghostit.v1");
 }
@@ -205,6 +207,12 @@ fn valid_name(s: &str) -> bool {
 }
 
 /// Identity URI format: spiffe://ghostit.local/tenant/<tenant>/endpoint/<endpoint>
+/// Certificate serial number as canonical lowercase hex (no leading zeros), for the revocation list.
+pub fn serial_hex_from_der(der: &[u8]) -> Result<String, String> {
+    let (_, cert) = x509_parser::parse_x509_certificate(der).map_err(|e| format!("bad certificate: {e}"))?;
+    Ok(revoked::serial_hex(cert.raw_serial()))
+}
+
 pub fn identity_from_der(der: &[u8]) -> Result<AgentIdentity, String> {
     use x509_parser::extensions::GeneralName;
     let (_, cert) = x509_parser::parse_x509_certificate(der).map_err(|e| format!("bad certificate: {e}"))?;
@@ -311,6 +319,7 @@ pub struct Stats {
     pub duplicates: AtomicU64,
     pub sequence_gaps: AtomicU64,
     pub rejected_identity: AtomicU64,
+    pub rejected_revoked: AtomicU64,
     pub rejected_invalid: AtomicU64,
     pub publish_errors: AtomicU64,
     pub busy: AtomicU64,
@@ -330,16 +339,22 @@ pub struct Gateway {
     inflight: Semaphore,
     pub stats: Arc<Stats>,
     pub otel: Option<Arc<otel::Otel>>,
+    revoked: Arc<revoked::Revocations>,
 }
 
 impl Gateway {
     pub fn new(publisher: Arc<dyn Publisher>, cfg: Config) -> Self {
         let inflight = Semaphore::new(cfg.max_inflight);
-        Self { publisher, cfg, seen: Mutex::new(HashMap::new()), inflight, stats: Arc::new(Stats::default()), otel: None }
+        Self { publisher, cfg, seen: Mutex::new(HashMap::new()), inflight, stats: Arc::new(Stats::default()), otel: None, revoked: Arc::new(revoked::Revocations::none()) }
     }
 
     pub fn with_otel(mut self, o: Option<Arc<otel::Otel>>) -> Self {
         self.otel = o;
+        self
+    }
+
+    pub fn with_revocations(mut self, r: revoked::Revocations) -> Self {
+        self.revoked = Arc::new(r);
         self
     }
 }
@@ -352,17 +367,25 @@ impl Gateway {
         })?;
 
         // 1. Identity comes only from the verified client certificate.
-        let id = match request.peer_certs().as_ref().and_then(|c| c.first()) {
-            Some(der) => identity_from_der(der.as_ref()).map_err(|e| {
-                self.stats.rejected_identity.fetch_add(1, Ordering::Relaxed);
-                log(&format!("rejected: {e}"));
-                Status::unauthenticated(e)
-            })?,
+        let (id, serial) = match request.peer_certs().as_ref().and_then(|c| c.first()) {
+            Some(der) => {
+                let id = identity_from_der(der.as_ref()).map_err(|e| {
+                    self.stats.rejected_identity.fetch_add(1, Ordering::Relaxed);
+                    log(&format!("rejected: {e}"));
+                    Status::unauthenticated(e)
+                })?;
+                (id, serial_hex_from_der(der.as_ref()).unwrap_or_default())
+            }
             None => {
                 self.stats.rejected_identity.fetch_add(1, Ordering::Relaxed);
                 return Err(Status::unauthenticated("client certificate required"));
             }
         };
+        if self.revoked.is_revoked(&id.uri, &id.tenant, &id.endpoint, &serial) {
+            self.stats.rejected_revoked.fetch_add(1, Ordering::Relaxed);
+            log(&format!("[{}/{}] rejected: certificate or endpoint is revoked", id.tenant, id.endpoint));
+            return Err(Status::unauthenticated("certificate revoked"));
+        }
 
         // 2. Validate the whole batch before anything is published.
         let mut events = request.into_inner().events;
@@ -486,12 +509,13 @@ pub fn tls_config(cert_pem: Vec<u8>, key_pem: Vec<u8>, client_ca_pem: Vec<u8>) -
 /// Prometheus text exposition of the gateway counters (read-only).
 pub fn render_metrics(s: &Stats) -> String {
     let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
-    let rows: [(&str, &str, u64); 8] = [
+    let rows: [(&str, &str, u64); 9] = [
         ("batches_ok", "Batches accepted and published", g(&s.batches_ok)),
         ("events_accepted", "Events accepted", g(&s.accepted)),
         ("events_duplicate", "Events dropped as duplicates", g(&s.duplicates)),
         ("sequence_gaps", "Missing sequence numbers detected", g(&s.sequence_gaps)),
         ("rejected_identity", "Batches rejected for identity or certificate", g(&s.rejected_identity)),
+        ("rejected_revoked", "Batches rejected because the certificate or endpoint is revoked", g(&s.rejected_revoked)),
         ("rejected_invalid", "Batches rejected as invalid", g(&s.rejected_invalid)),
         ("publish_errors", "Broker publish failures", g(&s.publish_errors)),
         ("busy", "Batches refused because the gateway was busy", g(&s.busy)),
@@ -563,7 +587,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             partitions,
         },
     )
-    .with_otel(otel::Otel::from_env());
+    .with_otel(otel::Otel::from_env())
+    .with_revocations(revoked::Revocations::from_env());
     let stats = gateway.stats.clone();
     tokio::spawn(serve_metrics(env_or("GHOST_GW_METRICS_LISTEN", "0.0.0.0:9445".to_string()).parse()?, stats.clone()));
     tokio::spawn(async move {
@@ -571,14 +596,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
             let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
-            let sig = g(&stats.batches_ok) + g(&stats.rejected_identity) + g(&stats.rejected_invalid)
+            let sig = g(&stats.batches_ok) + g(&stats.rejected_identity) + g(&stats.rejected_invalid) + g(&stats.rejected_revoked)
                 + g(&stats.publish_errors) + g(&stats.busy);
             if sig != last {
                 last = sig;
                 log(&format!(
-                    "stats batches_ok={} accepted={} duplicates={} sequence_gaps={} rejected_identity={} rejected_invalid={} publish_errors={} busy={}",
+                    "stats batches_ok={} accepted={} duplicates={} sequence_gaps={} rejected_identity={} rejected_revoked={} rejected_invalid={} publish_errors={} busy={}",
                     g(&stats.batches_ok), g(&stats.accepted), g(&stats.duplicates), g(&stats.sequence_gaps),
-                    g(&stats.rejected_identity), g(&stats.rejected_invalid), g(&stats.publish_errors), g(&stats.busy)
+                    g(&stats.rejected_identity), g(&stats.rejected_revoked), g(&stats.rejected_invalid), g(&stats.publish_errors), g(&stats.busy)
                 ));
             }
         }
@@ -692,7 +717,11 @@ mod tests {
     }
 
     async fn start(publisher: Arc<MemPub>, pki: &Pki, max_batch: usize) -> (u16, Arc<Stats>) {
-        let gw = Gateway::new(publisher, Config { max_batch, max_inflight: 64, partitions: 3 });
+        start_with(publisher, pki, max_batch, crate::revoked::Revocations::none()).await
+    }
+
+    async fn start_with(publisher: Arc<MemPub>, pki: &Pki, max_batch: usize, rev: crate::revoked::Revocations) -> (u16, Arc<Stats>) {
+        let gw = Gateway::new(publisher, Config { max_batch, max_inflight: 64, partitions: 3 }).with_revocations(rev);
         let stats = gw.stats.clone();
         let tls = tls_config(
             std::fs::read(pki.dir.join("gateway.crt")).unwrap(),
@@ -760,6 +789,52 @@ mod tests {
         let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false)]).await.unwrap();
         assert!(ack.durable);
         assert_eq!(ack.accepted, 1);
+    }
+
+    fn rev_file(text: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("gwrev-it-{}-{}.txt", std::process::id(), DIR_COUNTER.fetch_add(1, Ordering::Relaxed)));
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    fn agent_serial(pki: &Pki) -> String {
+        let pem = std::fs::read(pki.agent().0).unwrap();
+        let (_, p) = x509_parser::pem::parse_x509_pem(&pem).unwrap();
+        crate::serial_hex_from_der(&p.contents).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_revoked_endpoint_is_refused_before_anything_is_published_and_counted() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let f = rev_file("# test\ncustomer-test-001/laptop-1\n");
+        let (port, stats) = start_with(p.clone(), &pki, 100, crate::revoked::Revocations::from_file(&f)).await;
+        let err = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false)]).await.expect_err("revoked endpoint must be refused");
+        assert!(err.contains("Unauthenticated") && err.contains("revoked"), "unexpected error: {err}");
+        assert_eq!(p.events().len(), 0);
+        assert_eq!(stats.rejected_revoked.load(Ordering::Relaxed), 1);
+        assert_eq!(stats.batches_ok.load(Ordering::Relaxed), 0);
+        let _ = std::fs::remove_file(&f);
+    }
+
+    #[tokio::test]
+    async fn a_revoked_certificate_serial_and_a_revoked_tenant_are_refused_and_other_lines_are_not() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let serial = agent_serial(&pki);
+        for line in [format!("serial:{serial}"), "customer-test-001/*".to_string()] {
+            let p = Arc::new(MemPub::default());
+            let f = rev_file(&format!("{line}\n"));
+            let (port, _s) = start_with(p.clone(), &pki, 100, crate::revoked::Revocations::from_file(&f)).await;
+            assert!(send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false)]).await.is_err(), "{line} must revoke");
+            let _ = std::fs::remove_file(&f);
+        }
+        let p = Arc::new(MemPub::default());
+        let f = rev_file("customer-test-001/laptop-2\nother/*\nserial:deadbeef\n");
+        let (port, _s) = start_with(p.clone(), &pki, 100, crate::revoked::Revocations::from_file(&f)).await;
+        assert!(send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false)]).await.unwrap().durable);
+        let _ = std::fs::remove_file(&f);
     }
 
     #[tokio::test]

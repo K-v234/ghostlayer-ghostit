@@ -1,0 +1,8 @@
+# Item 9c: agent revocation list for the ingest gateway (gateway/src/revoked.rs). Applied through the service's compose label list.
+# The file lives in a directory (not a single bind-mounted file) so an atomic replace by `control.cli sync-revoked` is seen by the gateway.
+services:
+  gateway:
+    environment:
+      GHOST_GW_REVOKED_FILE: /etc/ghostit/revoked/revoked.txt
+    volumes:
+      - /etc/ghostit/revoked:/etc/ghostit/revoked:ro

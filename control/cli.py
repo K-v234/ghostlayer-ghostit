@@ -3,13 +3,15 @@
                                                      half is written into the trust file that agents are given
   policy TENANT ACTION[,ACTION...]                   publish the tenant's command policy (default: ping, report_status only)
   enqueue TENANT ENDPOINT ACTION --key FILE --signer ID [--params JSON] [--actor NAME] [--ttl S] [--idem KEY]
-  list [TENANT ENDPOINT]                             recent commands | cancel ID TENANT ENDPOINT | audit ID | endpoints"""
+  list [TENANT ENDPOINT]                             recent commands | cancel ID TENANT ENDPOINT | audit ID | endpoints
+  revoke TENANT ENDPOINT WHO [REASON]                cut an endpoint off (control service now, gateway after sync-revoked)
+  reinstate TENANT ENDPOINT WHO [REASON]             lift a revocation | sync-revoked [FILE]  write the gateway's deny list (GHOST_REVOKED_FILE)"""
 import argparse
 import json
 import os
 import sys
 
-from . import commands, signing
+from . import commands, revocation, signing
 
 
 def main(argv=None):
@@ -24,6 +26,9 @@ def main(argv=None):
     c = sub.add_parser("cancel"); c.add_argument("command_id"); c.add_argument("tenant"); c.add_argument("endpoint")
     a = sub.add_parser("audit"); a.add_argument("command_id")
     sub.add_parser("endpoints")
+    rv = sub.add_parser("revoke"); rv.add_argument("tenant"); rv.add_argument("endpoint"); rv.add_argument("who"); rv.add_argument("reason", nargs="?", default="")
+    ri = sub.add_parser("reinstate"); ri.add_argument("tenant"); ri.add_argument("endpoint"); ri.add_argument("who"); ri.add_argument("reason", nargs="?", default="")
+    sr = sub.add_parser("sync-revoked"); sr.add_argument("file", nargs="?", default=os.environ.get("GHOST_REVOKED_FILE", ""))
     args = ap.parse_args(argv)
 
     if args.cmd == "keygen":
@@ -66,6 +71,21 @@ def main(argv=None):
         elif args.cmd == "audit":
             for r in conn.execute("SELECT at, event, actor, detail FROM command_audit WHERE command_id = %s ORDER BY audit_id", (args.command_id,)).fetchall():
                 print(r["at"].strftime("%H:%M:%S.%f")[:-3], r["event"].ljust(10), r["actor"].ljust(8), json.dumps(r["detail"]))
+        elif args.cmd in ("revoke", "reinstate", "sync-revoked"):
+            try:
+                if args.cmd == "revoke":
+                    prev = revocation.revoke(conn, args.tenant, args.endpoint, args.who, args.reason)
+                    print("revoked %s/%s (was %s). Run sync-revoked so the gateway refuses it too." % (args.tenant, args.endpoint, prev))
+                elif args.cmd == "reinstate":
+                    revocation.reinstate(conn, args.tenant, args.endpoint, args.who, args.reason)
+                    print("reinstated %s/%s. Run sync-revoked to lift it at the gateway." % (args.tenant, args.endpoint))
+                else:
+                    if not args.file:
+                        sys.exit("give the file path or set GHOST_REVOKED_FILE")
+                    ents = revocation.db_entries(conn)
+                    print("%s: %d revoked endpoint(s), file %s" % (args.file, len(ents), "updated" if revocation.sync(args.file, ents) else "already current"))
+            except revocation.RevocationError as ex:
+                sys.exit("refused: %s" % ex)
         elif args.cmd == "endpoints":
             for r in conn.execute("SELECT tenant_id, endpoint_id, hostname, platform, agent_version, status, last_seen FROM endpoints ORDER BY last_seen DESC").fetchall():
                 print(r["tenant_id"], r["endpoint_id"], r["hostname"], r["platform"], r["agent_version"], r["status"], r["last_seen"].strftime("%H:%M:%S"))
