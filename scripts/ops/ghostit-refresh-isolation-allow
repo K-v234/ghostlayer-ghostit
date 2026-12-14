@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Keeps GHOST_ISOLATION_ALLOW of the installed agent equal to the current addresses of the gateway and control containers,
+# so a machine that is isolated can still reach the management path after a container was recreated. Runs as root from a timer.
+set -u
+D=/etc/systemd/system/ghostit-agent.service.d/isolation-allow.conf
+ips=()
+for port in 9443 9444; do
+  n=$(docker ps --filter "publish=$port" --format '{{.Names}}' | head -1)
+  [ -n "$n" ] || { echo "no container publishes port $port; leaving the allow-list as it is"; exit 0; }
+  ip=$(docker inspect "$n" --format '{{(index .NetworkSettings.Networks "ghostit-network").IPAddress}}' 2>/dev/null)
+  [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no address for $n; leaving the allow-list as it is"; exit 0; }
+  ips+=("$ip")
+done
+allow=$(printf '%s\n' "${ips[@]}" | sort -u | paste -sd, -)
+want="[Service]
+Environment=GHOST_ISOLATION_ALLOW=$allow"
+have=$(cat "$D" 2>/dev/null || true)
+[ "$have" = "$want" ] && exit 0
+if nft list table inet ghost_isolation >/dev/null 2>&1; then echo "an isolation is in force; not touching the agent now, will retry"; exit 0; fi
+printf '%s\n' "$want" > "$D"
+systemctl daemon-reload
+systemctl restart ghostit-agent
+logger -t ghostit-isolation-allow "management addresses are now $allow; agent restarted"
+echo "allow-list updated to $allow and the agent restarted"

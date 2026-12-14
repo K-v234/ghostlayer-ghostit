@@ -1,0 +1,8 @@
+[Unit]
+Description=Keep the agent's isolation allow-list equal to the management containers' addresses
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/usr/local/sbin/ghostit-refresh-isolation-allow
