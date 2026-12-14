@@ -1,0 +1,13 @@
+# Detection and sidestores as 1000:1000. They share adaptive_thresholds.duckdb, so they move together.
+# Detection finds its model files through HOME=/root; the image has /root owned by 1000.
+services:
+  detection:
+    user: "1000:1000"
+    environment:
+      HOME: /root
+      PYTHONDONTWRITEBYTECODE: "1"
+  sidestores:
+    user: "1000:1000"
+    environment:
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
