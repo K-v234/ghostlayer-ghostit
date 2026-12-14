@@ -73,6 +73,27 @@ class Shipping(SinkBase):
         self.assertEqual((r["shipped_files"], r["failed_files"]), (1, 0))
         self.assertEqual(events_ch.count_events(self.ch), 3)
 
+    def test_a_file_shipped_later_by_the_loop_keeps_its_tenant(self):
+        """The archive writer stores customer_id / machine_id / host / agent in the Parquet file. When the immediate ship fails, the loop
+        ships the file without the caller's values: the rows must still carry the file's tenant (they used to get '' and became invisible)."""
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        events = [ev(i) for i in range(4)]
+        path = write_parquet(self.root, REL, events)
+        t = pq.read_table(path)
+        for name, vals in (("customer_id", ["acme", "acme", "beta", ""]), ("machine_id", ["m1", "m1", "m2", ""]),
+                           ("host", ["linux", "windows", "linux", ""]), ("agent", ["a1", "a1", "a2", ""])):
+            t = t.append_column(name, pa.array(vals, pa.string()))
+        pq.write_table(t, path, row_group_size=3)
+        self.ch.fail_next = 1
+        self.assertFalse(sink.ship_written(self.root, path, events))             # the immediate ship fails
+        sink.reset_backoff()
+        r = sh.run_once(self.ch, self.root)                                      # the loop ships it without extras
+        self.assertEqual((r["shipped_files"], r["failed_files"]), (1, 0))
+        rows = self.ch_rows("SELECT customer_id, machine_id, host, agent FROM ghost_events ORDER BY id")
+        self.assertEqual([tuple(x) for x in rows], [("acme", "m1", "linux", "a1"), ("acme", "m1", "windows", "a1"),
+                                                    ("beta", "m2", "linux", "a2"), ("", "", "linux", "")])
+
     def test_postgres_down_never_raises(self):
         events = [ev(1)]
         path = write_parquet(self.root, REL, events)

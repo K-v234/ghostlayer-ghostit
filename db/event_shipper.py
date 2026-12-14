@@ -125,9 +125,13 @@ def _columns(tbl, kind, partition_epoch, extras=None):
             return [False] * n
         return pc.fill_null(tbl[name].cast(pa.bool_()), False).to_pylist()
 
-    def x(name, default):                                 # host / agent / customer_id / machine_id, when the caller has them
+    def x(name, default):                                 # host / agent / customer_id / machine_id: the caller's values, else the file's own columns
         v = (extras or {}).get(name)
-        return [default if i is None else str(i) for i in v] if v is not None else [default] * n
+        if v is not None:
+            return [default if i is None else str(i) for i in v]
+        if name in have:                                  # a file shipped later by the retry loop has no caller values, but it carries the columns
+            return [c or default for c in strs(name)]
+        return [default] * n
 
     received = ints("received_at", _U64)
     received = [r if r >= 1_000_000_000 else partition_epoch for r in received]   # 0 would be TTL-deleted at once
