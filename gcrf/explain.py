@@ -28,7 +28,7 @@ def explain(c, tenant, incident_id, max_alerts=10):
     inc = c.execute("SELECT * FROM incidents WHERE incident_id = %s AND tenant_id = %s", (incident_id, tenant)).fetchone()
     if inc is None:
         raise ExplainError("no such incident")   # the same answer for another tenant's incident
-    alerts = c.execute("SELECT source, severity, ts, comm, pid, reason FROM alerts WHERE incident_id = %s AND tenant_id = %s ORDER BY ts LIMIT %s",
+    alerts = c.execute("SELECT alert_id, source, severity, ts, comm, pid, reason FROM alerts WHERE incident_id = %s AND tenant_id = %s ORDER BY ts LIMIT %s",
                        (incident_id, tenant, max_alerts)).fetchall()
     case = c.execute("SELECT * FROM response_outcomes WHERE tenant_id = %s AND incident_id = %s", (tenant, incident_id)).fetchone()
     prop = c.execute("SELECT * FROM isolation_proposals WHERE tenant_id = %s AND incident_id = %s", (tenant, incident_id)).fetchone()
@@ -106,7 +106,20 @@ def explain(c, tenant, incident_id, max_alerts=10):
     tl = [(a, b) for a, b in tl if a is not None]
     tl.sort(key=lambda x: x[0])
 
-    return {"incident_id": inc["incident_id"], "tenant_id": tenant, "host": inc["host"], "severity": sev, "confidence": inc["confidence"],
+    # The stored records every statement above comes from, so a reader (or a test) can follow each one back to its row.
+    earlier = []
+    if case is not None and inc["technique_id"]:
+        earlier = [str(r["outcome_id"]) for r in c.execute(
+            "SELECT outcome_id FROM response_outcomes WHERE tenant_id = %s AND features ->> 'technique' = %s AND outcome <> 'pending' "
+            "AND outcome_id <> %s ORDER BY created_at", (tenant, inc["technique_id"], case["outcome_id"])).fetchall()]
+    records = {"incident": inc["incident_id"], "alerts": [str(a["alert_id"]) for a in alerts],
+               "proposal": str(prop["proposal_id"]) if prop is not None else None,
+               "outcome": str(case["outcome_id"]) if case is not None else None,
+               "recovery": str(case["recovery_id"]) if case is not None and case["recovery_id"] else None,
+               "commands": [str(i) for i in ((case["command_ids"] or []) if case is not None else []) if not isinstance(i, dict)] +
+                           [str(i["command_id"]) for i in ((case["command_ids"] or []) if case is not None else []) if isinstance(i, dict)],
+               "earlier_outcomes": earlier}
+    return {"incident_id": inc["incident_id"], "tenant_id": tenant, "records": records, "host": inc["host"], "severity": sev, "confidence": inc["confidence"],
             "technique": inc["technique_id"], "technique_name": inc["technique_name"], "tactic": inc["tactic_name"], "closed": inc["closed"],
             "alert_count": inc["alert_count"], "sources": inc["sources"] or [],
             "headline": "%s on %s: %s" % (sev.capitalize(), inc["host"] or "unnamed host", inc["technique_name"]),
