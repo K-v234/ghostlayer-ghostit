@@ -1,0 +1,4 @@
+# ghostit-objstore as 1000:1000. Its data volume is owned by that user.
+services:
+  objstore:
+    user: "1000:1000"

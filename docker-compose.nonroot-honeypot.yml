@@ -1,0 +1,7 @@
+# ghostit-honeypot-ssh as 1000:1000. Its data volume is owned by that user.
+services:
+  honeypot-ssh:
+    user: "1000:1000"
+    environment:
+      HOME: /tmp
+      PYTHONDONTWRITEBYTECODE: "1"
