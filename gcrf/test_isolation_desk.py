@@ -69,6 +69,19 @@ class Proposals(Desk):
         finally:
             del os.environ["GCRF_PROPOSE_SEVERITY"]
 
+    def test_an_incident_whose_host_is_the_machine_id_finds_its_endpoint(self):
+        # detections that carry the machine id (the incident bridge, the canary) name the endpoint id, not its OS hostname
+        self.put_incident(host=E)
+        self.assertEqual(D.propose_from_incidents(), 1)
+        p, = self.proposals()
+        self.assertEqual((p["tenant_id"], p["endpoint_id"]), (T, E))
+
+    def test_a_machine_id_of_another_tenant_is_not_matched(self):
+        with G.connect() as c:
+            stores.upsert_endpoint(c, "tenant-2", "other-9", "other-host", "linux", "1.0")
+        self.put_incident(host="other-9")
+        self.assertEqual(D.propose_from_incidents(), 0)
+
     def test_a_host_that_maps_to_two_endpoints_is_not_guessed(self):
         with G.connect() as c:
             stores.upsert_endpoint(c, T, "second", "h", "linux", "1.0")

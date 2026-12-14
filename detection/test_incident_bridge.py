@@ -52,6 +52,29 @@ def make(calls, clock=None, fail=False):
 
 
 class T(unittest.TestCase):
+    CANARY = {"ts": 1700000009000000000, "pid": 0, "machine_id": "vm-test", "customer_id": "customer-test-001", "comm": "canary",
+              "type": "canary_hit", "score": 100, "alert": True, "canary_id": "abf5bda3675175a1",
+              "reasons": ["canary_hit:file", "method:file_open", "fake .env file with credentials", "playbook:available"],
+              "file": "fake .env file with credentials"}
+
+    def test_canary_hit_becomes_a_critical_deception_alert(self):
+        f = ib.fields_from_alert(self.CANARY)
+        self.assertEqual((f["source"], f["severity"], f["host"], f["customer_id"], f["rule"]),
+                         ("deception", "critical", "vm-test", "customer-test-001", "canary_hit"))
+        self.assertIn("fake .env", f["reason"])
+        self.assertEqual(json.loads(f["raw_json"])["canary_id"], "abf5bda3675175a1")
+
+    def test_canary_hit_without_a_tenant_is_not_an_incident(self):
+        self.assertIsNone(ib.fields_from_alert(dict(self.CANARY, customer_id="")))
+
+    def test_canary_hit_reaches_the_correlator_once_per_window(self):
+        calls = []
+        b = make(calls)
+        for k in range(3):                                   # one file read makes three hits (open, read, close)
+            b.handle(json.dumps(dict(self.CANARY, ts=self.CANARY["ts"] + k)))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0]["source"], "deception")
+
     def test_ransomware_fields(self):
         f = ib.fields_from_alert(RW)
         self.assertEqual((f["source"], f["severity"], f["comm"], f["host"], f["pid"]),

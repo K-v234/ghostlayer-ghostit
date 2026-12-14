@@ -14,7 +14,8 @@ class Fake:
 
 
 class T(unittest.TestCase):
-    def setUp(self): os.environ.pop("GHOST_DECEPTION_TENANT", None)
+    def setUp(self):
+        os.environ.pop("GHOST_DECEPTION_TENANT", None); os.environ.pop("GHOST_DECEPTION_MACHINE", None)
 
     def test_durable_path_stamps_the_tenant(self):
         os.environ["GHOST_DECEPTION_TENANT"] = "acme"
@@ -23,6 +24,12 @@ class T(unittest.TestCase):
         e = f._pub.sent[0]
         self.assertEqual((e["customer_id"], e["type"], e["score"], e["alert"], e["canary_id"]), ("acme", "canary_hit", 100, True, "t1"))
         self.assertEqual(e["source_ts"], e["ts"])
+
+    def test_the_machine_id_comes_from_the_deployment_when_the_hit_has_none(self):
+        os.environ["GHOST_DECEPTION_TENANT"] = "acme"; os.environ["GHOST_DECEPTION_MACHINE"] = "vm-test"
+        f = alerts.AlertForwarder(); f._pub = Fake()
+        f.send(A())
+        self.assertEqual((f._pub.sent[0]["customer_id"], f._pub.sent[0]["machine_id"]), ("acme", "vm-test"))
 
     def test_no_tenant_logs_the_whole_event_at_critical(self):
         f = alerts.AlertForwarder(); f._pub = Fake()

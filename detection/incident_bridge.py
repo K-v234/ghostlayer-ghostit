@@ -22,10 +22,27 @@ RULES = {"C15_EVT_RANSOMWARE": "c15_ransomware", "C20_EXFILTRATION": "behavioral
 SEVERITIES = ("critical", "high", "medium")
 
 
+def _canary_fields(a):
+    """A canary hit (published by the canary service) is an alert from the deception source: a decoy was touched, which has no
+    legitimate reason, so it is critical. A hit without a tenant is not turned into an incident (it would belong to nobody)."""
+    cust = a.get("customer_id") if isinstance(a.get("customer_id"), str) else ""
+    if not cust:
+        return None
+    reasons = [r for r in (a.get("reasons") or []) if isinstance(r, str)]
+    what = a.get("file") if isinstance(a.get("file"), str) and a.get("file") else (reasons[2] if len(reasons) > 2 else "decoy")
+    host = str(a.get("machine_id") or a.get("host") or "localhost")
+    raw = {"customer_id": cust, "machine_id": host, "rule": "canary_hit", "comm": "canary", "pid": 0, "detail": what[:500],
+           "canary_id": a.get("canary_id"), "source_ts": a.get("source_ts"), "lane_ts": a.get("ts")}
+    return {"rule": "canary_hit", "source": "deception", "severity": "critical", "pid": 0, "host": host, "comm": "canary",
+            "reason": ("Canary touched: " + what)[:200], "event_type": "detection", "customer_id": cust, "raw_json": json.dumps(raw)}
+
+
 def fields_from_alert(a):
     """None unless a is a lane alert for one of RULES; otherwise the values for RawAlert.create (plain strings)."""
     if not isinstance(a, dict):
         return None
+    if a.get("type") == "canary_hit":
+        return _canary_fields(a)
     comm = a.get("comm") or ""
     if not isinstance(comm, str) or not comm.startswith("detection:"):
         return None

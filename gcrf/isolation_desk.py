@@ -140,7 +140,7 @@ def propose_from_incidents(limit=20):
     sevs = SEV_ORDER[SEV_ORDER.index(_min_severity()):]
     with G.connect() as c:
         rows = c.execute(
-            "SELECT i.*, e.endpoint_id FROM incidents i JOIN endpoints e ON e.tenant_id = i.tenant_id AND e.hostname = i.host "
+            "SELECT i.*, e.endpoint_id FROM incidents i JOIN endpoints e ON e.tenant_id = i.tenant_id AND (e.hostname = i.host OR e.endpoint_id = i.host) "
             "WHERE NOT i.closed AND i.severity = ANY(%s) AND e.status = 'active' AND i.created_at > now() - interval '1 day' "
             "AND NOT EXISTS (SELECT 1 FROM isolation_proposals p WHERE p.incident_id = i.incident_id) ORDER BY i.created_at LIMIT %s",
             (sevs, limit * 4)).fetchall()
