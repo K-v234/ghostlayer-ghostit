@@ -4,7 +4,7 @@
   publish SIGNED.json                                  verifies against the trust file, then stores the capsule
   list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID WHO | clear RESOURCE
   isolation-list [N] | isolation-propose TENANT ENDPOINT REASON --by WHO | isolation-approve ID WHO [NOTE] | isolation-deny ID WHO [NOTE]
-  isolation-outcomes [N] | isolation-verdict OUTCOME_ID WHO true_positive|false_positive|unknown [NOTE]
+  isolation-outcomes [N] | isolation-history [TENANT] | isolation-verdict OUTCOME_ID WHO true_positive|false_positive|unknown [NOTE]
   release-isolation TENANT ENDPOINT                    lift a network isolation (new repair lease; the agent must confirm)"""
 import argparse
 import json
@@ -31,6 +31,7 @@ def main(argv=None):
     ia = sub.add_parser("isolation-approve"); ia.add_argument("proposal_id"); ia.add_argument("who"); ia.add_argument("note", nargs="?", default="")
     idn = sub.add_parser("isolation-deny"); idn.add_argument("proposal_id"); idn.add_argument("who"); idn.add_argument("note", nargs="?", default="")
     io = sub.add_parser("isolation-outcomes"); io.add_argument("n", nargs="?", type=int, default=10)
+    ih = sub.add_parser("isolation-history"); ih.add_argument("tenant", nargs="?", default=None)
     iv = sub.add_parser("isolation-verdict"); iv.add_argument("outcome_id"); iv.add_argument("who"); iv.add_argument("verdict"); iv.add_argument("note", nargs="?", default="")
     ri = sub.add_parser("release-isolation"); ri.add_argument("tenant"); ri.add_argument("endpoint")
     args = ap.parse_args(argv)
@@ -76,6 +77,12 @@ def main(argv=None):
                     print(r_["started_at"].strftime("%H:%M:%S"), r_["state"], "(sim)" if r_["simulated"] else "", r_["resource"], r_["recovery_id"], r_["reason"][:90])
         elif args.cmd == "approve":
             print("approved" if store.approve(args.recovery_id, args.who) else "not awaiting approval")
+        elif args.cmd == "isolation-history":
+            import ghostit_db
+            from . import history as H
+            with ghostit_db.connect() as cn:
+                for r_ in H.table(cn, args.tenant):
+                    print("%s  %-8s cases=%s confirmed=%s false_alarm=%s unlabeled=%s" % (r_["tenant_id"], r_["technique"] or "-", r_["cases"], r_["tp"], r_["fp"], r_["unlabeled"]))
         elif args.cmd in ("isolation-outcomes", "isolation-verdict"):
             import ghostit_db
             from . import outcomes as O

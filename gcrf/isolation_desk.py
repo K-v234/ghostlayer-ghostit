@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 import ghostit_db as G
 from control import commands
 
-from . import outcomes, store
+from . import history, outcomes, store
 from .engine import Ctx, Diagnosis
 
 log = logging.getLogger("gcrf.desk")
@@ -46,6 +46,12 @@ def propose(tenant, endpoint, requested_by, reason, source, evidence=None, incid
             raise DeskError("unknown endpoint %s/%s" % (tenant, endpoint))
         if ep["status"] != "active":
             raise DeskError("endpoint is %s" % ep["status"])
+        evidence = dict(evidence or {})
+        if "history" not in evidence:
+            try:
+                evidence["history"] = history.advise(c, tenant, endpoint, evidence.get("technique"))
+            except Exception as e:      # history is advice: it must never stop a proposal
+                log.warning("history unavailable for %s/%s: %s", tenant, endpoint, e)
         row = c.execute(
             "INSERT INTO isolation_proposals (tenant_id, endpoint_id, incident_id, source, severity, reason, evidence, requested_by, expires_at) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now() + make_interval(secs => %s)) ON CONFLICT DO NOTHING RETURNING proposal_id",
@@ -149,6 +155,18 @@ def propose_from_incidents(limit=20):
         r = rs[0]
         ev = {"tactic": r["tactic_id"], "technique": r["technique_id"], "alert_count": r["alert_count"], "confidence": r["confidence"],
               "sources": r["sources"], "summary": (r["summary"] or "")[:500], "host": r["host"]}
+        try:
+            with G.connect() as c:
+                h = history.advise(c, r["tenant_id"], r["endpoint_id"], r["technique_id"])
+                if h["advice"] == history.NOISY and history.suppression_enabled():
+                    if not history.withheld_before(c, iid):
+                        commands.audit(c, None, r["tenant_id"], r["endpoint_id"], "isolation_withheld_by_history", "gcrf-incident-bridge",
+                                       {"incident_id": iid, "technique": r["technique_id"], "history": h})
+                        log.warning("incident %s: isolation proposal withheld by history: %s", iid[:8], h["note"])
+                    continue
+            ev["history"] = h
+        except Exception as e:
+            log.warning("incident %s: history check failed (%s), proposing without it", iid[:8], e)
         try:
             _, created = propose(r["tenant_id"], r["endpoint_id"], "gcrf-incident-bridge", "incident %s (%s, %s)" % (iid[:8], r["severity"], r["technique_id"]),
                                  "incident", evidence=ev, incident_id=iid, severity=r["severity"])

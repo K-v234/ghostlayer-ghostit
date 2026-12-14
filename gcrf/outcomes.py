@@ -12,7 +12,7 @@ class OutcomeError(Exception):
 
 def _features(source, severity, evidence):
     ev, f = evidence or {}, {"source": source, "severity": severity}
-    for k in ("tactic", "technique", "alert_count", "confidence", "sources", "host"):
+    for k in ("tactic", "technique", "alert_count", "confidence", "sources", "host", "history"):
         if k in ev:
             f[k] = ev[k]
     d = ev.get("diagnosis")
@@ -32,6 +32,9 @@ def _why(o):
         parts.append("GCRF diagnosed %s (signals: %s)" % (f.get("diagnosis", "?"), ",".join(f.get("signals") or []) or "?"))
     else:
         parts.append("an operator asked for isolation")
+    hist = (f.get("history") or {}).get("note")
+    if hist:
+        parts.append("history: " + hist)
     if o["decision"] == "isolate":
         parts.append("approved by %s" % o["decided_by"])
     elif o["decision"] == "deny":
