@@ -2,7 +2,8 @@
   keygen --signer NAME --key-out FILE [--trust FILE]   new Ed25519 release key; the private key stays in FILE (mode 600)
   sign MANIFEST.json --key FILE                        writes MANIFEST.signed.json (offline, on the signing machine)
   publish SIGNED.json                                  verifies against the trust file, then stores the capsule
-  list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID WHO | clear RESOURCE"""
+  list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID WHO | clear RESOURCE
+  release-isolation TENANT ENDPOINT                    lift a network isolation (new repair lease; the agent must confirm)"""
 import argparse
 import json
 import os
@@ -23,6 +24,7 @@ def main(argv=None):
     st = sub.add_parser("status"); st.add_argument("n", nargs="?", type=int, default=10)
     a = sub.add_parser("approve"); a.add_argument("recovery_id"); a.add_argument("who")
     c = sub.add_parser("clear"); c.add_argument("resource")
+    ri = sub.add_parser("release-isolation"); ri.add_argument("tenant"); ri.add_argument("endpoint")
     args = ap.parse_args(argv)
 
     if args.cmd == "keygen":
@@ -66,6 +68,14 @@ def main(argv=None):
                     print(r_["started_at"].strftime("%H:%M:%S"), r_["state"], "(sim)" if r_["simulated"] else "", r_["resource"], r_["recovery_id"], r_["reason"][:90])
         elif args.cmd == "approve":
             print("approved" if store.approve(args.recovery_id, args.who) else "not awaiting approval")
+        elif args.cmd == "release-isolation":
+            from .endpoint import EndpointAdapter
+            from .executor import CommandChannel
+            ch = CommandChannel.from_env()
+            if ch is None:
+                sys.exit("no command key available (unseal it first)")
+            EndpointAdapter(args.tenant, args.endpoint, ch, None).release_isolation()
+            print("isolation released and confirmed by the agent")
         elif args.cmd == "clear":
             print("cleared", store.clear_failures(args.resource), "rows")
 
