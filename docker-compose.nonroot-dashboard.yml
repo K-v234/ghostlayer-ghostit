@@ -1,0 +1,7 @@
+# ghostit-dashboard-api as 1000:1000. HOME=/root; the image has /root owned by 1000 because the code writes under ~.
+services:
+  dashboard-api:
+    user: "1000:1000"
+    environment:
+      HOME: /root
+      PYTHONDONTWRITEBYTECODE: "1"
