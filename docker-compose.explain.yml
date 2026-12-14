@@ -1,0 +1,5 @@
+# Explain (incident stories): the dashboard API reads gcrf/explain.py from the repo, read-only.
+services:
+  dashboard-api:
+    volumes:
+      - ./gcrf:/app/gcrf:ro

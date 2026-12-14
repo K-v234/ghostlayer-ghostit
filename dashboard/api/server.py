@@ -476,6 +476,17 @@ def get_incidents(limit: int = 50, session=Depends(_verify_session)):
         log.error(f"incidents error: {ex}")
         return {"total": 0, "incidents": [], "error": str(ex)}
 
+@app.get("/api/incidents/{incident_id}/explain")
+def explain_incident(incident_id: str, session=Depends(_verify_session)):
+    """The story of one incident from the recorded facts (gcrf/explain.py). Tenant-scoped: another tenant's incident is a 404."""
+    _tenant = authz.require_tenant(session, "incidents:read")
+    from gcrf import explain as _explain
+    try:
+        with _pg() as conn:
+            return _explain.explain(conn, _tenant, incident_id)
+    except _explain.ExplainError:
+        raise HTTPException(404, "no such incident")
+
 @app.get("/api/endpoints")
 def get_endpoints(session=Depends(_verify_session)):
     if _scope(session) is not None:       # the process list is host-wide and carries no tenant: operators only
