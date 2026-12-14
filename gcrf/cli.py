@@ -5,6 +5,7 @@
   list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID WHO | clear RESOURCE
   isolation-list [N] | isolation-propose TENANT ENDPOINT REASON --by WHO | isolation-approve ID WHO [NOTE] | isolation-deny ID WHO [NOTE]
   isolation-outcomes [N] | isolation-history [TENANT] | incident-windows [DAYS] | isolation-verdict OUTCOME_ID WHO true_positive|false_positive|unknown [NOTE]
+  explain TENANT INCIDENT_ID                           the story of one incident from the recorded facts (what was seen, who decided, what happened, what is unknown)
   release-isolation TENANT ENDPOINT                    lift a network isolation (new repair lease; the agent must confirm)"""
 import argparse
 import json
@@ -32,6 +33,7 @@ def main(argv=None):
     idn = sub.add_parser("isolation-deny"); idn.add_argument("proposal_id"); idn.add_argument("who"); idn.add_argument("note", nargs="?", default="")
     io = sub.add_parser("isolation-outcomes"); io.add_argument("n", nargs="?", type=int, default=10)
     iw = sub.add_parser("incident-windows"); iw.add_argument("days", nargs="?", type=int, default=30)
+    ex_ = sub.add_parser("explain"); ex_.add_argument("tenant"); ex_.add_argument("incident_id")
     ih = sub.add_parser("isolation-history"); ih.add_argument("tenant", nargs="?", default=None)
     iv = sub.add_parser("isolation-verdict"); iv.add_argument("outcome_id"); iv.add_argument("who"); iv.add_argument("verdict"); iv.add_argument("note", nargs="?", default="")
     ri = sub.add_parser("release-isolation"); ri.add_argument("tenant"); ri.add_argument("endpoint")
@@ -85,6 +87,14 @@ def main(argv=None):
                 rows = cn.execute("SELECT extract(epoch FROM created_at) AS a, extract(epoch FROM GREATEST(updated_at, created_at)) AS b FROM incidents "
                                   "WHERE created_at > now() - make_interval(days => %s) ORDER BY created_at", (args.days,)).fetchall()
             print(_json.dumps([[float(r_["a"]), float(r_["b"])] for r_ in rows]))
+        elif args.cmd == "explain":
+            import ghostit_db
+            from . import explain as X
+            try:
+                with ghostit_db.connect() as cn:
+                    print(X.render(X.explain(cn, args.tenant, args.incident_id)))
+            except X.ExplainError as e:
+                sys.exit("refused: %s" % e)
         elif args.cmd == "isolation-history":
             import ghostit_db
             from . import history as H
