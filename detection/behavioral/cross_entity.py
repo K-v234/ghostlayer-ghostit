@@ -7,7 +7,7 @@ that no single-entity baseline would catch (e.g. worm spreading).
 PSI drift: Population Stability Index monitors feature distribution shift
 week-over-week — flags when the model's training distribution drifts.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 
 import math

@@ -5,7 +5,7 @@ These override the ML model — no exceptions.
 
 Based on PRD v5.0 and Tech Spec v3.0.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

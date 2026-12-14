@@ -3,7 +3,7 @@ Ghost IT — C4: Provenance Graph Store
 Persists provenance graph nodes and edges in DuckDB.
 Enables historical attack chain queries.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

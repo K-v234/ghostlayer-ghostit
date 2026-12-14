@@ -4,7 +4,7 @@
  * Monitors agent's own PID via sched_process_exit tracepoint.
  * If agent dies without graceful shutdown → emits CRITICAL alert.
  *
- * Ghost Layer Technologies — CONFIDENTIAL
+ * Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
  */
 
 #include "vmlinux.h"

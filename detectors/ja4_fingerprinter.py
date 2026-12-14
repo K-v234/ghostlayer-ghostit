@@ -6,7 +6,7 @@ Fires on TLS ClientHello — before encrypted tunnel established.
 JA4+ format: t{ver}{alpn}{n_ext}_{cipher_hash}_{ext_hash}_{sigalg_hash}
 36-char hash, stable against randomisation (uses sorted lists).
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

@@ -3,7 +3,7 @@ Ghost IT — C4: Provenance Graph
 Builds causal provenance graph from eBPF events.
 Tracks process→file→network→credential relationships.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 40% — graph structure done, GNN integration pending
 """
 from __future__ import annotations

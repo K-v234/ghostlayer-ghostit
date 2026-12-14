@@ -4,7 +4,7 @@ Polls pipeline for new events, builds provenance graph,
 runs GNN ensemble, checks semantic invariants,
 forwards CRITICAL alerts to pipeline.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

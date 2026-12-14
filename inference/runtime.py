@@ -5,7 +5,7 @@ Loads signed ONNX models, verifies before use.
 Target: <5ms per inference call.
 Falls back to previous verified model if new model fails verification.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import os

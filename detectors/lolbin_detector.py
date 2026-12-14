@@ -3,7 +3,7 @@ Ghost IT — C14: LOLBin Detector
 Detects Living-off-the-Land Binary abuse.
 Matches suspicious command patterns and process chains.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

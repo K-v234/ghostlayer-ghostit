@@ -6,7 +6,7 @@ Architecture: Hot Buffer + Parquet Partitioned Files + DuckDB Query Layer
 Write path: TCP -> Hot Buffer (in-memory deque, 100K events) -> Parquet files (hourly)
 Read path:  DuckDB queries Parquet glob + Hot Buffer union (microseconds, columnar)
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 import time, os, json, logging, argparse, threading, socket, duckdb, pathlib
 import statistics

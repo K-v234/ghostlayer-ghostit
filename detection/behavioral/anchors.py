@@ -5,7 +5,7 @@ Fixed rules that OVERRIDE the ML model.
 Violation = CRITICAL regardless of anomaly score.
 These rules can never be poisoned by adversarial baseline manipulation.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 from dataclasses import dataclass

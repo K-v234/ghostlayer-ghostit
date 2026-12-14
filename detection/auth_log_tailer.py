@@ -4,7 +4,7 @@ Ghost IT — Auth Log Tailer (S3 fix)
 Tails /var/log/auth.log, parses SSH auth failures,
 forwards as synthetic events to pipeline TCP on port 9000.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 import re
 import time

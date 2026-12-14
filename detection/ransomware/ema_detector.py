@@ -5,7 +5,7 @@ Production-ready streaming EMA detector.
 Monitors 5 key ransomware indicators via EWMA.
 Three-threshold model: WARN (2σ) → ALERT (3σ) → CRITICAL + isolate (5σ)
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import math

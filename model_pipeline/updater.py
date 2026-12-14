@@ -4,7 +4,7 @@ Ghost IT — C16: Model Updater
 Watches for new signed models and hot-reloads them.
 Runs as background thread inside pipeline server.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import os

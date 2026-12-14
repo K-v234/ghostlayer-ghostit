@@ -8,7 +8,7 @@ Exports to ONNX and signs with Ed25519.
 Run: python3 model_pipeline/train.py
 CI:  triggered by GitHub Actions on release tag
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import os

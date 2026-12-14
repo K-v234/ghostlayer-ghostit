@@ -3,7 +3,7 @@ Ghost IT — C3: Honeypot Network Isolation
 Isolates honeypots in separate network namespaces.
 Prevents honeypot pivot to production subnets.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 import subprocess

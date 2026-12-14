@@ -4,7 +4,7 @@ Manages micro-honeypots with automatic runtime selection:
   - KVM available → Firecracker microVM (production, real kernel, hardware timing)
   - KVM unavailable → gVisor container (development fallback)
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 40% — KVM detection + gVisor fallback done, honeypot types in progress
 """
 from __future__ import annotations

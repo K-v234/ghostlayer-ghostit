@@ -4,7 +4,7 @@ Broadcasts fake ARP/mDNS/NetBIOS entries.
 Passive mapper sees 50% fabricated topology.
 Attacker cannot build accurate network map.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

@@ -3,7 +3,7 @@ Ghost IT — C3: MTD WireGuard Announcements
 All MTD rotation announcements go over WireGuard.
 Never via plaintext DHCP/DNS — passive TAP cannot read.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: announcer sends signed UDP over the WireGuard tunnel and a verifier exists (tested offline);
 # live proof over a real tunnel and wiring into the rotator are separate steps
 """

@@ -15,7 +15,7 @@
  *
  * Kernel: 5.8+ (ring buffer), BTF + CO-RE required
  *
- * Ghost Layer Technologies — CONFIDENTIAL
+ * Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
  */
 
 #include "vmlinux.h"

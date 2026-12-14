@@ -4,7 +4,7 @@ Ghost IT — C2: Isolation Forest Anomaly Scorer
 Trains incrementally on behavioral feature vectors.
 Exported to ONNX for <5ms inference (C8 requirement).
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import os

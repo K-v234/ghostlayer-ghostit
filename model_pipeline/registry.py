@@ -4,7 +4,7 @@ Ghost IT — C16: Model Registry
 Tracks all model versions with metadata.
 Supports rollback to previous verified version.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import os

@@ -5,7 +5,7 @@ on randomised schedules to defeat passive reconnaissance.
 
 All rotation announcements go over WireGuard — never plaintext DHCP/DNS.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

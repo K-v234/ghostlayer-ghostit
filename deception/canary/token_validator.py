@@ -4,7 +4,7 @@ Validates that generated canary tokens pass format checks
 for their respective credential types.
 A detectable format = useless canary.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

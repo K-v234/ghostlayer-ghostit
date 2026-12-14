@@ -4,7 +4,7 @@ Ghost IT — C2: EWMA Baseline Tracker
 Per-entity exponentially weighted moving average baseline.
 Alpha=0.05 — slow adaptation, resistant to short-term poisoning.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import math

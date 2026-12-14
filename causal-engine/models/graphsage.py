@@ -4,7 +4,7 @@ Adversarially robust GNN for attack subgraph classification.
 3-model ensemble with different random seeds.
 PGD adversarial training with 5% edge perturbation.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

@@ -9,7 +9,7 @@ Per spec: "Expected hash fetched from bundle (not local reference)"
 This prevents supply chain attack where malicious binary
 sets its own reference hash.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 import os
 import sys

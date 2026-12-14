@@ -6,7 +6,7 @@ fingerprint by token format.
 
 Supported types: AWS Access Key, GitHub PAT, SSH Private Key
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

@@ -4,7 +4,7 @@ Ghost IT — C2: 17-Feature Behavioral Vector Extractor
 Extracts the locked 17-feature vector from a 15-second event window.
 Feature set is LOCKED — do not change after first model training.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import time

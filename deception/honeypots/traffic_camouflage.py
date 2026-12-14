@@ -6,7 +6,7 @@ indistinguishable from real services to passive TAP observers.
 Passive TAP sees Poisson-distributed traffic matching real service
 statistics. Cannot fingerprint honeypot by traffic absence.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

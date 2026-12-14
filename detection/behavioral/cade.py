@@ -9,7 +9,7 @@ from targeted manipulation of specific behavioral features.
 Adversarial pattern: high distance concentrated in 1-3 features.
 Legitimate drift: moderate distance spread across all 17 features.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import os
@@ -268,7 +268,7 @@ class CADEDriftDetector:
     - Identifies which features are drifting
     - Classifies drift as STABLE / ORGANIC / ADVERSARIAL
 
-    Ghost Layer Technologies — CONFIDENTIAL
+    Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
     """
 
     REFERENCE_DAYS    = 14

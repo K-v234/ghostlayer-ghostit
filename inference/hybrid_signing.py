@@ -5,7 +5,7 @@ Ed25519 || ML-DSA-65 (Dilithium3)
 Both signatures must verify for acceptance.
 Either alone is insufficient — quantum AND classical security.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import os

@@ -3,7 +3,7 @@ Ghost IT — C14: DoH Behavioral Analyzer
 Detects C2 tunneled over DNS-over-HTTPS.
 No decryption required — analyzes flow metadata only.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

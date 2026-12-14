@@ -3,7 +3,7 @@ Ghost IT — C4: GraphSAGE Training Script
 Trains 3-model ensemble on provenance graph data.
 Includes PGD adversarial training + synthetic C14 attack data.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

@@ -1,6 +1,6 @@
 """
 Ghost IT - C20: Insider Threat / Bulk Exfiltration Detector
-Ghost Layer Technologies - CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 
 Two signals from agent file events (open/read/write; file_* names also accepted):
   * SENSITIVE: a process touching several distinct sensitive files (keys, credentials, .env, shadow...)

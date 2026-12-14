@@ -3,7 +3,7 @@
 //! Reads kernel events from eBPF ring buffer,
 //! normalizes them, and forwards to the telemetry pipeline.
 //!
-//! Ghost Layer Technologies — CONFIDENTIAL
+//! Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 
 use anyhow::Result;
 use tracing::info;

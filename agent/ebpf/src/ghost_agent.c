@@ -8,7 +8,7 @@
  * Streams events as newline-delimited JSON to stdout.
  * Pipe into Rust agent or Python forwarder.
  *
- * Ghost Layer Technologies — CONFIDENTIAL
+ * Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
  */
 
 #include <stdio.h>

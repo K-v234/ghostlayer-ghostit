@@ -6,7 +6,7 @@
 //! Layer 4: liveness is reported by the control service from the agent's command channel (control/liveness.py);
 //!          the old signed heartbeat to the legacy pipeline (port 9001) was removed
 //!
-//! Ghost Layer Technologies — CONFIDENTIAL
+//! Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 
 use anyhow::Result;
 use std::process;

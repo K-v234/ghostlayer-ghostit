@@ -11,7 +11,7 @@ files. The agent, however, reports every write and rename. This detector works o
 Renames without a preceding write by the same process (logrotate, mv, package managers) do not count. One alert per
 (machine, pid) per cooldown once GHOST_RANSOM_MIN_FILES distinct files were hit inside GHOST_RANSOM_WINDOW_S.
 Limit: a process that renames to an unrelated random name is not covered (the rename event carries only the destination).
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import os

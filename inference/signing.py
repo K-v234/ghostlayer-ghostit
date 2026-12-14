@@ -4,7 +4,7 @@ Ghost IT — C8: Model Signing + Verification
 All ONNX models signed with Ed25519 before deployment.
 Verification happens at load time — tampered model = refused.
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import os

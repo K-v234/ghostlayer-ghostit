@@ -5,7 +5,7 @@ Detects C2 via DNS:
 2. DNS tunneling detection via query length/frequency
 3. Suspicious TLD detection
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 # STATUS: 100% — complete
 """
 from __future__ import annotations

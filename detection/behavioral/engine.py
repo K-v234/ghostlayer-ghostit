@@ -8,7 +8,7 @@ Combines:
   - Behavioral anchor invariants (override ML)
   - Per-entity 15-second sliding windows
 
-Ghost Layer Technologies — CONFIDENTIAL
+Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 """
 from __future__ import annotations
 import time
