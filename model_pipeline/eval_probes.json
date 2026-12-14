@@ -1,0 +1,15 @@
+{
+  "note": "Fixed attack-shaped feature vectors (synthetic, hand-written from the behaviours the detectors describe). A candidate model must flag most of them. They are a floor, not a measure of real-world recall.",
+  "probes": [
+    {"name": "ransomware_burst",       "proc_spawn_rate": 4, "file_write_rate": 900, "file_entropy_delta": 0.92, "unique_file_ext_writes": 40, "shadow_delete_ct": 2},
+    {"name": "shadow_copy_wipe",       "proc_spawn_rate": 3, "file_write_rate": 60,  "file_entropy_delta": 0.4,  "shadow_delete_ct": 6, "lolbin_access_ct": 5},
+    {"name": "mass_rename_encrypt",    "file_write_rate": 1500, "file_entropy_delta": 0.95, "unique_file_ext_writes": 120, "entropy_read_rate": 50},
+    {"name": "privesc_chain",          "proc_spawn_rate": 8, "privilege_escalation_ct": 25, "lolbin_access_ct": 12, "proc_spawn_diversity": 30},
+    {"name": "reverse_shell_staging",  "network_conn_rate": 40, "network_dst_diversity": 60, "lolbin_access_ct": 15, "proc_spawn_rate": 10},
+    {"name": "exfil_burst",            "network_bytes_out": 90000000, "network_conn_rate": 25, "network_dst_diversity": 30},
+    {"name": "memory_injection",       "mmap_exec_rate": 300, "mprotect_exec_rate": 400, "proc_spawn_rate": 5},
+    {"name": "credential_stuffing",    "auth_failure_rate": 500, "network_conn_rate": 30, "active_hours_deviation": 6},
+    {"name": "off_hours_admin_abuse",  "active_hours_deviation": 7, "session_duration_z": 8, "privilege_escalation_ct": 15, "lolbin_access_ct": 9},
+    {"name": "cryptominer_drop",       "proc_spawn_rate": 12, "network_conn_rate": 20, "entropy_read_rate": 80, "lolbin_access_ct": 8, "mmap_exec_rate": 120}
+  ]
+}

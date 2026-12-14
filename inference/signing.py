@@ -69,7 +69,7 @@ def load_public_key() -> Ed25519PublicKey:
         return serialization.load_pem_public_key(f.read())
 
 
-def sign_model(model_path: str) -> str:
+def sign_model(model_path: str, model_version: int | None = None) -> str:
     """
     Sign an ONNX model file with Ed25519.
     Returns path to signature file (.sig).
@@ -89,6 +89,8 @@ def sign_model(model_path: str) -> str:
         "size_bytes": len(model_bytes),
         "version":    "0.1.0",
     }
+    if model_version is not None:
+        manifest["model_version"] = int(model_version)
     manifest_bytes = json.dumps(manifest, sort_keys=True).encode()
 
     # Sign manifest
@@ -133,6 +135,36 @@ def _trust_check(model_path: str) -> None:
         raise SecurityError(f"trust policy refused {model_path}: {e}")
 
 
+def _anti_rollback(model_path: str, manifest: dict) -> None:
+    """Models promoted by the learning loop carry a signed, monotonic model_version. Once a version has been accepted for a model name,
+    a lower one, or an unversioned file, is refused. The highest accepted version is kept in GHOST_MODEL_STATE (default: next to the
+    model). Models that never had a version are unaffected."""
+    name = os.path.basename(model_path)
+    name = name[:-5] if name.endswith(".onnx") else name
+    state_path = os.environ.get("GHOST_MODEL_STATE") or os.path.join(os.path.dirname(os.path.abspath(model_path)), ".model_versions.json")
+    try:
+        with open(state_path) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {}
+    highest = state.get(name)
+    v = manifest.get("model_version")
+    if highest is not None:
+        if v is None:
+            raise SecurityError(f"ROLLBACK refused for {model_path}: unversioned model, version {highest} was already accepted")
+        if int(v) < int(highest):
+            raise SecurityError(f"ROLLBACK refused for {model_path}: version {v} is lower than the accepted {highest}")
+    if v is not None and (highest is None or int(v) > int(highest)):
+        state[name] = int(v)
+        try:
+            tmp = state_path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(state, f)
+            os.replace(tmp, state_path)
+        except OSError as e:
+            log.warning(f"could not record accepted model version ({e}): set GHOST_MODEL_STATE to a writable path")
+
+
 def verify_model(model_path: str) -> bool:
     """
     Verify ONNX model signature before loading.
@@ -169,6 +201,7 @@ def verify_model(model_path: str) -> bool:
         )
 
     _trust_check(model_path)
+    _anti_rollback(model_path, manifest)
     log.info(f"Model verified OK: {model_path}")
     return True
 
