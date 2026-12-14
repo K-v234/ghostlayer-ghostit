@@ -85,3 +85,10 @@ export interface ProvenanceOverview {
   transport: { source: string; items: string[] };
   notes: string[];
 }
+
+export interface IncidentStory {
+  incident_id: string; headline: string; severity: string; host: string; closed: boolean;
+  narrative: string[]; gaps: string[];
+  timeline: { at: string; what: string }[];
+  response: { outcome: string; decision: string | null; decided_by: string | null; verdict: string | null; verdict_by: string | null; witnesses: string[] } | null;
+}

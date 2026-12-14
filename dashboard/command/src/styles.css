@@ -66,3 +66,4 @@ canvas { background: var(--bg); border: 1px solid var(--line); border-radius: 6p
 .profile .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem }
 .spark { width: 100%; max-width: 480px; height: 56px; display: block }
 .spark .bar { fill: var(--accent, #4aa3ff) }
+.story p { margin: 0 0 10px; line-height: 1.5; } .story h3 { font-size: 13px; margin: 14px 0 4px; color: var(--muted); }

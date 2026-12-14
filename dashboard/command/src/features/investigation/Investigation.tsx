@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { ago, commLabel } from "../../lib/format";
-import type { AlertPage, Chain, Incident, IncidentAlerts } from "../../lib/types";
+import type { AlertPage, Chain, Incident, IncidentAlerts, Me } from "../../lib/types";
 import { GraphPanel } from "./GraphPanel";
+import { IncidentStory } from "./IncidentStory";
 import { Empty, Panel, QueryState, Sev, Tag } from "../../components/ui";
 import { VirtualTable, type Column } from "../../components/VirtualTable";
 import type { Alert } from "../../lib/types";
@@ -20,10 +22,13 @@ const alertCols: Column<Alert>[] = [
 export function Investigation() {
   const [params, setParams] = useSearchParams();
   const alertId = Number(params.get("alert")) || 0;
+  const [storyId, setStoryId] = useState<string | null>(null);
   const open = (id: number | string) => setParams({ alert: String(id) });
   const investigate = async (incidentId: string) => { const r = await api<IncidentAlerts>(`/api/v2/incidents/${incidentId}/alerts`); if (r.alerts[0]) open(r.alerts[0].alert_id); };
   const incidents = useQuery({ queryKey: ["incidents"], queryFn: () => api<{ total: number; incidents: Incident[] }>("/api/incidents?limit=50"), staleTime: 15_000 });
-  const chains = useQuery({ queryKey: ["chains"], queryFn: () => api<{ chains: Chain[] }>("/api/pipeline/chains"), staleTime: 15_000 });
+  const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/v2/me"), staleTime: 5 * 60_000 });
+  const isOperator = me.data?.role === "operator";   // the attack-chain feed is operator-only (chains carry no tenant)
+  const chains = useQuery({ queryKey: ["chains"], queryFn: () => api<{ chains: Chain[] }>("/api/pipeline/chains"), staleTime: 15_000, enabled: isOperator });
   const alerts = useInfiniteQuery({
     queryKey: ["alerts"], initialPageParam: 0, staleTime: 5_000,
     queryFn: ({ pageParam }) => api<AlertPage>(`/api/v2/alerts?limit=100&cursor=${pageParam}`),
@@ -33,6 +38,7 @@ export function Investigation() {
   return (
     <div className="grid">
       {alertId > 0 && <GraphPanel alertId={alertId} onClose={() => setParams({})} />}
+      {storyId && <IncidentStory incidentId={storyId} onClose={() => setStoryId(null)} />}
       <Panel title="Incidents" aside={<span className="muted">{incidents.data?.total ?? 0}</span>}>
         <QueryState q={incidents}>
           {incidents.data?.incidents.length ? (
@@ -42,13 +48,14 @@ export function Investigation() {
                   <div><Sev s={i.severity} /> <strong>{i.tactic_name ?? "Unclassified"}</strong> {i.technique_id && <Tag>{i.technique_id} {i.technique_name}</Tag>} {i.closed && <Tag tone="ok">closed</Tag>}</div>
                   <div className="muted">{i.alert_count} alerts · confidence {(i.confidence * 100).toFixed(0)}% · {i.host} · updated {ago(i.updated_at)}</div>
                   <div className="clip">{i.summary}</div>
-                  <button className="link" onClick={() => investigate(i.incident_id)}>Investigate</button>
+                  <button className="link" onClick={() => investigate(i.incident_id)}>Investigate</button> <button className="link" onClick={() => setStoryId(i.incident_id)}>Explain</button>
                 </li>
               ))}
             </ul>
           ) : <Empty>No incidents.</Empty>}
         </QueryState>
       </Panel>
+      {isOperator && (
       <Panel title="Attack chains">
         <QueryState q={chains}>
           {chains.data?.chains.length ? (
@@ -61,6 +68,7 @@ export function Investigation() {
           ) : <Empty>No active chains.</Empty>}
         </QueryState>
       </Panel>
+      )}
       <Panel wide title="Alert stream (newest first)" aside={alerts.hasNextPage ? <button className="link" onClick={() => alerts.fetchNextPage()}>Load older</button> : <span className="muted">end of recent alerts</span>}>
         <QueryState q={alerts}>
           <VirtualTable label="Alerts" rows={rows} columns={alertCols} rowKey={(a) => a.id} onRowClick={(a) => open(a.id)} onNearEnd={() => { if (alerts.hasNextPage && !alerts.isFetchingNextPage) alerts.fetchNextPage(); }} />
