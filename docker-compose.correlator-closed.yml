@@ -1,0 +1,7 @@
+# A closed incident is not reopened by a later alert: detection's correlator and incident store come from the repo,
+# not from the image. Remove this file from the list and recreate detection to go back to the image's copies.
+services:
+  detection:
+    volumes:
+      - ./alert-engine/correlator.py:/app/alert-engine/correlator.py:ro
+      - ./alert-engine/incidents.py:/app/alert-engine/incidents.py:ro

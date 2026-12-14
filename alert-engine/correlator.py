@@ -164,8 +164,14 @@ class AlertCorrelator:
 
     def _find_or_create(self,key,ts,window,tag):
         now = now_utc()
-        for b in self._buckets[key]:
-            if not b.is_expired(now) and is_within_window(b.anchor_ts,ts,b.window): return b
+        for b in list(self._buckets[key]):
+            if not b.is_expired(now) and is_within_window(b.anchor_ts,ts,b.window):
+                # An incident an operator has closed stays closed: the next alert starts a new incident instead of
+                # silently reopening it (the upsert writes the bucket's closed=False). Unknown (store down) keeps merging.
+                if getattr(self._store, "is_closed", lambda _i: None)(b.incident_id) is True:
+                    self._buckets[key].remove(b)
+                    continue
+                return b
         nb = IncidentBucket(host=key[0],anchor_ts=ts,window=window,mitre_tag=tag)
         self._buckets[key].append(nb)
         return nb

@@ -208,6 +208,19 @@ class IncidentStore:
     def close_incident(self, incident_id):
         self._read(lambda c: (stores.close_incident(c, incident_id), c.commit()))
 
+    def is_closed(self, incident_id):
+        """True or False from the stored incident; None when it is not stored or cannot be read right now.
+        Never raises and never waits on a database that is already known to be down."""
+        if time.monotonic() < self._down_until:
+            return None
+        try:
+            r = self._read(lambda c: stores.get_incident(c, incident_id))
+        except Exception as ex:
+            if self._is_outage(ex):
+                self._down_until = time.monotonic() + self.RETRY_AFTER
+            return None
+        return None if r is None else bool(r["closed"])
+
     def close_stale(self, hours=4):
         """Close open incidents older than `hours` (previous sessions). Returns how many."""
         def go(c):
