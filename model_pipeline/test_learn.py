@@ -212,6 +212,24 @@ class Promotion(Base):
         self.assertEqual(L._sha(os.path.join(self.models, "m.onnx")), rec["sha256"])
         self.assertEqual(rec["sha256"], sha1)
 
+    def test_rollback_after_the_first_promotion_restores_the_model_that_was_in_place(self):
+        inc = os.path.join(self.models, "m.onnx")
+        os.makedirs(self.models, exist_ok=True)
+        open(inc, "wb").write(b"incumbent model bytes")
+        signing.sign_model(inc)                                       # the running model, signed without a version
+        sha0 = L._sha(inc)
+        first = L.promote(self.ready(), "dana", "m", self.models)
+        self.assertEqual((first["model_version"], first["previous"]), (1, "m.onnx.v0"))
+        self.assertNotEqual(L._sha(inc), sha0)
+        rec = L.rollback("erin", "m", self.models)
+        self.assertEqual((rec["model_version"], rec["kind"], rec["restored_from"]), (2, "rollback", "m.onnx.v0"))
+        self.assertEqual(L._sha(inc), sha0)
+        self.assertTrue(signing.verify_model(inc))
+
+    def test_rollback_with_nothing_promoted_is_refused(self):
+        with self.assertRaisesRegex(L.PromotionRefused, "no previous"):
+            L.rollback("erin", "m", self.models)
+
 
 if __name__ == "__main__":
     unittest.main()

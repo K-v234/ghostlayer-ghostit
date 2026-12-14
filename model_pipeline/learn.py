@@ -276,7 +276,7 @@ def rollback(by, name, models_dir):
     if not by or not by.strip():
         raise PromotionRefused("the name of the person rolling back is required")
     cur = _highest(models_dir, name)
-    prev = os.path.join(models_dir, "%s.onnx.v%d" % (name, cur - 1)) if cur > 1 else None
+    prev = os.path.join(models_dir, "%s.onnx.v%d" % (name, cur - 1)) if cur >= 1 else None   # after the first promotion: the model that was in place before (v0)
     if not prev or not os.path.exists(prev):
         raise PromotionRefused("no previous model is kept")
     return _sign_and_record(prev, models_dir, name, by, {"kind": "rollback", "restored_from": os.path.basename(prev)})
