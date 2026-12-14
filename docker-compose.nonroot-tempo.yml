@@ -1,0 +1,4 @@
+# tempo as its own user (10001); its data volume is owned by that user. The base list is the dashboard API one: the observability file alone is not a complete project.
+services:
+  tempo:
+    user: "10001:10001"
