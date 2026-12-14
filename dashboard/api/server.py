@@ -749,7 +749,7 @@ async def causal_analyze(request: Request, session=Depends(_verify_session)):
 
 # so the internal auth secret never has to live in browser JS.
 
-ALLOWED_PIPELINE_PATHS = {"rollback", "chains", "explain", "guided-action", "identity-risk", "timeline", "stats", "cortex", "insurance-report"}
+import pipeline_access   # operators only, GET only, fixed path allow-list (no rollback): see pipeline_access.py
 
 
 
@@ -757,11 +757,7 @@ ALLOWED_PIPELINE_PATHS = {"rollback", "chains", "explain", "guided-action", "ide
 
 def pipeline_proxy(path: str, request: Request, session=Depends(_verify_session)):
 
-    base_path = path.split("/")[0]
-
-    if base_path not in ALLOWED_PIPELINE_PATHS:
-
-        raise HTTPException(status_code=404, detail="unknown pipeline path")
+    pipeline_access.authorize(session, path, request.method)
 
     query = request.url.query
 
