@@ -4,6 +4,7 @@
   publish SIGNED.json                                  verifies against the trust file, then stores the capsule
   list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID WHO | clear RESOURCE
   isolation-list [N] | isolation-propose TENANT ENDPOINT REASON --by WHO | isolation-approve ID WHO [NOTE] | isolation-deny ID WHO [NOTE]
+  isolation-outcomes [N] | isolation-verdict OUTCOME_ID WHO true_positive|false_positive|unknown [NOTE]
   release-isolation TENANT ENDPOINT                    lift a network isolation (new repair lease; the agent must confirm)"""
 import argparse
 import json
@@ -29,6 +30,8 @@ def main(argv=None):
     ip_ = sub.add_parser("isolation-propose"); ip_.add_argument("tenant"); ip_.add_argument("endpoint"); ip_.add_argument("reason"); ip_.add_argument("--by", required=True)
     ia = sub.add_parser("isolation-approve"); ia.add_argument("proposal_id"); ia.add_argument("who"); ia.add_argument("note", nargs="?", default="")
     idn = sub.add_parser("isolation-deny"); idn.add_argument("proposal_id"); idn.add_argument("who"); idn.add_argument("note", nargs="?", default="")
+    io = sub.add_parser("isolation-outcomes"); io.add_argument("n", nargs="?", type=int, default=10)
+    iv = sub.add_parser("isolation-verdict"); iv.add_argument("outcome_id"); iv.add_argument("who"); iv.add_argument("verdict"); iv.add_argument("note", nargs="?", default="")
     ri = sub.add_parser("release-isolation"); ri.add_argument("tenant"); ri.add_argument("endpoint")
     args = ap.parse_args(argv)
 
@@ -73,6 +76,20 @@ def main(argv=None):
                     print(r_["started_at"].strftime("%H:%M:%S"), r_["state"], "(sim)" if r_["simulated"] else "", r_["resource"], r_["recovery_id"], r_["reason"][:90])
         elif args.cmd == "approve":
             print("approved" if store.approve(args.recovery_id, args.who) else "not awaiting approval")
+        elif args.cmd in ("isolation-outcomes", "isolation-verdict"):
+            import ghostit_db
+            from . import outcomes as O
+            try:
+                with ghostit_db.connect() as cn:
+                    if args.cmd == "isolation-outcomes":
+                        for r_ in O.listing(cn, args.n):
+                            print(r_["created_at"].strftime("%d %b %H:%M"), r_["outcome"].ljust(9), "verdict=%s" % (r_["verdict"] or "-"), r_["outcome_id"], "%s/%s" % (r_["tenant_id"], r_["endpoint_id"]))
+                            print("   why:", r_["why"])
+                    else:
+                        O.set_verdict(cn, args.outcome_id, args.who, args.verdict, args.note)
+                        print("verdict recorded")
+            except O.OutcomeError as e:
+                sys.exit("refused: %s" % e)
         elif args.cmd.startswith("isolation-"):
             from . import isolation_desk as D
             try:

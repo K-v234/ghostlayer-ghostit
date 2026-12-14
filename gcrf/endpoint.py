@@ -16,7 +16,7 @@ import uuid
 import ghostit_db as G
 from control import commands
 
-from . import store
+from . import outcomes, store
 from .engine import Adapter, Diagnosis, Witness
 from .executor import ActionFailed, ChannelError
 from .telemetry import TelemetryError
@@ -232,6 +232,7 @@ class EndpointAdapter(Adapter):
                 c.execute("UPDATE endpoints SET status = 'active' WHERE tenant_id = %s AND endpoint_id = %s AND status = 'isolated'",
                           (self.tenant, self.endpoint))
                 commands.audit(c, None, self.tenant, self.endpoint, "released_by_gcrf", holder, {"fencing_token": token})
+                outcomes.released(c, self.tenant, self.endpoint, holder)
             s = self.channel.send(self.tenant, self.endpoint, "report_status", {}, wait_s=self.wait_s, key=_key("releasestatus", self.tenant, self.endpoint, token))
             iso = s.get("isolation") or {}
             if iso.get("active") is not False:
@@ -239,6 +240,7 @@ class EndpointAdapter(Adapter):
                     c.execute("UPDATE endpoints SET status = 'isolated' WHERE tenant_id = %s AND endpoint_id = %s AND status = 'active'",
                               (self.tenant, self.endpoint))
                     commands.audit(c, None, self.tenant, self.endpoint, "release_unconfirmed", holder, {"fencing_token": token})
+                    outcomes.release_unconfirmed(c, self.tenant, self.endpoint)
                 raise IsolationUnconfirmed("the agent still reports an active isolation after release")
             return True
         finally:

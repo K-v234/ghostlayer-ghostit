@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 import ghostit_db as G
 from control import commands
 
-from . import store
+from . import outcomes, store
 from .engine import Ctx, Diagnosis
 
 log = logging.getLogger("gcrf.desk")
@@ -52,6 +52,7 @@ def propose(tenant, endpoint, requested_by, reason, source, evidence=None, incid
             (tenant, endpoint, incident_id, source, severity, reason[:500], Jsonb(evidence or {}), requested_by,
              float(ttl_s or _ttl()))).fetchone()
         if row is not None:
+            outcomes.open_case(c, row["proposal_id"], tenant, endpoint, incident_id, source, severity, evidence)
             commands.audit(c, None, tenant, endpoint, "isolation_proposed", requested_by,
                            {"proposal_id": str(row["proposal_id"]), "source": source, "incident_id": incident_id, "reason": reason[:200]})
             return str(row["proposal_id"]), True
@@ -84,6 +85,7 @@ def approve(pid, who, note=""):
             raise DeskError("the requester of an isolation cannot approve it")
         if c.execute("SELECT now() >= %s AS gone", (p["expires_at"],)).fetchone()["gone"]:
             c.execute("UPDATE isolation_proposals SET status = 'expired', finished_at = now() WHERE proposal_id = %s AND status = 'pending'", (pid,))
+            outcomes.sync_closed(c)
             c.commit()
             raise DeskError("proposal has expired")
         allowed, _ = commands.effective_policy(c, p["tenant_id"])
@@ -93,6 +95,7 @@ def approve(pid, who, note=""):
                       "WHERE proposal_id = %s AND status = 'pending' AND expires_at > now()", (who, note[:500], pid)).rowcount
         if n != 1:
             raise DeskError("proposal could not be approved (state changed)")
+        outcomes.decide(c, pid, "isolate", who)
         commands.audit(c, None, p["tenant_id"], p["endpoint_id"], "isolation_approved", who, {"proposal_id": str(pid), "note": note[:200]})
 
 
@@ -105,6 +108,7 @@ def deny(pid, who, note=""):
                       "WHERE proposal_id = %s AND status = 'pending'", (who, note[:500], pid)).rowcount
         if n != 1:
             raise DeskError("proposal is %s, not pending" % p["status"])
+        outcomes.decide(c, pid, "deny", who)
         commands.audit(c, None, p["tenant_id"], p["endpoint_id"], "isolation_denied", who, {"proposal_id": str(pid), "note": note[:200]})
 
 
@@ -122,6 +126,7 @@ def expire():
         a = c.execute("UPDATE isolation_proposals SET status = 'expired', finished_at = now() WHERE status = 'pending' AND expires_at <= now()").rowcount
         b = c.execute("UPDATE isolation_proposals SET status = 'cancelled', finished_at = now(), decision_note = 'incident closed' "
                       "WHERE status = 'pending' AND incident_id IN (SELECT incident_id FROM incidents WHERE closed)").rowcount
+        outcomes.sync_closed(c)
     return a + b
 
 
@@ -160,6 +165,7 @@ def _finish(pid, status, result, rid=None):
     with G.connect() as c:
         c.execute("UPDATE isolation_proposals SET status = %s, result = %s, recovery_id = COALESCE(%s, recovery_id), finished_at = now() WHERE proposal_id = %s",
                   (status, Jsonb(result), rid, pid))
+        outcomes.executed(c, pid, status, result, rid, (result or {}).get("fencing_token"))
 
 
 def execute_approved(adapters, simulate):
