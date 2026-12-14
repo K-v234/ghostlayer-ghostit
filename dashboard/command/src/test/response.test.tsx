@@ -26,6 +26,7 @@ describe("response desk", () => {
     mount([pending, denied]);
     await screen.findByText(/incident inc-1 on pc-1/);
     expect(screen.getByText(/History: this endpoint was isolated 1 time/)).toBeTruthy();
+    expect(screen.getByText(/expires in (59m|1h)/)).toBeTruthy();
     expect(screen.getByLabelText("Pending proposals").querySelectorAll("li").length).toBe(1);
     expect(screen.getByLabelText("Decided proposals").textContent).toContain("decided by alice");
   });

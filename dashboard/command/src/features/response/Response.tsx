@@ -5,6 +5,13 @@ import { ago } from "../../lib/format";
 import type { IsolationProposal } from "../../lib/types";
 import { Empty, Panel, QueryState, Sev, Tag } from "../../components/ui";
 
+const expiry = (t: string): string => {
+  const s = Math.round((Date.parse(t) - Date.now()) / 1000);
+  if (Number.isNaN(s)) return "";
+  if (s <= 0) return "· expired";
+  return `· expires in ${s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h`}`;
+};
+
 const post = (path: string, body: object) => api<unknown>(path, { method: "POST", body: JSON.stringify(body) });
 
 function Pending({ p }: { p: IsolationProposal }) {
@@ -16,7 +23,7 @@ function Pending({ p }: { p: IsolationProposal }) {
   });
   return (
     <li>
-      <div><Sev s={p.severity || "high"} /> <strong>{p.endpoint_id}</strong> <Tag>{p.source}</Tag> <span className="muted">requested by {p.requested_by} · {ago(p.created_at)} · expires {ago(p.expires_at)}</span></div>
+      <div><Sev s={p.severity || "high"} /> <strong>{p.endpoint_id}</strong> <Tag>{p.source}</Tag> <span className="muted">requested by {p.requested_by} · {ago(p.created_at)} {expiry(p.expires_at)}</span></div>
       <div className="clip">{p.case?.why ?? p.reason}</div>
       {p.case?.history?.note && <div className="muted">History: {p.case.history.note}</div>}
       <p className="muted">Approving lets GCRF cut {p.endpoint_id} off the network. A named person other than the requester must decide.</p>
