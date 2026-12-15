@@ -82,12 +82,23 @@ async def grafana_alert_webhook(request: Request):
     sent = request.headers.get("authorization", "")
     if not hmac.compare_digest(sent.encode(), ("Bearer " + ALERT_TOKEN).encode()):
         raise HTTPException(401, "bad token")
-    body = await request.json()
-    alerts = body.get("alerts", []) if isinstance(body, dict) else []
+    cl = request.headers.get("content-length", "")
+    if cl.isdigit() and int(cl) > safe_input.MAX_WEBHOOK_BYTES:
+        raise HTTPException(413, "payload too large")
+    raw = b""
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > safe_input.MAX_WEBHOOK_BYTES:
+            raise HTTPException(413, "payload too large")
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError:
+        raise HTTPException(400, "bad json")
+    alerts = safe_input.dict_list(body.get("alerts") if isinstance(body, dict) else None, safe_input.MAX_ALERTS)
     for a in alerts:
-        lab = a.get("labels", {}) or {}
+        lab = a.get("labels") if isinstance(a.get("labels"), dict) else {}
         rec = {"received": datetime.now(timezone.utc).isoformat(), "status": a.get("status"), "alert": lab.get("alertname"),
-               "severity": lab.get("severity"), "summary": (a.get("annotations") or {}).get("summary"), "starts_at": a.get("startsAt")}
+               "severity": lab.get("severity"), "summary": (a.get("annotations") if isinstance(a.get("annotations"), dict) else {}).get("summary"), "starts_at": a.get("startsAt")}
         log.warning("grafana alert %s", json.dumps(rec))
         try:
             with open(ALERT_LOG, "a") as f:
@@ -121,6 +132,7 @@ _SESSIONS: dict[str, dict] = {k: v for k, v in _load_sessions().items() if v.get
 SESSION_TTL = timedelta(hours=8)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import authz
+import safe_input
 sys.path.insert(0, os.path.expanduser("~/ghostlayer/playbooks"))
 from incident_playbooks import get_playbook_summary
 security = HTTPBearer(auto_error=False)
@@ -587,7 +599,7 @@ def get_stats(session=Depends(_verify_session)):
     except Exception:
         open_inc = critical = 0
     return {"pipeline": pipeline_stats, "pipeline_restricted": _scope(session) is not None, "open_incidents": open_inc,
-            "critical_incidents": critical, "active_sessions": len(_SESSIONS)}
+            "critical_incidents": critical, "active_sessions": (len(_SESSIONS) if _scope(session) is None else None)}
 
 def _erasure_mod():
     import sys as _s
@@ -717,17 +729,22 @@ async def causal_analyze(request: Request, session=Depends(_verify_session)):
     Local rule-based attack chain explainer — no API key needed.
     Generates plain-English explanation for non-technical business owners.
     """
-    body = await request.json()
-    chain = body.get("chain", {})
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(400, "bad json")
+    chain = body.get("chain", {}) if isinstance(body, dict) else {}
+    if not isinstance(chain, dict):
+        raise HTTPException(400, "chain must be an object")
 
-    severity    = chain.get("severity", "medium").lower()
+    severity    = str(chain.get("severity") or "medium").lower()
     stage       = chain.get("current_stage", "unknown")
-    duration_s  = int(chain.get("duration_s", 0))
-    event_count = int(chain.get("event_count", 0))
-    tactics     = chain.get("tactics", [])
-    techniques  = chain.get("techniques", [])
+    duration_s  = safe_input.to_int(chain.get("duration_s"))
+    event_count = safe_input.to_int(chain.get("event_count"))
+    tactics     = safe_input.str_list(chain.get("tactics"))
+    techniques  = safe_input.str_list(chain.get("techniques"))
     escalating  = chain.get("escalating", False)
-    stages      = chain.get("stages", [])
+    stages      = chain.get("stages") if isinstance(chain.get("stages"), list) else []
 
     # ── What happened ──────────────────────────────────────────────
     tactic_stories = {
