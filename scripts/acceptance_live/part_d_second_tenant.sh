@@ -34,7 +34,7 @@ teardown_ns() {
 }
 cleanup() {
   echo "== cleanup =="
-  [ -n "$LISTEN_PID" ] && kill "$LISTEN_PID" 2>/dev/null
+  LP=$(cat /tmp/p2probe.pid 2>/dev/null); [ -n "$LP" ] && ps -o args= -p "$LP" 2>/dev/null | grep -q "^python3 -m http.server 18080" && kill "$LP" 2>/dev/null; rm -f /tmp/p2probe.pid
   teardown_ns && echo "second agent and namespace removed"
   [ -n "$IID_B" ] && PG "UPDATE incidents SET closed = true, updated_at = now() WHERE incident_id = '$IID_B'" | tail -1
   ( cd ~/ghostlayer-ghostit && $RUN python -m control.cli policy $TB ping,report_status,probe_collector --actor p152test 2>&1 | grep -v level=warning | tail -1 )
