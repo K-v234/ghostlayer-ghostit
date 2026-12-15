@@ -176,4 +176,6 @@ def register(r, verify_session, pg=None):
 
     @r.get("/provenance/overview")
     def provenance_overview(s=Depends(verify_session)):
+        import authz
+        authz.require_identity(s)
         return overview(fl_models=read_fl_models(pg))

@@ -35,6 +35,12 @@ def require_platform(s, permission):
         raise HTTPException(403, "this action requires a platform operator")
 
 
+def require_identity(s):
+    """Any real identity (a tenant user or a platform operator); a legacy or empty session is refused."""
+    if not (tenant_of(s) or is_platform(s)):
+        raise HTTPException(403, DENIED)
+
+
 def session_record(user, expires):
     """The stored session for an authenticated identity.authenticate() result."""
     return {"username": user["username"], "user_id": user["user_id"], "tenant_id": user["tenant_id"],

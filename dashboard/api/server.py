@@ -460,6 +460,7 @@ def get_alerts(limit: int = 100, session=Depends(_verify_session)):
 
 @app.get("/api/playbook/{rule_id}")
 def get_playbook_endpoint(rule_id: str, session=Depends(_verify_session)):
+    authz.require_identity(session)
     # V1.5: structured incident response playbook for this rule_id --
     # what happened, why it matters, and concrete steps to take.
     return get_playbook_summary(rule_id)
@@ -552,6 +553,7 @@ def isolation_verdict(outcome_id: str, body: _IsolationVerdict, session=Depends(
 
 @app.get("/api/endpoints")
 def get_endpoints(session=Depends(_verify_session)):
+    authz.require_identity(session)
     if _scope(session) is not None:       # the process list is host-wide and carries no tenant: operators only
         return {"total": 0, "endpoints": [], "note": "process list is operator-only; see /api/v2/endpoints"}
     try:
@@ -570,6 +572,7 @@ def get_endpoints(session=Depends(_verify_session)):
 
 @app.get("/api/stats")
 def get_stats(session=Depends(_verify_session)):
+    authz.require_identity(session)
     try:
         if _scope(session) is not None:    # pipeline totals are fleet-wide: operators only
             raise RuntimeError("tenant session")
@@ -709,6 +712,7 @@ async def grant_consent(request: Request, session=Depends(_verify_session)):
 
 @app.post("/api/causal/analyze")
 async def causal_analyze(request: Request, session=Depends(_verify_session)):
+    authz.require_identity(session)
     """
     Local rule-based attack chain explainer — no API key needed.
     Generates plain-English explanation for non-technical business owners.
