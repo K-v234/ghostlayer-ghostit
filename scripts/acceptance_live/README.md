@@ -50,3 +50,12 @@ network namespace, detaches its collector 60 s after start, and lets GCRF (recre
 silence 45 s) detect, diagnose, restart the collector and verify. It then checks that telemetry flows again and that
 tenant A (the production agent) received no command. On exit GCRF is recreated with its original configuration
 (simulation). Last run: 13 of 13 pass. The post-repair event count is the outbox backlog draining, not a steady rate.
+
+## Part F: per-role login matrix
+
+`part_f_role_matrix.sh` logs in as one throwaway user per role (platform operator, tenant admin, responder, analyst,
+approver, viewer) plus a tenant admin of an empty tenant, and checks about 40 route and role combinations: the right
+allow or deny for each role (including that platform operators have no tenant data and approvers have no endpoint list),
+that the empty tenant sees nothing of customer-test-001, that `active_sessions` is shown to operators only, that bad input
+to `/api/causal/analyze` is a 400, that no login or a made-up token is a 401, that five wrong passwords lock the user, and
+that logout kills the session. The temporary users and tenant are deleted on exit. Success line: `MATRIX: N checks, 0 failed`.
