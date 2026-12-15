@@ -1,0 +1,147 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: Certificates
+    folder: Ghost IT Alerts
+    interval: 1m
+    rules:
+      - uid: ghostit-cert-expiry-7d
+        title: Certificate expires within 7 days
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: PBFA97CFB590B2093
+            model:
+              expr: ghostit_cert_expiry_days
+              instant: true
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 7
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        labels:
+          severity: critical
+          component: pki
+        annotations:
+          summary: "A certificate under /etc/ghostit expires in under 7 days (label name says which). Automatic renewal has failed or does not cover it: run the renewal script by hand (scripts/rotate_agent_cert.sh, scripts/rotate_gateway_cert.sh)."
+      - uid: ghostit-cert-expiry-21d-manual
+        title: Certificate that is not renewed automatically expires within 21 days
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: PBFA97CFB590B2093
+            model:
+              expr: 'ghostit_cert_expiry_days{auto="0"}'
+              instant: true
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: lt
+                    params:
+                      - 21
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        labels:
+          severity: warning
+          component: pki
+        annotations:
+          summary: "A certificate that the renewal timer does not handle (label name says which, for example the federated-learning server) expires in under 21 days. Renew it by hand."
+      - uid: ghostit-cert-check-stale
+        title: Certificate check has not run for 36 hours
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: PBFA97CFB590B2093
+            model:
+              expr: time() - ghostit_cert_check_timestamp_seconds
+              instant: true
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 129600
+              refId: C
+        noDataState: Alerting
+        execErrState: Error
+        for: 5m
+        labels:
+          severity: warning
+          component: pki
+        annotations:
+          summary: "The daily certificate check (systemd timer ghostit-cert-renew) has not written its metrics for 36 hours, or the exporter cannot read them. Check: systemctl status ghostit-cert-renew.timer ghostit-cert-renew.service"
+      - uid: ghostit-cert-renewal-failed
+        title: Certificate renewal failed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: PBFA97CFB590B2093
+            model:
+              expr: ghostit_cert_renewal_failures
+              instant: true
+              refId: A
+          - refId: C
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator:
+                    type: gt
+                    params:
+                      - 0
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        labels:
+          severity: critical
+          component: pki
+        annotations:
+          summary: "The last automatic certificate renewal failed (the script rolled back). Read: journalctl -u ghostit-cert-renew.service -n 50"

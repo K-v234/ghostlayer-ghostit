@@ -10,8 +10,11 @@ services:
     command: ["/exporter/exporter.py"]
     env_file:
       - /etc/ghostit/exporter.env
+    environment:
+      MET_TEXTFILE_DIR: /metrics-textfile
     volumes:
       - ./observability/exporter/exporter.py:/exporter/exporter.py:ro
+      - /etc/ghostit/metrics:/metrics-textfile:ro
     restart: unless-stopped
   tempo:
     image: grafana/tempo:latest@sha256:1ce31d6d7ffab62189685e8c47881d4a561c5d38bd0dbd66e40ca83cef07923d

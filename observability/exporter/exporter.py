@@ -2,6 +2,7 @@
 Reads PostgreSQL and ClickHouse with read-only accounts and never writes. Every query is time-bounded and cached; each query reports
 its own ok flag (ghostit_exporter_query_ok) so a failing or mis-specified query is visible instead of silent."""
 import os
+import re
 import time
 import threading
 import urllib.parse
@@ -16,6 +17,10 @@ PGKW = dict(host=E("MET_PG_HOST", "postgres"), dbname=E("MET_PG_DB", "ghostit"),
             options="-c default_transaction_read_only=on -c statement_timeout=3000")
 CH_URL, CH_USER, CH_PW, CH_DB = E("MET_CH_URL", "http://clickhouse:8123"), E("MET_CH_USER", "ghostit_metrics"), E("MET_CH_PASSWORD", ""), E("MET_CH_DB", "ghostit")
 PG_TTL, CH_TTL = float(E("MET_PG_TTL", "10")), float(E("MET_CH_TTL", "30"))
+TEXTFILE_DIR = E("MET_TEXTFILE_DIR", "")      # *.prom files dropped here by host jobs (certificate checks) are appended to /metrics
+_LABELS = r'="[^"\\\n]*"'
+_SAMPLE = re.compile(r'[a-zA-Z_:][a-zA-Z0-9_:]*(\{([a-zA-Z_][a-zA-Z0-9_]*' + _LABELS + r'(,[a-zA-Z_][a-zA-Z0-9_]*' + _LABELS + r')*)?\})? -?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?')
+_META = re.compile(r"# (HELP|TYPE) [a-zA-Z_:][a-zA-Z0-9_:]* [^\n]{0,200}")
 
 PG_Q = [
     ("ghostit_gcrf_recoveries_24h", "GCRF recoveries started in the last 24 h, by state", ["state"],
@@ -91,6 +96,30 @@ def emit(out, ok, name, help_, labels, res):
         out.append("%s%s %s" % (name, "{%s}" % lab if lab else "", v))
 
 
+def textfiles(out):
+    """Appends the samples of the *.prom files in TEXTFILE_DIR; a line that does not look like a sample or a HELP/TYPE line is dropped."""
+    if not TEXTFILE_DIR:
+        return
+    try:
+        names = sorted(n for n in os.listdir(TEXTFILE_DIR) if n.endswith(".prom"))
+    except OSError:
+        return
+    if names:
+        out.append("# HELP ghostit_exporter_textfile_age_seconds Age of each metrics file read from the text file directory"); out.append("# TYPE ghostit_exporter_textfile_age_seconds gauge")
+    for n in names:
+        p = os.path.join(TEXTFILE_DIR, n)
+        try:
+            with open(p, "rb") as fh:
+                data = fh.read(65536).decode("utf-8", "replace")
+            age = time.time() - os.stat(p).st_mtime
+        except OSError:
+            continue
+        for line in data.splitlines():
+            if _META.fullmatch(line) or _SAMPLE.fullmatch(line):
+                out.append(line)
+        out.append('ghostit_exporter_textfile_age_seconds{file="%s"} %.0f' % (esc(n), age))
+
+
 def collect():
     t0, out, ok, conn, perr = time.time(), [], [], None, ""
     try:
@@ -111,6 +140,7 @@ def collect():
         emit(out, ok, name, help_, labels, cached("ch:" + name, CH_TTL, lambda sql=sql: ch(sql)))
     out.append("# HELP ghostit_exporter_query_ok 1 if the query behind a metric succeeded"); out.append("# TYPE ghostit_exporter_query_ok gauge")
     out += ['ghostit_exporter_query_ok{query="%s"} %d' % (n, v) for n, v in ok]
+    textfiles(out)
     out.append("# TYPE ghostit_exporter_scrape_seconds gauge"); out.append("ghostit_exporter_scrape_seconds %.3f" % (time.time() - t0))
     return "\n".join(out) + "\n"
 
