@@ -16,7 +16,7 @@ services:
     user: "${CONTROL_USER:?set CONTROL_USER in .env (uid:gid that owns /etc/ghostit/secrets)}"
     mem_limit: 512m
     ports:
-      - "9445:9445"
+      - "127.0.0.1:9445:9445"
     environment:
       GHOST_PG_HOST: postgres
       GHOST_PG_PASSWORD: ${GHOST_PG_PASSWORD:?set GHOST_PG_PASSWORD in .env}
