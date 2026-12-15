@@ -2,7 +2,7 @@
 # Renews one agent client certificate (new key, same identity), installs it, restarts the agent and proves the agent now
 # presents the NEW certificate: the old serial goes on the gateway revocation list and events must keep flowing.
 # Rolls back on any failure.  Usage: rotate_agent_cert.sh <tenant> <endpoint> [days]     (DRY_RUN=1 stops after validation)
-# env: CA_DIR (/etc/ghostit/secrets/pki)  AGENT_SERVICE (ghostit-agent)  REVOKED_FILE (/etc/ghostit/revoked/revoked.txt)
+# env: ENV_FILE (repo .env; only GHOST_CH_PASSWORD is read from it, it is never sourced)  CA_DIR (/etc/ghostit/secrets/pki)  AGENT_SERVICE (ghostit-agent)  REVOKED_FILE (/etc/ghostit/revoked/revoked.txt)
 # Run as the user that owns CA_DIR; sudo is needed only for restarting the service. The CA key is symlinked, never copied.
 set -u
 TENANT=${1:-}; ENDPOINT=${2:-}; DAYS=${3:-30}
@@ -35,9 +35,10 @@ rollback() {
 }
 command -v openssl >/dev/null || fail "openssl missing"
 for f in "$CA/ca.crt" "$CA/ca.key" "$CRT" "$KEY"; do [ -r "$f" ] || fail "cannot read $f (run as the CA owner)"; done
-[ -f "$ROOT/.env" ] || fail "$ROOT/.env missing"
-set -a; . "$ROOT/.env"; set +a
-[ -n "${GHOST_CH_PASSWORD:-}" ] || fail "GHOST_CH_PASSWORD not set"
+ENVF=${ENV_FILE:-$ROOT/.env}
+[ -r "$ENVF" ] || fail "$ENVF not readable"
+GHOST_CH_PASSWORD=$(grep -m1 '^GHOST_CH_PASSWORD=' "$ENVF" | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' -e "s/^'//" -e "s/'\$//")
+[ -n "${GHOST_CH_PASSWORD:-}" ] || fail "GHOST_CH_PASSWORD not found in $ENVF"
 OLDSER=$(openssl x509 -in "$CRT" -noout -serial | cut -d= -f2); OLDEND=$(openssl x509 -in "$CRT" -noout -enddate | cut -d= -f2)
 echo "current certificate: serial ${OLDSER:0:12}..  expires $(date -d "$OLDEND" +%F)  ($(( ( $(date -d "$OLDEND" +%s) - $(date +%s) ) / 86400 )) days left)"
 umask 077

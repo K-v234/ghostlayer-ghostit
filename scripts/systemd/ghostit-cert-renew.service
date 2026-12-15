@@ -1,0 +1,9 @@
+[Unit]
+Description=Ghost IT certificate check and renewal
+
+[Service]
+Type=oneshot
+User=root
+Environment=HOME=/root
+Environment=ENV_FILE=/home/keerthivahanan/ghostlayer-ghostit/.env
+ExecStart=/opt/ghostit/scripts/cert_renew_if_due.sh
