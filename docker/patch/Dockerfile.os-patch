@@ -1,0 +1,9 @@
+# Security patch layer on top of an already-built image: upgrades Debian packages and the bundled setuptools/wheel.
+# It does not touch application files or Python dependencies. Build: --build-arg BASE=<image> --build-arg ORIGUSER=<the image's user>
+ARG BASE
+FROM ${BASE}
+ARG ORIGUSER=
+USER root
+RUN apt-get update && apt-get -y --no-install-recommends upgrade && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir --upgrade setuptools wheel
+USER ${ORIGUSER:-root}
