@@ -1,0 +1,9 @@
+[Unit]
+Description=Ghost IT container state metrics for the exporter
+After=docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/ghostit/scripts/container_state_metrics.sh
+StandardOutput=null

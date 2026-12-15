@@ -1,0 +1,99 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: Containers
+    folder: Ghost IT Alerts
+    interval: 1m
+    rules:
+      - uid: ghostit-container-down
+        title: Container is not running
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: PBFA97CFB590B2093
+            model: {expr: ghostit_container_up, instant: true, refId: A}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels: {severity: critical, component: containers}
+        annotations:
+          summary: "A container from /etc/ghostit/expected-containers.list is stopped, missing or restart-looping (label name says which). Check: docker ps -a, docker logs <name>"
+      - uid: ghostit-container-unhealthy
+        title: Container is unhealthy
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: PBFA97CFB590B2093
+            model: {expr: ghostit_container_unhealthy, instant: true, refId: A}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels: {severity: critical, component: containers}
+        annotations:
+          summary: "Docker reports a container unhealthy (label name says which). Check: docker inspect on it, docker logs <name>"
+      - uid: ghostit-container-restarting
+        title: Container keeps restarting
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 900, to: 0}
+            datasourceUid: PBFA97CFB590B2093
+            model: {expr: "delta(ghostit_container_restarts[15m])", instant: true, refId: A}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels: {severity: warning, component: containers}
+        annotations:
+          summary: "A container was restarted automatically by Docker in the last 15 minutes (label name says which): it crashed. Read its logs before it starts looping."
+      - uid: ghostit-container-check-stale
+        title: Container state check has stopped
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: PBFA97CFB590B2093
+            model: {expr: "time() - ghostit_container_state_timestamp_seconds", instant: true, refId: A}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [240]}
+              refId: C
+        noDataState: Alerting
+        execErrState: Error
+        for: 2m
+        labels: {severity: warning, component: containers}
+        annotations:
+          summary: "The per-minute container state job has not written metrics for 4 minutes (or the exporter cannot read them). Container alerts are blind until it runs. Check: systemctl status ghostit-container-state.timer ghostit-container-state.service"
