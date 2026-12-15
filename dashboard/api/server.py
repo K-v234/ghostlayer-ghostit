@@ -43,7 +43,10 @@ def _pipeline_urlopen(url, timeout=5):
 NOISE_COMMS   = {"ghost-agent", "ghostit-agent-l", "ghost-agent-lin", ""}
 NOISE_REASONS = {"file_close_write", "file_modify", "file_close_read"}
 
-app = FastAPI(title="Ghost IT Dashboard API", version="1.0.0")
+_DOCS = os.environ.get("GHOST_API_DOCS") == "1"
+app = FastAPI(title="Ghost IT Dashboard API", version="1.0.0",
+              docs_url="/docs" if _DOCS else None, redoc_url="/redoc" if _DOCS else None,
+              openapi_url="/openapi.json" if _DOCS else None)
 try:
     from tracing import init_tracing
 except ImportError:
