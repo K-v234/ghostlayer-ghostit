@@ -1,4 +1,8 @@
 FROM python:3.11-slim
+COPY docker/constraints/canary.txt /tmp/constraints.txt
+ENV PIP_CONSTRAINT=/tmp/constraints.txt
+RUN apt-get update && apt-get -y --no-install-recommends upgrade && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir --upgrade setuptools wheel
 
 WORKDIR /app
 COPY deception/canary/ ./deception/canary/
