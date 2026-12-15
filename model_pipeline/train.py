@@ -112,13 +112,13 @@ def _generate_synthetic_data(n_samples: int = 1000) -> np.ndarray:
     return data
 
 
-def train_isolation_forest(X: np.ndarray):
+def train_isolation_forest(X: np.ndarray, contamination: float = 0.05):
     """Train Isolation Forest on feature matrix."""
     from sklearn.ensemble import IsolationForest
 
     model = IsolationForest(
         n_estimators  = 100,
-        contamination = 0.05,
+        contamination = contamination,
         random_state  = 42,
         n_jobs        = -1,
     )

@@ -153,6 +153,31 @@ class AgentProbes(Base):
         self.assertTrue(rep["gates"]["probe_detect_ok"])
 
 
+class Contamination(Base):
+    def test_default_is_the_products_setting_and_is_recorded(self):
+        c, rep = self.built()
+        self.assertEqual(rep["contamination"], 0.05)
+
+    def test_a_higher_value_makes_the_model_flag_more_and_is_recorded(self):
+        c1, r1 = self.built(contamination=0.05)
+        shutil.rmtree(self.out, True)
+        c2, r2 = self.built(contamination=0.15)
+        self.assertEqual(r2["contamination"], 0.15)
+        self.assertGreater(r2["metrics"]["heldout_flag_rate"], r1["metrics"]["heldout_flag_rate"])
+
+    def test_a_setting_that_flags_too_much_is_still_refused_by_the_held_out_gate(self):
+        c, rep = self.built(contamination=0.3)
+        self.assertGreater(rep["metrics"]["heldout_flag_rate"], L.MAX_FLAG_RATE)
+        self.assertFalse(rep["gates"]["heldout_flag_rate_ok"])
+        self.assertFalse(rep["passed"])
+
+    def test_out_of_range_values_are_refused(self):
+        for bad in (0, -0.1, 0.9):
+            write(self.fv, rows(1500, BASE))
+            with self.assertRaises(ValueError):
+                L.build(self.fv, self.out, now=BASE + 1510, contamination=bad)
+
+
 class Shadow(Base):
     def test_only_rows_logged_after_the_build_count(self):
         cand, rep = self.built()

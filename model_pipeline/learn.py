@@ -131,9 +131,9 @@ def agent_probes(X, names, factor=AGENT_PROBE_FACTOR):
             "probes": out, "dropped": dropped}
 
 
-def _train(X):
+def _train(X, contamination=0.05):
     from model_pipeline.train import train_isolation_forest
-    return train_isolation_forest(X)
+    return train_isolation_forest(X, contamination)
 
 
 def _export(model, n_features, path):
@@ -166,13 +166,15 @@ def _dataset_sha(X):
     return hashlib.sha256(np.ascontiguousarray(X).tobytes()).hexdigest()
 
 
-def build(fv_log, out_dir, windows=(), incumbent=None, margin_s=3600.0, min_samples=MIN_SAMPLES, now=None, probes_path=None):
+def build(fv_log, out_dir, windows=(), incumbent=None, margin_s=3600.0, min_samples=MIN_SAMPLES, now=None, probes_path=None, contamination=0.05):
+    if not 0.0 < contamination <= 0.5:
+        raise ValueError("contamination must be in (0, 0.5]")
     names = features()
     X, st = load_vectors(fv_log, len(names), windows, margin_s)
     now = now or time.time()
     train, held = split(X)
     rep = {"created_ts": now, "fv_log": os.path.abspath(fv_log), "feature_names": names, "data": st, "windows_excluded": len(windows),
-           "margin_s": margin_s, "n_train": int(len(train)), "n_heldout": int(len(held)), "dataset_sha256": _dataset_sha(X) if len(X) else "",
+           "margin_s": margin_s, "contamination": contamination, "n_train": int(len(train)), "n_heldout": int(len(held)), "dataset_sha256": _dataset_sha(X) if len(X) else "",
            "unique_fraction": round(st["used"] / max(1, st["used"] + st["duplicate"]), 4), "gates": {}, "metrics": {}}
     rep["gates"]["enough_real_samples"] = bool(len(train) >= min_samples)
     cand = os.path.join(out_dir, "cand-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now)))
@@ -183,7 +185,7 @@ def build(fv_log, out_dir, windows=(), incumbent=None, margin_s=3600.0, min_samp
         rep["reason"] = "not enough real telemetry: %d training rows (need %d), %d held out" % (len(train), min_samples, len(held))
         _write(cand, rep)
         return cand, rep
-    model = _train(train)
+    model = _train(train, contamination)
     P = probes(names, probes_path)
     rep["probes"] = {"file": probes_path or "built-in", "sha256": _sha(probes_path or BUILTIN_PROBES), "count": int(len(P))}
     onnx_path = os.path.join(cand, "candidate.onnx")
@@ -320,7 +322,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Ghost IT controlled learning loop")
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("build"); b.add_argument("--fv-log", required=True); b.add_argument("--out", required=True)
-    b.add_argument("--incidents"); b.add_argument("--incumbent"); b.add_argument("--margin-s", type=float, default=3600.0); b.add_argument("--probes")
+    b.add_argument("--incidents"); b.add_argument("--incumbent"); b.add_argument("--margin-s", type=float, default=3600.0); b.add_argument("--probes"); b.add_argument("--contamination", type=float, default=0.05)
     ap_ = sub.add_parser("agent-probes"); ap_.add_argument("--fv-log", required=True); ap_.add_argument("--out", required=True)
     ap_.add_argument("--incidents"); ap_.add_argument("--margin-s", type=float, default=3600.0)
     s = sub.add_parser("shadow"); s.add_argument("cand"); s.add_argument("--fv-log", required=True); s.add_argument("--incidents"); s.add_argument("--incumbent")
@@ -337,7 +339,7 @@ def main(argv=None):
             print("agent probes: %d kept, %d dropped (%s) from %d quiet rows -> %s" % (len(doc["probes"]), len(doc["dropped"]), ", ".join(doc["dropped"]) or "none", st["used"], a.out))
             return 0 if doc["probes"] else 1
         if a.cmd == "build":
-            c, rep = build(a.fv_log, a.out, _windows(a.incidents), a.incumbent, a.margin_s, probes_path=a.probes)
+            c, rep = build(a.fv_log, a.out, _windows(a.incidents), a.incumbent, a.margin_s, probes_path=a.probes, contamination=a.contamination)
             print(c, "PASSED" if rep["passed"] else "FAILED", json.dumps({"data": rep["data"], "metrics": rep["metrics"], "gates": rep["gates"]}))
             return 0 if rep["passed"] else 1
         if a.cmd == "shadow":
