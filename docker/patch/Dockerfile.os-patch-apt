@@ -1,0 +1,8 @@
+# Security patch layer for images without Python: upgrades Debian packages only; the application and its configuration are untouched.
+# Build: --build-arg BASE=<image> --build-arg ORIGUSER=<the image's user>
+ARG BASE
+FROM ${BASE}
+ARG ORIGUSER=
+USER root
+RUN apt-get update && apt-get -y --no-install-recommends upgrade && rm -rf /var/lib/apt/lists/*
+USER ${ORIGUSER:-root}
