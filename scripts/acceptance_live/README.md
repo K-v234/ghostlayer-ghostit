@@ -33,3 +33,11 @@ Windows endpoint are not part of these runs; the isolation uses this VM's own fi
   verdict to be clicked on the same screen. Open the screen and log in before starting. Needs `~/tr/p100_prod.sh` (the production-agent
   variant of part A) for its helper functions, and the same VM-only files as part A. Result of the 14 Dec 2026 run: 16 of 16
   (report `~/tr/acceptance_live_ui_decision.json`). The first attempt timed out because nobody opened the screen.
+
+## Part D: second tenant on a real agent (roadmap step 17)
+
+    bash scripts/acceptance_live/part_d_second_tenant.sh
+
+Issues a 7-day certificate for tenant customer-test-002 (endpoint vm-test-b), runs a second REAL ghost-agent in its own network namespace attached to the ghostit bridge (own hostname, own isolation rules, same eBPF object), enrols it, then runs the whole flow for that tenant: pending proposal, self-approval refused, named human approves, signed isolate command, isolation confirmed by the agent, external probe blocked, three witnesses, release, connectivity restored. While tenant B is isolated it checks that tenant A (the production agent) is untouched: endpoint active and still reporting, host has no isolation table, still reachable, its executed-command log unchanged, no new approved or executed proposals.
+
+Limits: the tenant B incident is a labelled test row (not a canary hit); the second agent's eBPF probes see the whole host, so host events are also stored under tenant customer-test-002 while it runs; the script stops ghostit-gcrf for the run and restarts it; it needs the VM-only helpers ~/agent_cmd_e2e.sh and ~/tr/p4d_live.py; the tenant B certificate stays on disk (7 days). First run had two checks that read a root-only log through a user redirect (so one pass was empty evidence and one failed); fixed, rerun 28 of 28.
