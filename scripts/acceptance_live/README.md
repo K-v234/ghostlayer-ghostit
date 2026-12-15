@@ -41,3 +41,12 @@ Windows endpoint are not part of these runs; the isolation uses this VM's own fi
 Issues a 7-day certificate for tenant customer-test-002 (endpoint vm-test-b), runs a second REAL ghost-agent in its own network namespace attached to the ghostit bridge (own hostname, own isolation rules, same eBPF object), enrols it, then runs the whole flow for that tenant: pending proposal, self-approval refused, named human approves, signed isolate command, isolation confirmed by the agent, external probe blocked, three witnesses, release, connectivity restored. While tenant B is isolated it checks that tenant A (the production agent) is untouched: endpoint active and still reporting, host has no isolation table, still reachable, its executed-command log unchanged, no new approved or executed proposals.
 
 Limits: the tenant B incident is a labelled test row (not a canary hit); the second agent's eBPF probes see the whole host, so host events are also stored under tenant customer-test-002 while it runs; the script stops ghostit-gcrf for the run and restarts it; it needs the VM-only helpers ~/agent_cmd_e2e.sh and ~/tr/p4d_live.py; the tenant B certificate stays on disk (7 days). First run had two checks that read a root-only log through a user redirect (so one pass was empty evidence and one failed); fixed, rerun 28 of 28.
+
+
+## Part E: collector failure healed by GCRF (step 18)
+
+`part_e_collector_heal.sh` runs the debug agent (with the fault injector) as tenant customer-test-002 in its own
+network namespace, detaches its collector 60 s after start, and lets GCRF (recreated with actions on, one resource,
+silence 45 s) detect, diagnose, restart the collector and verify. It then checks that telemetry flows again and that
+tenant A (the production agent) received no command. On exit GCRF is recreated with its original configuration
+(simulation). Last run: 13 of 13 pass. The post-repair event count is the outbox backlog draining, not a steady rate.
