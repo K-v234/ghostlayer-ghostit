@@ -133,6 +133,7 @@ SESSION_TTL = timedelta(hours=8)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import authz
 import safe_input
+import dash_cache
 sys.path.insert(0, os.path.expanduser("~/ghostlayer/playbooks"))
 from incident_playbooks import get_playbook_summary
 security = HTTPBearer(auto_error=False)
@@ -241,17 +242,7 @@ class _JsonBody:
 
 
 def _dash_cached(key, ttl, fn):
-    now = time.monotonic()
-    with _DASH_LOCK:
-        hit = _DASH_CACHE.get(key)
-        if hit and now - hit[0] < ttl:
-            return hit[1]
-    value = fn()
-    with _DASH_LOCK:
-        if len(_DASH_CACHE) > 128:
-            _DASH_CACHE.clear()
-        _DASH_CACHE[key] = (now, value)
-    return value
+    return dash_cache.cached(_DASH_CACHE, _DASH_LOCK, key, ttl, fn)
 
 
 def _ch_rows(sql, timeout=5):
@@ -281,13 +272,18 @@ def _ch_alert_row(r):
             "machine_id": r.get("machine_id") or None, "customer_id": r.get("customer_id") or None}
 
 
-def _ch_alerts(limit):
+def _ch_alerts(limit, tenant=None):
     cols = ("id, ts, received_at, pid, ppid, uid, comm, type, score, alert, reasons, file, args, daddr, dport, "
             "dpdp_pii_flag, host, agent, integrity, machine_id, customer_id")
+    cond = ""
+    if tenant is not None:        # the tenant filter runs inside ClickHouse, so a quiet tenant is not crowded out by a noisy one
+        cond = safe_input.tenant_alert_filter(tenant, _tenant_endpoints(tenant))
+        if cond is None:
+            return []
     rows = []
     for window in (900, 86400):          # cheap recent window first; widen only when too few alerts are found
-        rows = _ch_rows("SELECT %s FROM ghost_events WHERE received_dt >= now() - INTERVAL %d SECOND AND alert = 1 "
-                        "ORDER BY received_dt DESC, id DESC LIMIT %d" % (cols, window, int(limit)))
+        rows = _ch_rows("SELECT %s FROM ghost_events WHERE received_dt >= now() - INTERVAL %d SECOND AND alert = 1%s "
+                        "ORDER BY received_dt DESC, id DESC LIMIT %d" % (cols, window, cond, int(limit)))
         if len(rows) >= limit:
             break
     return [_ch_alert_row(r) for r in rows]
@@ -306,11 +302,11 @@ def _alert_noise_filter(alerts):
     ]
 
 
-def _fetch_alerts(limit: int = 50) -> list[dict]:
+def _fetch_alerts(limit: int = 50, tenant=None) -> list[dict]:
     if DASH_SOURCE != "clickhouse":
         return _fetch_alerts_pipeline(limit)
     try:
-        rows = _dash_cached(("alerts", limit), 2.0, lambda: _ch_alerts(limit))
+        rows = _dash_cached(("alerts", limit, tenant), 2.0, lambda: _ch_alerts(limit, tenant))
         return _alert_noise_filter(rows)
     except Exception as ex:
         log.warning("ClickHouse alerts failed (%s); returning 503", ex)
@@ -386,7 +382,7 @@ async def _sse_generator(last_id: int, tenant: str) -> AsyncGenerator[str, None]
             yield f": heartbeat {int(now)}\n\n"
             last_hb = now
         try:
-            alerts = _scope_alerts(_fetch_alerts(50), tenant)
+            alerts = _scope_alerts(_fetch_alerts(50, tenant), tenant)
         except Exception as ex:
             log.warning("alert stream: source unavailable (%s); no new alerts this poll", ex)
             alerts = []
@@ -434,9 +430,8 @@ def msp_list_customers(session=Depends(_verify_session)):
     with _pg() as conn:
         customers = {r["tenant_id"]: r for r in conn.execute("SELECT tenant_id, name FROM tenants WHERE status = 'active' ORDER BY tenant_id").fetchall()}
     summary = []
-    all_alerts = _fetch_alerts(500)
     for cid, cdata in customers.items():
-        scoped_alerts = _scope_alerts(all_alerts, cid)
+        scoped_alerts = _scope_alerts(_fetch_alerts(500, cid), cid)
         summary.append({
             "customer_id": cid,
             "name": cdata.get("name", cid),
@@ -467,7 +462,8 @@ def get_alerts(limit: int = 100, session=Depends(_verify_session)):
     # customer_id "_all_" (Ghost Layer internal/super-admin) bypasses
     # filtering entirely.
     tenant = authz.require_tenant(session, "alerts:read")
-    alerts = _scope_alerts(_fetch_alerts(limit), tenant)
+    limit = max(1, min(int(limit), 500))
+    alerts = _scope_alerts(_fetch_alerts(limit, tenant), tenant)
     return {"total": len(alerts), "alerts": alerts}
 
 @app.get("/api/playbook/{rule_id}")

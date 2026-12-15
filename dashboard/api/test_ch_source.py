@@ -1,5 +1,6 @@
 """Stdlib-only: python3 dashboard/api/test_ch_source.py  (loads just the ClickHouse-source helpers from server.py)"""
 import ast, json, os, threading, time, unittest
+import dash_cache
 from datetime import datetime, timezone
 
 SRC = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "server.py")).read()
@@ -19,7 +20,7 @@ def _load(source="clickhouse", **stubs):
     class Log:
         def warning(self, *a): self.last = a
     ns = {"json": json, "time": time, "datetime": datetime, "timezone": timezone, "log": Log(), "DASH_SOURCE": source,
-          "_DASH_CACHE": {}, "_DASH_LOCK": threading.Lock(), "PIPELINE_API": "http://p",
+          "_DASH_CACHE": {}, "_DASH_LOCK": threading.Lock(), "dash_cache": dash_cache, "PIPELINE_API": "http://p",
           "NOISE_COMMS": {"ghost-agent", ""}, "NOISE_REASONS": {"file_close_write"}}
     ns.update(stubs)
     exec(compile(ast.Module(keep, []), "dash", "exec"), ns)
@@ -47,17 +48,33 @@ class Rows(unittest.TestCase):
 class Sources(unittest.TestCase):
     def test_alerts_come_from_clickhouse_and_are_cached(self):
         calls = []
-        ns = _load(_ch_alerts=lambda n: calls.append(n) or [{"comm": "ok", "received_at": int(time.time())}],
+        ns = _load(_ch_alerts=lambda n, t=None: calls.append(n) or [{"comm": "ok", "received_at": int(time.time())}],
                    _fetch_alerts_pipeline=lambda n: self.fail("pipeline must not be used"))
         self.assertEqual(len(ns["_fetch_alerts"](50)), 1); ns["_fetch_alerts"](50)
         self.assertEqual(len(calls), 1)
 
     def test_clickhouse_failure_returns_503_not_the_retired_pipeline(self):
-        def boom(n): raise RuntimeError("down")
+        def boom(n, t=None): raise RuntimeError("down")
         ns = _load(_ch_alerts=boom, HTTPException=_HX, _fetch_alerts_pipeline=lambda n: self.fail("the retired pipeline must not be used"))
         with self.assertRaises(_HX) as cm:
             ns["_fetch_alerts"](5)
         self.assertEqual(cm.exception.status_code, 503)
+
+    def test_tenant_is_part_of_the_cache_key_and_reaches_the_query(self):
+        calls = []
+        ns = _load(_ch_alerts=lambda n, t=None: calls.append((n, t)) or [{"comm": "ok", "received_at": int(time.time())}],
+                   _fetch_alerts_pipeline=lambda n: self.fail("pipeline must not be used"))
+        ns["_fetch_alerts"](50, "a"); ns["_fetch_alerts"](50, "b"); ns["_fetch_alerts"](50, "a")
+        self.assertEqual(calls, [(50, "a"), (50, "b")])
+
+    def test_one_retry_hides_a_single_clickhouse_stall(self):
+        n = [0]
+        def flaky(lim, t=None):
+            n[0] += 1
+            if n[0] == 1: raise RuntimeError("stall")
+            return [{"comm": "ok", "received_at": int(time.time())}]
+        ns = _load(_ch_alerts=flaky, HTTPException=_HX, _fetch_alerts_pipeline=lambda x: self.fail("no pipeline"))
+        self.assertEqual(len(ns["_fetch_alerts"](5)), 1); self.assertEqual(n[0], 2)
 
     def test_switch_restores_the_pipeline_path(self):
         ns = _load(source="pipeline", _ch_alerts=lambda n: self.fail("clickhouse must not be used"), _fetch_alerts_pipeline=lambda n: ["pipeline"])

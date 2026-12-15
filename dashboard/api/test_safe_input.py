@@ -29,6 +29,32 @@ class SafeInput(unittest.TestCase):
         self.assertIn("(len(_SESSIONS) if _scope(session) is None else None)", SRC)
         self.assertIsNone(re.search(r"(?<![A-Za-z_.])int\(chain\.get", SRC))
         self.assertNotIn("request.json()\n    alerts", SRC)
+        self.assertIn("safe_input.tenant_alert_filter", SRC)
+        self.assertIn("dash_cache.cached", SRC)
+        for old in ("_fetch_alerts(limit)", "_fetch_alerts(50)", "_fetch_alerts(500)"):
+            self.assertNotIn(old, SRC)
+
+
+class TenantFilter(unittest.TestCase):
+    def test_with_endpoints(self):
+        f = s.tenant_alert_filter("acme", {"m2", "m1"})
+        self.assertEqual(f, " AND (customer_id = 'acme' OR (customer_id = '' AND machine_id IN ('m1', 'm2')))")
+
+    def test_without_endpoints(self):
+        self.assertEqual(s.tenant_alert_filter("acme", set()), " AND customer_id = 'acme'")
+
+    def test_injection_is_refused(self):
+        self.assertIsNone(s.tenant_alert_filter("a' OR 1=1 --", {"m1"}))
+        self.assertIsNone(s.tenant_alert_filter("acme\n", {"m1"}))
+        self.assertIsNone(s.tenant_alert_filter(None, {"m1"}))
+        f = s.tenant_alert_filter("acme", {"ok-1", "bad'id", "x y", "", "ok.2"})
+        self.assertIn("'ok-1'", f); self.assertIn("'ok.2'", f)
+        for bad in ("bad'id", "x y"):
+            self.assertNotIn(bad, f)
+
+    def test_cap(self):
+        ids = {"m%04d" % i for i in range(900)}
+        self.assertEqual(s.tenant_alert_filter("acme", ids, cap=500).count("'m0"), 500)
 
 
 if __name__ == "__main__":
