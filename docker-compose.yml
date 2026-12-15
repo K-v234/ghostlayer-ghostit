@@ -90,7 +90,7 @@ services:
       retries: 5
 
   prometheus:
-    image: prom/prometheus:latest@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2
+    image: prom/prometheus:latest@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     container_name: ghostit-prometheus
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml
@@ -99,7 +99,7 @@ services:
       - "127.0.0.1:9090:9090"
     restart: unless-stopped
   grafana:
-    image: grafana/grafana:latest@sha256:488984b716c0862639f91a698adbe2862677a5a07bad42da5f03f3030883b205
+    image: grafana/grafana:latest@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     container_name: ghostit-grafana
     ports:
       - "127.0.0.1:3001:3000"
