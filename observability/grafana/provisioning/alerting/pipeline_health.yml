@@ -319,7 +319,7 @@
        },
        "datasourceUid": "PBFA97CFB590B2093",
        "model": {
-        "expr": "min by (redpanda_group)(redpanda_kafka_consumer_group_consumers{redpanda_group=~\"ghost-(alerts-store-v1|archive-v1-alerts|archive-v1-raw|detection-v1-critical|detection-v1-standard|enrich-v1|store-v1-critical|store-v1-standard)\"})",
+        "expr": "min by (redpanda_group)(redpanda_kafka_consumer_group_consumers{redpanda_group=~\"ghost-(alerts-store-v1|archive-v1-alerts|archive-v1-raw|detection-v1-critical|detection-v1-standard|enrich-v1|store-v1-critical|store-v1-standard|detection-v1-bridge|detection-v1-supp|ransom-v1-critical|ransom-v1-standard)\"})",
         "instant": true,
         "refId": "A"
        }

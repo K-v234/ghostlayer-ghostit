@@ -22,6 +22,7 @@ Standing rules for every runbook:
 | ghostit-detection-down | Detection metrics target is down | critical | pipeline-health.md |
 | ghostit-lag-alerts | Alert topic consumer is behind | critical | pipeline-health.md |
 | ghostit-lag-events | Event topic consumer far behind | warning | pipeline-health.md |
+| ghostit-consumer-stuck | Consumer group stopped consuming | critical | pipeline-health.md |
 | ghostit-unavailable-partitions | Redpanda partitions unavailable | critical | pipeline-health.md |
 | ghostit-target-down | Metrics target down | critical | pipeline-health.md |
 | ghostit-group-no-members | Required consumer group has no members | critical | pipeline-health.md |

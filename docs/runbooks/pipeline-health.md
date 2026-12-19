@@ -18,3 +18,6 @@ Redpanda cannot serve some partitions. `docker logs --tail 100 ghostit-redpanda`
 
 ## Detection shed events from the topic (`ghostit-detection-shed`)
 Detection deliberately dropped events because it was overloaded. Check CPU and memory (`docker stats --no-stream`), detection logs, and whether a burst of events came from one endpoint. Shedding is a protection, not a crash; the fix is capacity or reducing noisy sources.
+
+## Consumer group stopped consuming (`ghostit-consumer-stuck`)
+A consumer group's committed offset has not moved for 5 minutes while its topic keeps receiving messages: the consumer is hung or frozen, even if its container shows as running. The labels `redpanda_group` and `redpanda_topic` say which. Check `docker ps -a` for a paused container (`docker unpause <name>`), then `docker logs --tail 100 <container>`; if the process is alive but silent, restart that one container. It resumes from its committed position; a backlog is processed after the restart. The rule stays quiet when a topic has no new messages.

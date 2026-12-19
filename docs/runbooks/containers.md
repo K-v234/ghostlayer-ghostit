@@ -3,7 +3,7 @@
 State comes from `scripts/container_state_metrics.sh` (every minute, systemd timer `ghostit-container-state.timer`). The watched list is `/etc/ghostit/expected-containers.list`; edit it when containers are added or retired.
 
 ## Container is not running (`ghostit-container-down`)
-The label `name` says which. Detection takes about 3 minutes.
+The label `name` says which. Detection takes about 3 minutes. A paused container (`docker pause`) also counts as not running: `docker unpause <name>`.
 1. `docker ps -a --filter name=<name>` and `docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} finished={{.State.FinishedAt}}' <name>`
 2. `docker logs --tail 50 <name>`
 3. GCRF after a reboot: see reboot-and-recovery.md.
