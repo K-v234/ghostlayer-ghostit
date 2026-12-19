@@ -3,6 +3,7 @@
 #   pki.sh init    <dir>
 #   pki.sh gateway <dir> <dns-or-ip>...        server certificate (90 days)
 #   pki.sh broker  <dir> <dns-or-ip>...        Kafka broker TLS certificate (365 days); move broker.key out of <dir>
+#   pki.sh fl      <dir> <dns-or-ip>...        federation service server certificate (90 days)
 #   pki.sh agent   <dir> <tenant> <endpoint> [days]   client certificate (default 30 days)
 set -euo pipefail
 cmd="${1:-}"; dir="${2:-}"
@@ -50,6 +51,22 @@ case "$cmd" in
       -extfile <(printf "subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n" "$san")
     rm -f "$dir/broker.csr"
     echo "broker certificate: $dir/broker.crt (SAN: $san, 365 days)"
+    ;;
+  fl)
+    # Federation service server certificate (90 days, CN ghostit-fl); output fl-server.crt / fl-server.key
+    shift 2; [ "$#" -ge 1 ] || usage
+    san=""
+    for n in "$@"; do
+      if [[ "$n" =~ ^[0-9.]+$ || "$n" == *:* ]]; then san+="IP:$n,"; else san+="DNS:$n,"; fi
+    done
+    san="${san%,}"
+    openssl ecparam -name prime256v1 -genkey -noout -out "$dir/fl-server.key"
+    openssl req -new -key "$dir/fl-server.key" -subj "/CN=ghostit-fl" -out "$dir/fl-server.csr"
+    openssl x509 -req -in "$dir/fl-server.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial \
+      -days 90 -sha256 -out "$dir/fl-server.crt" \
+      -extfile <(printf "subjectAltName=%s\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n" "$san") 2>/dev/null
+    rm -f "$dir/fl-server.csr"
+    echo "federation certificate: $dir/fl-server.crt (SAN: $san, 90 days)"
     ;;
   agent)
     tenant="${3:-}"; endpoint="${4:-}"; days="${5:-30}"

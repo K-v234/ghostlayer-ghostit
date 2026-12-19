@@ -12,6 +12,7 @@ if [ -r "$LIST" ]; then
     case "$t" in
       ''|'#'*) continue;;
       gateway) AUTO["${CA#$BASE/}/gateway.crt"]=1;;
+      fl) f_=${FL_DIR:-$BASE/secrets/fl}; AUTO["${f_#$BASE/}/server.crt"]=1;;
       *) [ -n "${e:-}" ] && AUTO["${CA#$BASE/}/agents/${t}__${e}.crt"]=1;;
     esac
   done < "$LIST"
