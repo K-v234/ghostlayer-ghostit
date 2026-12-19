@@ -1,0 +1,35 @@
+# Deception alert relay: the only service that moves honeypot and canary alerts into ghost.alerts.v1, stamped with one tenant.
+# It joins the same project and default network as the other pipeline services (start it with the alert-enricher's file list plus this file).
+# One relay per tenant: set GHOST_RELAY_TENANT to the tenant whose deception stack publishes into ghost.alerts.deception.v1.
+services:
+  deception-relay:
+    image: ghostlayer-ghostit-archive-writer
+    container_name: ghostit-deception-relay
+    environment:
+      GHOST_BROKERS: redpanda:9094
+      GHOST_KAFKA_SASL_USER: svc-deception-relay
+      GHOST_KAFKA_SASL_PASS_FILE: /run/secrets/kafka.pass
+      GHOST_KAFKA_CA_FILE: /run/secrets/kafka_ca.crt
+      GHOST_RELAY_TENANT: customer-test-001
+      GHOST_RELAY_SRC: ghost.alerts.deception.v1
+      GHOST_RELAY_DST: ghost.alerts.v1
+    command: ["python3", "lanes/deception_relay.py"]
+    volumes:
+      - ./lanes/deception_relay.py:/app/lanes/deception_relay.py:ro
+      - /etc/ghostit/kafka/svc-deception-relay.pass:/run/secrets/kafka.pass:ro
+      - /etc/ghostit/kafka/tls/ca.crt:/run/secrets/kafka_ca.crt:ro
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import os,sys,time; sys.exit(0 if time.time()-os.path.getmtime('/tmp/relay.alive') < 120 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
+    restart: unless-stopped

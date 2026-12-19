@@ -4,7 +4,7 @@
 set -u
 C=${1:?broker container}; PD=${2:?password dir}
 umask 077; mkdir -p "$PD"
-USERS="rpadmin svc-metrics svc-gateway svc-detection svc-storage svc-archive svc-archive-raw svc-enricher svc-gcrf svc-deception svc-ransom"
+USERS="rpadmin svc-metrics svc-gateway svc-detection svc-storage svc-archive svc-archive-raw svc-enricher svc-gcrf svc-deception svc-deception-relay svc-ransom"
 for u in $USERS; do [ -s "$PD/$u.pass" ] || openssl rand -hex 16 > "$PD/$u.pass"; done
 for u in $USERS; do
   tr -d '\n' < "$PD/$u.pass" | docker exec -i -e U="$u" -e RPK_USER=rpadmin -e RPK_PASS="$(cat "$PD/rpadmin.pass")" -e RPK_SASL_MECHANISM=SCRAM-SHA-256 "$C" sh -c 'timeout 60 rpk security user create "$U" -p "$(cat)" --mechanism SCRAM-SHA-256 -X admin.hosts=localhost:9644' >/dev/null 2>&1
@@ -39,8 +39,23 @@ acl svc-gcrf       --operation describe       --topic ghost. --resource-pattern-
 acl svc-gcrf       --operation describe       --group ghost- --resource-pattern-type prefixed
 acl svc-gcrf       --operation read,describe  --group gcrf-probe-readonly
 acl svc-gcrf       --operation describe       --cluster
-acl svc-deception  --operation write,describe --topic $A
+# deception isolation (docs/DECEPTION_ISOLATION.md): the honeypot/canary account writes only to its own topic; the relay is the only
+# writer of those alerts into ghost.alerts.v1 and stamps them with the one tenant the deployment serves. During the first rollout run
+# with GHOST_REVOKE_DECEPTION_ALERTS=0 so the old right is removed only after the relay is running.
+D=ghost.alerts.deception.v1
+ADM topic create "$D" -p 1 -r 1 -c retention.ms=604800000 >/dev/null 2>&1
+ADM topic describe "$D" >/dev/null 2>&1 || { echo "TOPIC MISSING: $D"; FAILS=$((FAILS+1)); }
+acl svc-deception  --operation write,describe --topic $D
 acl svc-deception  --operation idempotent_write --cluster
+acl svc-deception-relay --operation read,describe  --topic $D
+acl svc-deception-relay --operation read,describe  --group ghost-deception-relay-v1
+acl svc-deception-relay --operation write,describe --topic $A
+acl svc-deception-relay --operation idempotent_write --cluster
+if [ "${GHOST_REVOKE_DECEPTION_ALERTS:-1}" = 1 ]; then
+  ADM security acl delete --allow-principal User:svc-deception --operation write --topic $A --resource-pattern-type literal --no-confirm >/dev/null 2>&1
+  ADM security acl delete --allow-principal User:svc-deception --operation describe --topic $A --resource-pattern-type literal --no-confirm >/dev/null 2>&1
+  ADM security acl list 2>/dev/null | grep -E 'User:svc-deception[[:space:]]' | grep -q "$A" && { echo "ACL STILL PRESENT: svc-deception on $A"; FAILS=$((FAILS+1)); }
+fi
 # file opens under /tmp and /dev/shm for the detection supplemental reader (replaces the TCP forward into the old pipeline)
 ADM topic create "$S" -p 1 -r 1 -c retention.ms=86400000 >/dev/null 2>&1
 ADM topic describe "$S" >/dev/null 2>&1 || { echo "TOPIC MISSING: $S"; FAILS=$((FAILS+1)); }
