@@ -1,0 +1,8 @@
+[Unit]
+Description=Ghost IT PostgreSQL retention (delete rows past their period, in batches)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ghostit/scripts/pg_retention.sh --apply
+TimeoutStartSec=1800
