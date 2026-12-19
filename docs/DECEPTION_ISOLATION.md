@@ -2,7 +2,7 @@
 
 The canary and the SSH honeypot are the most exposed services in the platform, so their broker account is kept small.
 
-What is configured (scripts/kafka_provision.sh, docker-compose.deception-topic.yml, docker-compose.deception-relay.yml):
+What is configured (scripts/kafka_provision.sh, docker-compose.deception-topic.canary.yml and docker-compose.deception-topic.honeypot-ssh.yml, docker-compose.deception-relay.yml):
 
 - Broker account `svc-deception` (used by the canary and the honeypot) may write only to `ghost.alerts.deception.v1`.
   It has no right on `ghost.alerts.v1`, the shared topic every customer console reads from.

@@ -1,0 +1,6 @@
+# Points the SSH honeypot at its own alert topic (same reason as docker-compose.deception-topic.canary.yml).
+# Add this file LAST to the file list the honeypot already runs with.
+services:
+  honeypot-ssh:
+    environment:
+      GHOST_TOPIC_ALERTS: ghost.alerts.deception.v1
