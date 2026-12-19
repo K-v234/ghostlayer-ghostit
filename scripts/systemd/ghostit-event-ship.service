@@ -1,0 +1,9 @@
+[Unit]
+Description=Ghost IT: ship unshipped Parquet event files to ClickHouse and write shipping metrics
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ghostit/scripts/event_ship_catchup.sh
+TimeoutStartSec=240
