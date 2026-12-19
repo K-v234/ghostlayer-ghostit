@@ -1,0 +1,76 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: PostgreSQL retention
+    folder: Ghost IT Alerts
+    interval: 1m
+    rules:
+      - uid: ghostit-pg-retention-stale
+        title: PostgreSQL retention has not run
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: PBFA97CFB590B2093
+            model: {expr: time() - ghostit_pg_retention_check_timestamp_seconds, instant: true, refId: A}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [129600]}
+              refId: C
+        noDataState: Alerting
+        execErrState: Error
+        for: 5m
+        labels: {severity: warning, component: pipeline}
+        annotations:
+          summary: "The PostgreSQL retention job has not run for 36 hours (timer stopped or disabled, or the exporter does not read its file). Old rows are piling up. Check: systemctl status ghostit-pg-retention.timer, cat /etc/ghostit/metrics/pg_retention.prom. Runbook: docs/runbooks/pipeline-health.md."
+      - uid: ghostit-pg-retention-failed
+        title: PostgreSQL retention run failed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: PBFA97CFB590B2093
+            model: {expr: ghostit_pg_retention_last_run_ok, instant: true, refId: A}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels: {severity: warning, component: pipeline}
+        annotations:
+          summary: "The last PostgreSQL retention run had an error (PostgreSQL down or the container changed). Check: docker ps, sudo journalctl -u ghostit-pg-retention.service -n 30. Runbook: docs/runbooks/pipeline-health.md."
+      - uid: ghostit-pg-retention-backlog
+        title: PostgreSQL retention is behind
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: PBFA97CFB590B2093
+            model: {expr: sum(ghostit_pg_retention_overdue_rows), instant: true, refId: A}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0]}
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels: {severity: warning, component: pipeline}
+        annotations:
+          summary: "Rows are still past their retention period after the last run (one run deletes at most 200 batches of 2000 per table). Start the job again until it reaches 0: sudo systemctl start ghostit-pg-retention.service. Runbook: docs/runbooks/pipeline-health.md."

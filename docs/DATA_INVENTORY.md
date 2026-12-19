@@ -10,11 +10,11 @@ Per event: process id, parent id, user id and group id (numbers), process name, 
 |---|---|---|
 | ClickHouse `ghost_events` (588 million rows, 25.5 GiB) | All events above | Configured: raw 90 days, alerts 365 days. Not yet observed. |
 | Parquet archive `/data/parquet` (29 GB) | Same events as files | Configured and running hourly: raw 90 days, alerts 365 days, via the file catalogue (log: "retention on", 19 Dec 2026). Not yet observed on old files; 2 files are marked deleted (origin not checked). |
-| PostgreSQL `alerts`, `incidents` | Alerts and incidents with host names | None configured. |
-| PostgreSQL `commands`, `command_audit` | Commands sent to endpoints and who did what | None configured (audit data is meant to be kept; period not decided). |
-| PostgreSQL `auth_audit` | Login and admin events with IP addresses | None configured (period not decided). |
+| PostgreSQL `alerts`, `incidents` | Alerts and incidents with host names | Configured: deleted after 365 days (incidents only when closed) by the daily timer `ghostit-pg-retention`; nothing deleted yet (nothing is old enough). |
+| PostgreSQL `commands`, `command_audit` | Commands sent to endpoints and who did what | Configured: deleted after 365 days by the same timer; nothing deleted yet. |
+| PostgreSQL `auth_audit` | Login and admin events with IP addresses | Kept. Append-only by database triggers (delete and update are refused); removing old rows needs a deliberate, audited procedure that does not exist yet. |
 | PostgreSQL `users`, `user_roles`, `tenants`, `endpoints` | User names, display names, password hashes (scrypt), host names, certificate fingerprints | Kept while the account or endpoint exists. |
-| PostgreSQL `event_files` (98,500 rows) | Catalogue of archive files (paths, states) | Rows stay after files are deleted. |
+| PostgreSQL `event_files` (98,500 rows) | Catalogue of archive files (paths, states) | Rows of files already deleted are removed after 365 days by the same timer. |
 | PostgreSQL `consent_records`, `breach_records`, `erasure_records` | Consent, breach register (contact email of the data protection officer), erasure log | Kept (proof). |
 | PostgreSQL `fl_*`, `gcrf_*`, `response_outcomes`, `isolation_proposals` | Learning rounds, recovery and response records | None configured. |
 | DuckDB files and `behavioral_vectors.jsonl` in `/data` | Per-entity behaviour state (`cortex`, `world_model`, thresholds, replay) | Only the fingerprint memory has a window (30 days); the rest none documented. |
@@ -28,7 +28,7 @@ The erasure record itself lists what it does not cover: message-broker topic ret
 Not covered by an erasure: `commands`, `command_audit`, `auth_audit`, `endpoints`, `event_files`, `fl_*`, DuckDB state files, Kafka topics in flight, logs, backups (none exist). Time to erase at production size is not measured (a test run checked 73,712 archive files in about 2 minutes 20 seconds).
 
 ## Open items before a customer is promised anything
-1. Decide and set retention for the PostgreSQL tables above (audit tables: how long).
+1. Decide the period for `auth_audit` and write the audited procedure that removes old rows; decide retention for `fl_*`, `gcrf_*`, `response_outcomes` and `isolation_proposals` (not covered by the retention job).
 2. Confirm the retention of every Kafka topic and the object store.
 3. Extend erasure (or document why not) for the uncovered tables and state files, and find why ClickHouse once answered HTTP 500 during an erasure.
 4. Measure erasure time on production-sized data.

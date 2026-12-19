@@ -33,6 +33,9 @@ Daily timer `ghostit-cert-renew` renews the gateway, agent and FL certificates b
 ## Alerts and runbooks
 35 alert rules, each with a row in `docs/runbooks/README.md` and a section in `docs/runbooks/`. `python3 scripts/check_runbooks.py` checks they match (also a CI step).
 
+## Retention
+PostgreSQL: `scripts/pg_retention.sh` (daily timer `ghostit-pg-retention`) deletes `alerts`, closed `incidents`, `commands`, `command_audit` and deleted `event_files` rows after 365 days, in batches; dry run by default, `--apply` deletes, `--selftest` proves the batching on a scratch table. `auth_audit` is never deleted by it. ClickHouse and the Parquet archive keep raw events 90 days and alerts 365 days. Details: DATA_INVENTORY.md.
+
 ## Backups
 Not set up on the test VM (parked on purpose). See `docs/backup-restore.md` and `docs/DISASTER_RECOVERY.md` for the intended procedure. Upgrading database images waits for a proven backup.
 
