@@ -101,8 +101,7 @@ async def grafana_alert_webhook(request: Request):
                "severity": lab.get("severity"), "summary": (a.get("annotations") if isinstance(a.get("annotations"), dict) else {}).get("summary"), "starts_at": a.get("startsAt")}
         log.warning("grafana alert %s", json.dumps(rec))
         try:
-            with open(ALERT_LOG, "a") as f:
-                f.write(json.dumps(rec) + "\n")
+            alert_log.append(ALERT_LOG, json.dumps(rec))
         except OSError as e:
             log.error("alert log write failed: %s", e)
     return {"received": len(alerts)}
@@ -134,6 +133,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import authz
 import safe_input
 import dash_cache
+import alert_log
 sys.path.insert(0, os.path.expanduser("~/ghostlayer/playbooks"))
 from incident_playbooks import get_playbook_summary
 security = HTTPBearer(auto_error=False)
