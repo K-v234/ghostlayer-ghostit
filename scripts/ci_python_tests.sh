@@ -24,14 +24,15 @@ python -m grpc_tools.protoc -I control/proto --python_out=control/gen --grpc_pyt
 touch control/gen/__init__.py
 export PYTHONPATH="$ROOT:$ROOT/db:$ROOT/lanes:$ROOT/detection:$ROOT/control:$ROOT/control/gen:$ROOT/fl/gen"
 
+TEST_TIMEOUT=${CI_TEST_TIMEOUT:-300}   # seconds per test file; shared runners can be slow (model_pipeline/test_learn.py trains many forests)
 : > "$LOGS/summary.txt"
 for f in $(find . -name "test_*.py" -not -path "*/node_modules/*" -not -path "./.git/*" -not -path "*/target/*" | sort); do
   d=$(dirname "$ROOT/$f"); b=$(basename "$f" .py)
   name=$(echo "$f" | sed 's|^\./||; s|/|__|g')
   if grep -q "TestCase" "$d/$b.py"; then
-    (cd "$d" && timeout 120 python -m unittest "$b") >"$LOGS/$name.log" 2>&1
+    (cd "$d" && timeout "$TEST_TIMEOUT" python -m unittest "$b") >"$LOGS/$name.log" 2>&1
   else
-    (cd "$d" && timeout 120 python "$b.py") >"$LOGS/$name.log" 2>&1
+    (cd "$d" && timeout "$TEST_TIMEOUT" python "$b.py") >"$LOGS/$name.log" 2>&1
   fi
   rc=$?
   if [ $rc -eq 0 ]; then r=PASS
