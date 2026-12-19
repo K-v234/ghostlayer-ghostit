@@ -1,0 +1,35 @@
+# Ghost IT: installing the endpoint agent
+
+State on 19 Dec 2026: the agent installs on x86_64 Linux. Windows is not available yet. This guide covers the endpoint. A server install on a clean machine has not been tested yet (see "Not yet proven").
+
+## Before you start
+- Linux x86_64 with systemd, run as root. The kernel should expose BTF (`/sys/kernel/btf/vmlinux`); the installer warns if not.
+- An enrollment folder for this endpoint, made on the server host with `scripts/onboard_tenant.sh` (see ADMIN_GUIDE.md). It holds the CA certificate, the endpoint certificate and key, and the signed command-trust files. The key is secret: move the folder over a secure channel and delete the copy on the server.
+- The release files: `ghostit-agent-linux-amd64`, `ghost_agent.bpf.o`, `SHA256SUMS`, `SHA256SUMS.cosign.bundle`. The installer checks the signature and hashes; see `customer-verification.md` to check them by hand.
+- The address of the gateway (port 9443) and of the control service (port 9444) that the endpoint can reach.
+
+## Install
+Run on the endpoint, from the folder holding `install.sh`:
+
+    sudo GHOST_RELEASE_DIR=/path/to/release GHOST_ENROLL_DIR=/path/to/enrollment \
+         GHOST_CUSTOMER_ID=<tenant> GHOST_ENDPOINT_ID=<endpoint> \
+         GHOST_GW_URL=https://<gateway>:9443 GHOST_CONTROL_URL=https://<control>:9444 \
+         ./install.sh install
+
+Optional settings: `GHOST_ISOLATION_ALLOW=ip[/prefix],...` keeps extra addresses reachable while the machine is network-isolated (for example the administrator's jump host); the control service and the gateway always stay reachable. `GHOST_ALLOW_UNSIGNED=1` skips signature checking and is for a lab only.
+
+## Check that it works
+- On the endpoint: `systemctl status ghostit-agent` and `journalctl -u ghostit-agent -n 50`.
+- On the server: the endpoint appears in the dashboard endpoint list and in `control.cli endpoints` after its first connection, and its events show up in the dashboard.
+
+## Remove
+`sudo ./install.sh uninstall` removes the service and program files and keeps `/etc/ghostit/agent` (certificates and trust) and `/var/lib/ghostit` (the local outbox) so a reinstall resumes. Delete those two folders by hand for a full removal.
+
+## Tuning (set with a systemd drop-in, then restart the agent)
+- `GHOST_STD_CHANNEL`: slots for standard-priority events waiting to be sent (default 10000, range 1000 to 1000000). Critical events never use it and are never dropped. On the test VM it is 100000 (drop-in in `scripts/systemd/ghostit-agent.service.d/stdchannel.conf`, with the measurements in its header).
+- `GHOST_RATE_LIMIT_PER_PID`: events per second per process before extra events are folded into counted summary events (default 1000 on the test VM).
+
+## Not yet proven
+- Installing a bundle made by `onboard_tenant.sh` on a second real machine.
+- Installing the server side on a clean machine.
+- Upgrading an installed agent in place.

@@ -1,0 +1,42 @@
+# Ghost IT: administrator guide
+
+State on 19 Dec 2026, one test VM. Commands run on the server host as the normal user unless stated.
+
+## Add a customer (tenant) and its first endpoint
+    scripts/onboard_tenant.sh <tenant_id> "<display name>" <endpoint_id>            (dry run: checks and plan only)
+    scripts/onboard_tenant.sh <tenant_id> "<display name>" <endpoint_id> --apply    (does it)
+
+Options: `--days N` (certificate life, default 30), `--actions a,b,c` (default policy, default `ping,report_status,probe_collector`), `--out DIR` (default `~/ghostit-enroll`). It creates the tenant (audited), publishes the policy, issues the endpoint certificate, assembles the enrollment folder and prints the install line. Tenant ids are lowercase letters, digits, `_` and `-`. It refuses if the tenant, certificate or folder already exists. Tested on a throwaway tenant on 19 Dec 2026.
+
+Note for scripts on this VM: it uses sudo-rs, where `sudo test -r file` is wrong even for root; read a byte instead.
+
+## People and roles (dashboard users)
+Run `db/identity.py` inside a service container that can reach PostgreSQL (the onboarding script shows how):
+- `create-tenant <id> <name>`
+- `add-operator <username>`: platform operator, no tenant
+- `add-user <username> <tenant_id> <role>`
+- `set-password <username>`: clears a lockout; passwords come from `GHOST_NEW_PASSWORD` or a prompt, never from the command line
+- `bootstrap <username>`: the first platform admin
+- `selftest`: exercises everything inside a transaction that is rolled back
+
+Five wrong passwords lock an account for 15 minutes. Every change is written to `auth_audit`. The roles and their permissions are in the `roles` and `role_permissions` tables.
+
+## Endpoints and commands
+`control.cli` (see its help): `endpoints`, `policy <tenant> <actions>`, `enqueue`, `list`, `cancel`, `audit`, `revoke <tenant> <endpoint> <who> <reason>`, `reinstate`, `sync-revoked`. Commands are signed and tenant-bound; the response engine (GCRF) runs in simulation unless explicitly enabled.
+
+## Erasure of a customer's data (DPDP)
+Dashboard API: request `POST /api/compliance/erasure/{customer_id}`; a second operator approves or rejects (`/api/compliance/erasure/approvals/{id}/approve|reject|cancel`); status and audit under `/api/compliance/`. The scope of an erasure is listed in DATA_INVENTORY.md. Never run a real erasure for the test tenant.
+
+## Certificates
+Daily timer `ghostit-cert-renew` renews the gateway, agent and FL certificates before expiry; FL has `scripts/rotate_fl_cert.sh`, the gateway has `rotate_gateway_cert.sh`, agents have `rotate_agent_cert.sh`. The Kafka broker certificate (expires 3 Dec 2027) has no rotation procedure yet.
+
+## Alerts and runbooks
+35 alert rules, each with a row in `docs/runbooks/README.md` and a section in `docs/runbooks/`. `python3 scripts/check_runbooks.py` checks they match (also a CI step).
+
+## Backups
+Not set up on the test VM (parked on purpose). See `docs/backup-restore.md` and `docs/DISASTER_RECOVERY.md` for the intended procedure. Upgrading database images waits for a proven backup.
+
+## Not yet proven
+- Role list and what each role may do, written out for customers.
+- Removing or deactivating a tenant (no command exists; revoke endpoints with `control.cli revoke`).
+- Operating the server on a second machine.
