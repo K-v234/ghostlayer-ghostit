@@ -59,3 +59,6 @@ allow or deny for each role (including that platform operators have no tenant da
 that the empty tenant sees nothing of customer-test-001, that `active_sessions` is shown to operators only, that bad input
 to `/api/causal/analyze` is a 400, that no login or a made-up token is a 401, that five wrong passwords lock the user, and
 that logout kills the session. The temporary users and tenant are deleted on exit. Success line: `MATRIX: N checks, 0 failed`.
+
+## Part G: adversarial tests against the live gateway
+`part_g_gateway_attacks.sh` attacks the real ingest gateway with a throwaway attacker identity (customer-test-003 / zz-attacker) and a rogue CA: no certificate, rogue-CA certificate, identity fields that contradict the certificate, bad input, replay, and a revoked certificate (temporary deny-list line, restored afterwards). It also checks that accepted events are stored under the certificate's tenant only. Not covered: the control channel with a foreign certificate, the honeypot account's right to write alerts for any tenant, expired certificates (unit tests only).
