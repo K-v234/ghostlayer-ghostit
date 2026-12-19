@@ -25,7 +25,7 @@ Five wrong passwords lock an account for 15 minutes. Every change is written to 
 `control.cli` (see its help): `endpoints`, `policy <tenant> <actions>`, `enqueue`, `list`, `cancel`, `audit`, `revoke <tenant> <endpoint> <who> <reason>`, `reinstate`, `sync-revoked`. Commands are signed and tenant-bound; the response engine (GCRF) runs in simulation unless explicitly enabled.
 
 ## Erasure of a customer's data (DPDP)
-Dashboard API: request `POST /api/compliance/erasure/{customer_id}`; a second operator approves or rejects (`/api/compliance/erasure/approvals/{id}/approve|reject|cancel`); status and audit under `/api/compliance/`. The scope of an erasure is listed in DATA_INVENTORY.md. Never run a real erasure for the test tenant.
+Dashboard API: request `POST /api/compliance/erasure/{customer_id}`; a second operator approves or rejects (`/api/compliance/erasure/approvals/{id}/approve|reject|cancel`); status and audit under `/api/compliance/`. The scope of an erasure is listed in DATA_INVENTORY.md. A run that ends `failed` may be partly done (for example Parquet and PostgreSQL done, ClickHouse not): request it again and check the status until it says `complete`. Never run a real erasure for the test tenant.
 
 ## Certificates
 Daily timer `ghostit-cert-renew` renews the gateway, agent and FL certificates before expiry; FL has `scripts/rotate_fl_cert.sh`, the gateway has `rotate_gateway_cert.sh`, agents have `rotate_agent_cert.sh`. The Kafka broker certificate (expires 3 Dec 2027) has no rotation procedure yet.

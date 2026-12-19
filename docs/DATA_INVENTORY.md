@@ -23,13 +23,14 @@ Per event: process id, parent id, user id and group id (numbers), process name, 
 | Logs (journal, container logs) | Operational logs | Not covered by erasure or a stated period. |
 
 ## What an erasure removes (code in `db/compliance_store.py`, `parquet_erase.py`, `objstore_erase.py`)
-Rows of that customer in `alerts`, `incidents`, `consent_records`, `response_outcomes`, `isolation_proposals`, `gcrf_recoveries`; matching Parquet files or rows in them; the tenant's object-store data. Two operators must approve. Erasure records on the VM: 6 complete, 1 failed (the failed one has not been looked at).
-Not covered by an erasure: `commands`, `command_audit`, `auth_audit`, `endpoints`, `event_files`, `fl_*`, DuckDB state files, Kafka topics in flight, logs, backups (none exist). Whether the ClickHouse rows of the customer are deleted by the same run is not confirmed from the code read.
+Rows of that customer in `alerts`, `incidents`, `consent_records`, `response_outcomes`, `isolation_proposals`, `gcrf_recoveries`; the customer's rows in ClickHouse; matching Parquet files or rows in them; the tenant's object-store data. Two operators must approve. Erasure records on the VM: 7, all for test tenants (6 complete, 1 failed). The failed one (25 Nov 2026) finished Parquet and PostgreSQL but ClickHouse answered HTTP 500; a re-run 12 minutes later completed. An erasure that ends failed must be requested again and checked until it says complete.
+The erasure record itself lists what it does not cover: message-broker topic retention (events expire with the topic's retention period), backups, and telemetry rows that carry no customer tag.
+Not covered by an erasure: `commands`, `command_audit`, `auth_audit`, `endpoints`, `event_files`, `fl_*`, DuckDB state files, Kafka topics in flight, logs, backups (none exist). Time to erase at production size is not measured (a test run checked 73,712 archive files in about 2 minutes 20 seconds).
 
 ## Open items before a customer is promised anything
 1. Decide and set retention for the PostgreSQL tables above (audit tables: how long).
 2. Confirm the retention of every Kafka topic and the object store.
-3. Check that erasure also removes the customer's ClickHouse rows, and extend it (or document why not) for the uncovered tables and state files.
-4. Look at the one failed erasure record.
+3. Extend erasure (or document why not) for the uncovered tables and state files, and find why ClickHouse once answered HTTP 500 during an erasure.
+4. Measure erasure time on production-sized data.
 5. Observe a real expiry (about 31 Jan 2027) and record it.
 6. Write the customer privacy notice and data processing terms; external DPDP review.
