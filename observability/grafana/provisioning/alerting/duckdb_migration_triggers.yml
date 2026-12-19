@@ -81,7 +81,7 @@ groups:
 
         annotations:
 
-          summary: "Parquet storage has exceeded 200GB -- base remediation plan Problem 6 migration trigger has fired"
+          summary: "Parquet storage has exceeded 200GB -- base remediation plan Problem 6 migration trigger has fired Runbook: docs/runbooks/storage-and-disk.md."
 
           description: "Real, numeric migration trigger condition met. Time to move forward with the ADR-006 migration PoC destination, not a false alarm -- this threshold was deliberately set to be meaningful, not conservative."
 
@@ -154,7 +154,7 @@ groups:
 
         annotations:
 
-          summary: "P99 /events/history latency has exceeded 50ms, sustained over 24h -- base remediation plan Problem 6 migration trigger has fired"
+          summary: "P99 /events/history latency has exceeded 50ms, sustained over 24h -- base remediation plan Problem 6 migration trigger has fired Runbook: docs/runbooks/storage-and-disk.md."
 
           description: "Real, numeric migration trigger condition met over the full documented 24h sustain window, not a transient spike. Time to move forward with the ADR-006 migration PoC destination."
 

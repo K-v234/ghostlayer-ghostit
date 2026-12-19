@@ -15,5 +15,13 @@ for u in extra: print("runbook row without a rule:", u)
 files = set(re.findall(r"\| ([a-z-]+\.md) \|\n", readme + "\n")) | set(re.findall(r"\| ([a-z-]+\.md) \|$", readme, re.M))
 for f in sorted(files):
     if not os.path.exists(os.path.join(ROOT, "docs/runbooks", f)): print("missing runbook file:", f); missing.append(f)
+rows = dict(re.findall(r"^\| (ghostit-[a-z0-9-]+) \|.*\| ([a-z-]+\.md) \|$", readme, re.M))
+for p in glob.glob(os.path.join(ROOT, "observability/grafana/provisioning/alerting/*.yml")):
+    cur = None
+    for line in open(p).read().split("deleteRules")[0].splitlines():
+        m = re.search(r'"?uid"?\s*:\s*"?(ghostit-[a-z0-9-]+)', line)
+        if m: cur = m.group(1)
+        if re.match(r'\s*"?summary"?\s*:', line) and cur in rows and "docs/runbooks/" + rows[cur] not in line:
+            print("summary of %s does not point to docs/runbooks/%s" % (cur, rows[cur])); missing.append(cur)
 print("alert rules: %d, runbook rows: %d" % (len(uids), len(listed)))
 sys.exit(1 if missing or extra else 0)

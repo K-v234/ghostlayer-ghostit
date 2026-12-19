@@ -40,6 +40,8 @@ jobs:
         run: pip install -r requirements-ci.txt
       - name: Run every Python test file
         run: bash scripts/ci_python_tests.sh
+      - name: Every alert rule has a runbook
+        run: python3 scripts/check_runbooks.py
 
   rust-tests:
     runs-on: ubuntu-22.04

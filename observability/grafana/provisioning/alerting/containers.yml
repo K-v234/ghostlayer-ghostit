@@ -27,7 +27,7 @@ groups:
         for: 2m
         labels: {severity: critical, component: containers}
         annotations:
-          summary: "A container from /etc/ghostit/expected-containers.list is stopped, missing or restart-looping (label name says which). Check: docker ps -a, docker logs <name>"
+          summary: "A container from /etc/ghostit/expected-containers.list is stopped, missing or restart-looping (label name says which). Check: docker ps -a, docker logs <name> Runbook: docs/runbooks/containers.md."
       - uid: ghostit-container-unhealthy
         title: Container is unhealthy
         condition: C
@@ -50,7 +50,7 @@ groups:
         for: 2m
         labels: {severity: critical, component: containers}
         annotations:
-          summary: "Docker reports a container unhealthy (label name says which). Check: docker inspect on it, docker logs <name>"
+          summary: "Docker reports a container unhealthy (label name says which). Check: docker inspect on it, docker logs <name> Runbook: docs/runbooks/containers.md."
       - uid: ghostit-container-restarting
         title: Container keeps restarting
         condition: C
@@ -73,7 +73,7 @@ groups:
         for: 0s
         labels: {severity: warning, component: containers}
         annotations:
-          summary: "A container was restarted automatically by Docker in the last 15 minutes (label name says which): it crashed. Read its logs before it starts looping."
+          summary: "A container was restarted automatically by Docker in the last 15 minutes (label name says which): it crashed. Read its logs before it starts looping. Runbook: docs/runbooks/containers.md."
       - uid: ghostit-container-check-stale
         title: Container state check has stopped
         condition: C
@@ -96,4 +96,4 @@ groups:
         for: 2m
         labels: {severity: warning, component: containers}
         annotations:
-          summary: "The per-minute container state job has not written metrics for 4 minutes (or the exporter cannot read them). Container alerts are blind until it runs. Check: systemctl status ghostit-container-state.timer ghostit-container-state.service"
+          summary: "The per-minute container state job has not written metrics for 4 minutes (or the exporter cannot read them). Container alerts are blind until it runs. Check: systemctl status ghostit-container-state.timer ghostit-container-state.service Runbook: docs/runbooks/containers.md."

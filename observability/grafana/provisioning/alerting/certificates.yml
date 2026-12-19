@@ -39,7 +39,7 @@ groups:
           severity: critical
           component: pki
         annotations:
-          summary: "A certificate under /etc/ghostit expires in under 7 days (label name says which). Automatic renewal has failed or does not cover it: run the renewal script by hand (scripts/rotate_agent_cert.sh, scripts/rotate_gateway_cert.sh)."
+          summary: "A certificate under /etc/ghostit expires in under 7 days (label name says which). Automatic renewal has failed or does not cover it: run the renewal script by hand (scripts/rotate_agent_cert.sh, scripts/rotate_gateway_cert.sh). Runbook: docs/runbooks/certificates.md."
       - uid: ghostit-cert-expiry-21d-manual
         title: Certificate that is not renewed automatically expires within 21 days
         condition: C
@@ -74,7 +74,7 @@ groups:
           severity: warning
           component: pki
         annotations:
-          summary: "A certificate that the renewal timer does not handle (label name says which, for example the federated-learning server) expires in under 21 days. Renew it by hand."
+          summary: "A certificate that the renewal timer does not handle (label name says which, for example the federated-learning server) expires in under 21 days. Renew it by hand. Runbook: docs/runbooks/certificates.md."
       - uid: ghostit-cert-check-stale
         title: Certificate check has not run for 36 hours
         condition: C
@@ -109,7 +109,7 @@ groups:
           severity: warning
           component: pki
         annotations:
-          summary: "The daily certificate check (systemd timer ghostit-cert-renew) has not written its metrics for 36 hours, or the exporter cannot read them. Check: systemctl status ghostit-cert-renew.timer ghostit-cert-renew.service"
+          summary: "The daily certificate check (systemd timer ghostit-cert-renew) has not written its metrics for 36 hours, or the exporter cannot read them. Check: systemctl status ghostit-cert-renew.timer ghostit-cert-renew.service Runbook: docs/runbooks/certificates.md."
       - uid: ghostit-cert-renewal-failed
         title: Certificate renewal failed
         condition: C
@@ -144,4 +144,4 @@ groups:
           severity: critical
           component: pki
         annotations:
-          summary: "The last automatic certificate renewal failed (the script rolled back). Read: journalctl -u ghostit-cert-renew.service -n 50"
+          summary: "The last automatic certificate renewal failed (the script rolled back). Read: journalctl -u ghostit-cert-renew.service -n 50 Runbook: docs/runbooks/certificates.md."

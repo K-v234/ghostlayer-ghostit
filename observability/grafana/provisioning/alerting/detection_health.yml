@@ -18,7 +18,7 @@
       "severity": "warning"
      },
      "annotations": {
-      "summary": "The detection engine skipped events because it fell behind the topic (GHOST_TOPIC_MAX_LAG). The skipped events stay in storage but were not judged live. Check engine CPU and the topic lag."
+      "summary": "The detection engine skipped events because it fell behind the topic (GHOST_TOPIC_MAX_LAG). The skipped events stay in storage but were not judged live. Check engine CPU and the topic lag. Runbook: docs/runbooks/pipeline-health.md."
      },
      "data": [
       {
@@ -76,7 +76,7 @@
       "severity": "critical"
      },
      "annotations": {
-      "summary": "Prometheus cannot scrape the detection engine on :9111 for 2 minutes: the engine is down, restarting or its metrics endpoint is broken."
+      "summary": "Prometheus cannot scrape the detection engine on :9111 for 2 minutes: the engine is down, restarting or its metrics endpoint is broken. Runbook: docs/runbooks/pipeline-health.md."
      },
      "data": [
       {

@@ -18,7 +18,7 @@
       "severity": "critical"
      },
      "annotations": {
-      "summary": "A consumer of ghost.alerts.v1 is more than 100 messages behind for 5 minutes: alerts are not reaching storage or archive"
+      "summary": "A consumer of ghost.alerts.v1 is more than 100 messages behind for 5 minutes: alerts are not reaching storage or archive Runbook: docs/runbooks/pipeline-health.md."
      },
      "data": [
       {
@@ -76,7 +76,7 @@
       "severity": "warning"
      },
      "annotations": {
-      "summary": "A consumer group is more than 1,000,000 messages behind for 10 minutes"
+      "summary": "A consumer group is more than 1,000,000 messages behind for 10 minutes Runbook: docs/runbooks/pipeline-health.md."
      },
      "data": [
       {
@@ -134,7 +134,7 @@
       "severity": "critical"
      },
      "annotations": {
-      "summary": "Redpanda reports unavailable partitions"
+      "summary": "Redpanda reports unavailable partitions Runbook: docs/runbooks/pipeline-health.md."
      },
      "data": [
       {
@@ -192,7 +192,7 @@
       "severity": "warning"
      },
      "annotations": {
-      "summary": "Redpanda data disk is below 15 percent free"
+      "summary": "Redpanda data disk is below 15 percent free Runbook: docs/runbooks/storage-and-disk.md."
      },
      "data": [
       {
@@ -250,7 +250,7 @@
       "severity": "critical"
      },
      "annotations": {
-      "summary": "A Prometheus scrape target has been down for 3 minutes"
+      "summary": "A Prometheus scrape target has been down for 3 minutes Runbook: docs/runbooks/pipeline-health.md."
      },
      "data": [
       {
@@ -308,7 +308,7 @@
       "severity": "critical"
      },
      "annotations": {
-      "summary": "A required Redpanda consumer group has no members: its service is down or detached"
+      "summary": "A required Redpanda consumer group has no members: its service is down or detached Runbook: docs/runbooks/pipeline-health.md."
      },
      "data": [
       {

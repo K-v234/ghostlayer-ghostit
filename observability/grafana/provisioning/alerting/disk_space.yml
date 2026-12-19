@@ -39,7 +39,7 @@ groups:
           severity: warning
           component: host
         annotations:
-          summary: "Less than 20% of the data disk is free. Check retention (Parquet archive, Redpanda topics, ClickHouse TTL) and the agent outbox before it fills."
+          summary: "Less than 20% of the data disk is free. Check retention (Parquet archive, Redpanda topics, ClickHouse TTL) and the agent outbox before it fills. Runbook: docs/runbooks/storage-and-disk.md."
       - uid: ghostit-disk-free-10pct
         title: Disk space critical (below 10% free)
         condition: C
@@ -74,4 +74,4 @@ groups:
           severity: critical
           component: host
         annotations:
-          summary: "Less than 10% of the data disk is free: Redpanda and ClickHouse stop working when it reaches 0. Free space or grow the disk now."
+          summary: "Less than 10% of the data disk is free: Redpanda and ClickHouse stop working when it reaches 0. Free space or grow the disk now. Runbook: docs/runbooks/storage-and-disk.md."
