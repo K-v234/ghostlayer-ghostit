@@ -40,3 +40,6 @@ Standing rules for every runbook:
 | ghostit-canary-hit | Canary decoy touched | critical | service-state.md |
 | ghostit-gcrf-unhealthy | GCRF recovery failed or escalated | critical | service-state.md |
 | ghostit-exporter-query-failing | Exporter query failing | warning | service-state.md |
+| ghostit-event-files-unshipped | Event files are not shipped to ClickHouse | warning | pipeline-health.md |
+| ghostit-event-ship-stale | Event shipping check has not run | warning | pipeline-health.md |
+| ghostit-event-ship-failed | Event shipping run failed | warning | pipeline-health.md |
