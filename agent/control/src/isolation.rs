@@ -399,11 +399,32 @@ esac
 exit 2
 "#;
 
+    // The fake nft script is written ONCE per test run and hard-linked into every test's folder. Writing a script and executing it straight
+    // away races with other test threads that fork: the forked child briefly holds the file open for writing and the exec fails with
+    // "text file busy" (ETXTBSY), which made isolation tests fail at random. After the one-time write the script is executed once until that
+    // error can no longer occur; nothing opens the file for writing again, so the per-test links are safe.
+    fn shared_nft() -> &'static std::path::PathBuf {
+        static SHARED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        SHARED.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("ghostit-fake-nft-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("nft");
+            std::fs::write(&f, FAKE_NFT).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for _ in 0..500 {
+                match std::process::Command::new(&f).arg("probe").status() {
+                    Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    _ => break,
+                }
+            }
+            f
+        })
+    }
+
     fn rig(urls: &[&str]) -> (tempfile::TempDir, Isolation) {
         let d = tempfile::tempdir().unwrap();
         let nft = d.path().join("nft");
-        std::fs::write(&nft, FAKE_NFT).unwrap();
-        std::fs::set_permissions(&nft, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::hard_link(shared_nft(), &nft).expect("hard link the fake nft into the test folder");
         let iso = Isolation {
             dir: d.path().join("state"),
             nft: nft.to_string_lossy().into_owned(),
