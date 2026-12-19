@@ -1,0 +1,9 @@
+# Docker health check for the metrics exporter: its /health endpoint must answer.
+services:
+  exporter:
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:9110/health', timeout=3).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

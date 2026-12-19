@@ -1,0 +1,9 @@
+# Docker health check for Prometheus (it cannot watch itself): /-/healthy must answer.
+services:
+  prometheus:
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

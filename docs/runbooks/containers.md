@@ -11,7 +11,7 @@ The label `name` says which. Detection takes about 3 minutes. A paused container
 5. If it stops again, do not loop: read the logs and fix the cause first.
 
 ## Container is unhealthy (`ghostit-container-unhealthy`)
-Docker's own health check is failing. `docker inspect -f '{{json .State.Health}}' <name>` shows the last probe outputs. Read `docker logs --tail 80 <name>`. A restart (`docker restart <name>`) is acceptable once the logs are saved. Only containers that define a health check can raise this alert; 13 containers have none (see the tracker).
+Docker's own health check is failing. `docker inspect -f '{{json .State.Health}}' <name>` shows the last probe outputs. Read `docker logs --tail 80 <name>`. A restart (`docker restart <name>`) is acceptable once the logs are saved. Only containers that define a health check can raise this alert; 9 containers have none (grafana, prometheus, exporter and the honeypot have one; the rest are covered by scrapes, consumer groups and the container state job).
 
 ## Container keeps restarting (`ghostit-container-restarting`)
 Docker restarted it automatically within the last 15 minutes, which means it crashed. `docker logs --tail 100 <name>` and look for the first error, not the last. Fix the cause before restarting again.

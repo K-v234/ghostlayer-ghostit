@@ -1,0 +1,9 @@
+# Docker health check for the SSH honeypot: port 2222 must be listening (read from /proc, no connection is made, so no fake attacker hit is logged).
+services:
+  honeypot-ssh:
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import sys; sys.exit(0 if any(l.split()[3]=='0A' and l.split()[1].endswith(':08AE') for f in ('/proc/net/tcp','/proc/net/tcp6') for l in open(f).read().splitlines()[1:]) else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
