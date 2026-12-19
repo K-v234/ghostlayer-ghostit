@@ -62,3 +62,15 @@ that logout kills the session. The temporary users and tenant are deleted on exi
 
 ## Part G: adversarial tests against the live gateway
 `part_g_gateway_attacks.sh` attacks the real ingest gateway with a throwaway attacker identity (customer-test-003 / zz-attacker) and a rogue CA: no certificate, rogue-CA certificate, identity fields that contradict the certificate, bad input, replay, and a revoked certificate (temporary deny-list line, restored afterwards). It also checks that accepted events are stored under the certificate's tenant only. Not covered: the control channel with a foreign certificate, the honeypot account's right to write alerts for any tenant, expired certificates (unit tests only).
+
+## Part H: command channel attacks (part_h_control_attacks.sh, ctl_attack.py)
+
+Live attack test against the control service on port 9444. It issues a one-day certificate for the test identity customer-test-003/zz-attacker,
+builds a rogue CA and an expired certificate, and checks: no certificate, rogue-CA certificate and expired certificate are refused (the expired one
+also at the gateway); a request that claims another tenant and endpoint is still served as the identity in the certificate; the attacker receives no
+commands of another endpoint; reporting a result for another endpoint's command, an unknown id, a malformed id or no outcome is refused and the
+other endpoint's command record is unchanged; a 70 KB message is refused; the trust file holds no private key; and after `control.cli revoke` the
+attacker is refused with PERMISSION_DENIED. All certificates and keys it creates are deleted. The attacker endpoint row stays, status revoked.
+The gateway deny list is never touched. Not covered: a stolen but valid certificate of a real endpoint (that is what revocation is for).
+
+    bash scripts/acceptance_live/part_h_control_attacks.sh
