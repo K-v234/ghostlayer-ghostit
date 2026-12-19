@@ -43,3 +43,5 @@ Standing rules for every runbook:
 | ghostit-event-files-unshipped | Event files are not shipped to ClickHouse | warning | pipeline-health.md |
 | ghostit-event-ship-stale | Event shipping check has not run | warning | pipeline-health.md |
 | ghostit-event-ship-failed | Event shipping run failed | warning | pipeline-health.md |
+| ghostit-agent-shedding-high | Agent is shedding a high share of standard events | warning | pipeline-health.md |
+| ghostit-agent-drops-stale | Agent drop metrics have not been written | warning | pipeline-health.md |

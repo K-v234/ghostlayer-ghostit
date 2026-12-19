@@ -1,0 +1,7 @@
+[Unit]
+Description=Ghost IT: write agent drop metrics from the agent journal
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ghostit/scripts/agent_drop_metrics.sh
+TimeoutStartSec=60
