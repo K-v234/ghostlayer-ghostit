@@ -1,0 +1,39 @@
+# Data retention
+
+What each store keeps, for how long, and what is kept on purpose. Checked 20 Dec 2026.
+
+## Deleted automatically
+
+| Store | Data | Kept | How |
+|---|---|---|---|
+| ClickHouse `ghost_events` | raw events | 90 days | table TTL |
+| ClickHouse `ghost_events` | alert rows | 365 days | table TTL |
+| Parquet archive | hourly files | same periods as ClickHouse | archive writer |
+| Postgres | `alerts`, `incidents` (closed only), `commands`, `command_audit`, `event_files` (rows already marked deleted), `gcrf_recoveries` (finished only), `fl_events` | 365 days each (minimum 90) | daily `scripts/pg_retention.sh` |
+| Kafka `ghost.alerts.v1` | alerts | 30 days | topic setting |
+| Kafka `ghost.alerts.deception.v1` | raw deception alerts | 7 days | topic setting |
+| Kafka `ghost.events.v1` | events | 7 days | topic setting |
+| Kafka `ghost.events.v2` | events | 1 day or 10 GiB | topic setting |
+| Kafka `ghost.events.critical.v2` | critical events | 3 days or 5 GiB | topic setting |
+| Kafka `ghost.events.supplemental.v1` | supplemental events | 1 day | topic setting |
+
+The Postgres periods are set with `GHOST_PG_RETENTION_<TABLE>_DAYS` (ALERTS, INCIDENTS, COMMANDS, COMMAND_AUDIT, EVENT_FILES, GCRF_RECOVERIES, FL_EVENTS). The job refuses a period under 90 days.
+Nothing in ClickHouse or the Parquet archive has reached its expiry yet; the first expiry is about 31 Jan 2027.
+
+## Kept on purpose
+
+| Table | Why |
+|---|---|
+| `auth_audit` | append-only (database triggers refuse DELETE and UPDATE); removing old rows needs a separate, deliberate and audited procedure, never a timer |
+| `erasure_records`, `breach_records`, `consent_records` | data-protection records that may have to be shown to an auditor |
+| `approvals`, `isolation_proposals`, `response_outcomes` | record of who approved which response and what it did; `commands` points to `approvals` and `response_outcomes` points to `isolation_proposals`, so they are removed together or not at all |
+| `fl_rounds`, `fl_models`, `fl_updates`, `fl_privacy`, `fl_clients` | model lineage and privacy accounting |
+| `gcrf_capsules`, `gcrf_breakers`, `gcrf_leases`, `detector_state` | current state of the response and detection services |
+| `tenants`, `users`, `roles`, `user_roles`, `role_permissions`, `endpoints`, `policies` | configuration |
+
+On 20 Dec 2026 each of these was under 300 kB. Revisit when any one passes 100 MB.
+
+## Open
+
+- The object store has no expiry configured in this repository. Replication has an optional GOVERNANCE lock (`--lock-days`, default none). Its size has not been measured.
+- Backups are parked, so there is no backup retention yet.
