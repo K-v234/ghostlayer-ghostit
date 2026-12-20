@@ -56,3 +56,16 @@ Read from the roles table on 20 Dec 2026. Create a user with: python3 db/identit
 - platform_admin (platform role): creates tenants and platform users; has no access to tenant data.
 
 Isolating a device needs two different people: one who requests (responder or tenant_admin) and one who approves (approver); nobody approves his own request.
+
+## Deactivating a tenant
+
+A tenant that leaves or must be cut off is deactivated in one step. The script revokes every endpoint of the tenant that is not
+already revoked, writes the gateway deny list (the same job that cron runs every 5 minutes), then suspends the tenant, which
+disables its users. It is a dry run unless `--apply` is given.
+
+    bash scripts/tenant_deactivate.sh customer-001                  # shows what it would do
+    bash scripts/tenant_deactivate.sh customer-001 --apply          # suspend
+    bash scripts/tenant_deactivate.sh customer-001 --offboard --apply   # offboard; cannot be undone
+
+Suspending can be undone: reinstate the tenant with `python db/identity.py reinstate-tenant TENANT` (users stay disabled until
+re-enabled one by one with `set-user-status`) and lift each endpoint revocation with `control.cli reinstate`.
