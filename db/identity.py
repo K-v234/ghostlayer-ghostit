@@ -116,6 +116,26 @@ def set_user_status(conn, user_id, status, actor=""):
     audit(conn, "user_" + status, actor, None, str(user_id))
 
 
+def set_tenant_status(conn, tenant_id, status, actor=""):
+    """Suspends, reinstates or offboards a tenant and writes an audit row. Suspending or offboarding disables every active user of the tenant;
+    reinstating does NOT re-enable them (use set-user-status, one by one). Endpoints are not touched here: revoke them with control.cli
+    (scripts/tenant_deactivate.sh does both). An offboarded tenant cannot be reinstated. Returns the number of users disabled."""
+    actions = {"active": "tenant_reinstated", "suspended": "tenant_suspended", "offboarded": "tenant_offboarded"}
+    if status not in actions:
+        raise ValueError("status must be active, suspended or offboarded")
+    t = conn.execute("SELECT status FROM tenants WHERE tenant_id=%s FOR UPDATE", (tenant_id,)).fetchone()
+    if t is None:
+        raise ValueError("unknown tenant")
+    if t["status"] == "offboarded" and status != "offboarded":
+        raise ValueError("an offboarded tenant cannot be reinstated")
+    conn.execute("UPDATE tenants SET status=%s WHERE tenant_id=%s", (status, tenant_id))
+    n = 0
+    if status != "active":
+        n = len(conn.execute("UPDATE users SET status='disabled' WHERE tenant_id=%s AND status='active' RETURNING user_id", (tenant_id,)).fetchall())
+    audit(conn, actions[status], actor, tenant_id, tenant_id, {"users_disabled": n})
+    return n
+
+
 def set_password(conn, username, password, actor=""):
     """Replaces a user's password (never returned or logged), clears lockout and failed-login count, writes an audit row."""
     validate_password(password)
@@ -308,6 +328,29 @@ def main(argv):
         with _connect() as conn:
             create_user(conn, argv[2], pw, argv[3], [argv[4]], "cli")
         print("user created: " + argv[2])
+        return 0
+    if len(argv) == 3 and argv[1] in ("suspend-tenant", "reinstate-tenant", "offboard-tenant"):
+        status = {"suspend-tenant": "suspended", "reinstate-tenant": "active", "offboard-tenant": "offboarded"}[argv[1]]
+        try:
+            with _connect() as conn:
+                n = set_tenant_status(conn, argv[2], status, "cli")
+        except ValueError as e:
+            print("refused: " + str(e))
+            return 1
+        print("tenant %s is now %s (users disabled: %d)" % (argv[2], status, n))
+        return 0
+    if len(argv) == 4 and argv[1] == "set-user-status" and argv[3] in ("active", "disabled"):
+        try:
+            with _connect() as conn:
+                u = conn.execute("SELECT user_id FROM users WHERE username=%s", (argv[2].strip().lower(),)).fetchone()
+                if u is None:
+                    print("refused: unknown user")
+                    return 1
+                set_user_status(conn, u["user_id"], argv[3], "cli")
+        except ValueError as e:
+            print("refused: " + str(e))
+            return 1
+        print("user %s is now %s" % (argv[2], argv[3]))
         return 0
     print(__doc__)
     return 2
