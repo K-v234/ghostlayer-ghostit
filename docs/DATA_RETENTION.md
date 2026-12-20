@@ -36,4 +36,4 @@ On 20 Dec 2026 each of these was under 300 kB. Revisit when any one passes 100 M
 ## Open
 
 - The object store has no expiry configured in this repository. Replication has an optional GOVERNANCE lock (`--lock-days`, default none). Its size has not been measured.
-- Backups are parked, so there is no backup retention yet.
+- Backups: PostgreSQL is backed up every 6 hours (encrypted, restore-tested on every run); the newest 28 files (7 days) are kept on the same disk, and one manual copy was made to a USB drive on 14 Dec 2026. ClickHouse, the Parquet archive, the object store, Grafana and Redpanda data are not backed up, and there is no automatic off-host copy. So backup retention is 7 days, PostgreSQL only.
