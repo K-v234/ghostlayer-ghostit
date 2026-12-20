@@ -1,0 +1,8 @@
+[Unit]
+Description=Ghost IT object-store retention (delete archive copies past their period)
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ghostit/scripts/objstore_retention.sh --apply
+TimeoutStartSec=1800

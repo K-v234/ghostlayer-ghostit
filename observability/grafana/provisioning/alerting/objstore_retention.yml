@@ -1,0 +1,53 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: Object-store retention
+    folder: Ghost IT Alerts
+    interval: 1m
+    rules:
+      - uid: ghostit-objstore-retention-stale
+        title: Object-store retention has not run
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: PBFA97CFB590B2093
+            model: {expr: time() - ghostit_objstore_retention_check_timestamp_seconds, instant: true, refId: A}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [129600]}
+              refId: C
+        noDataState: Alerting
+        execErrState: Error
+        for: 5m
+        labels: {severity: warning, component: pipeline}
+        annotations:
+          summary: "The object-store retention job has not run for 36 hours (timer stopped, docker down, or the exporter does not read its file). The archive copy only grows meanwhile. Check: docs/runbooks/pipeline-health.md"
+      - uid: ghostit-objstore-retention-failed
+        title: Object-store retention run failed
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: PBFA97CFB590B2093
+            model: {expr: ghostit_objstore_retention_last_run_ok, instant: true, refId: A}
+          - refId: C
+            relativeTimeRange: {from: 600, to: 0}
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: lt, params: [1]}
+              refId: C
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        labels: {severity: warning, component: pipeline}
+        annotations:
+          summary: "The last object-store retention run had an error (object store down, credentials or image changed, a delete failed, or more than half of all versions would go). Check: docs/runbooks/pipeline-health.md"

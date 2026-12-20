@@ -48,3 +48,5 @@ Standing rules for every runbook:
 | ghostit-pg-retention-stale | PostgreSQL retention has not run | warning | pipeline-health.md |
 | ghostit-pg-retention-failed | PostgreSQL retention run failed | warning | pipeline-health.md |
 | ghostit-pg-retention-backlog | PostgreSQL retention is behind | warning | pipeline-health.md |
+| ghostit-objstore-retention-stale | Object-store retention has not run | warning | pipeline-health.md |
+| ghostit-objstore-retention-failed | Object-store retention run failed | warning | pipeline-health.md |
