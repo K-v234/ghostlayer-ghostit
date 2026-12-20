@@ -43,3 +43,16 @@ Not set up on the test VM (parked on purpose). See `docs/backup-restore.md` and 
 - Role list and what each role may do, written out for customers.
 - Removing or deactivating a tenant (no command exists; revoke endpoints with `control.cli revoke`).
 - Operating the server on a second machine.
+
+## User roles
+
+Read from the roles table on 20 Dec 2026. Create a user with: python3 db/identity.py add-user <username> <tenant> <role> (platform operators with add-operator).
+
+- analyst (tenant role): investigates alerts and incidents.
+- approver (tenant role): decides approval requests, never his own.
+- responder (tenant role): investigates and requests response actions.
+- tenant_admin (tenant role): manages users, policies and responses of one tenant.
+- viewer (tenant role): read-only.
+- platform_admin (platform role): creates tenants and platform users; has no access to tenant data.
+
+Isolating a device needs two different people: one who requests (responder or tenant_admin) and one who approves (approver); nobody approves his own request.
