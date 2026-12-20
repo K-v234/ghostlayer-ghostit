@@ -13,7 +13,7 @@ main() {
   T=$(mktemp -d); umask 077
   IMG=$(docker inspect -f '{{.Config.Image}}' ghostit-control); NET=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' ghostit-control | awk '{print $1}')
   pg() { docker exec ghostlayer-ghostit-postgres-1 psql -U ghostit -d ghostit -At -c "$1" </dev/null; }
-  cleanup() { sudo rm -f "$AG.crt" "$AG.key" "$AG.csr"; rm -f "$T"/*; rmdir "$T" 2>/dev/null; }
+  cleanup() { sudo rm -f "$AG.crt" "$AG.key" "$AG.csr"; find "$T" -maxdepth 1 -type f -delete; rmdir "$T" 2>/dev/null; }
   sudo bash scripts/pki.sh agent "$PKI" customer-test-003 zz-attacker 1 >/dev/null || { echo "ABORT: could not issue the attacker certificate"; cleanup; return 1; }
   sudo cat "$AG.crt" > "$T/att.crt"; sudo cat "$AG.key" > "$T/att.key"; sudo cat "$PKI/ca.crt" > "$T/ca.crt"
   # rogue CA + a certificate claiming a real identity

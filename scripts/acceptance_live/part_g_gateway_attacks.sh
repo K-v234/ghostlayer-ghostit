@@ -19,7 +19,7 @@ main() {
     sudo sh -c 'cp -p "$1" "$0.new" && mv -f "$0.new" "$0"' "$RF" "$W/revoked.orig" 2>/dev/null
     if sudo cmp -s "$RF" "$W/revoked.orig"; then echo "revocation file identical to the original: yes"; else echo "revocation file identical to the original: NO, check $RF"; fi
     sudo rm -f $PKI/agents/customer-test-003__zz-attacker.crt $PKI/agents/customer-test-003__zz-attacker.key
-    rm -f "$W"/*.key "$W"/*.crt "$W"/*.csr "$W"/*.srl; kill $KA 2>/dev/null
+    find "$W" -maxdepth 1 -type f \( -name "*.key" -o -name "*.crt" -o -name "*.csr" -o -name "*.srl" \) -delete; kill $KA 2>/dev/null
   }
   sudo cp -p "$RF" "$W/revoked.orig" || { echo "ABORT: cannot back up the revocation file"; return 1; }
   trap cleanup EXIT
