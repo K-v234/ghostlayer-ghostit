@@ -74,3 +74,10 @@ attacker is refused with PERMISSION_DENIED. All certificates and keys it creates
 The gateway deny list is never touched. Not covered: a stolen but valid certificate of a real endpoint (that is what revocation is for).
 
     bash scripts/acceptance_live/part_h_control_attacks.sh
+
+## Part I: disk full (archive writer)
+
+Run: bash scripts/acceptance_live/part_i_disk_full.sh (no sudo, touches nothing live).
+A throwaway container gets a 1 MB tmpfs, the test fills it until writes fail with ENOSPC and runs the real ArchiveWriter against it.
+Checks: the write raises; no offset is committed; nothing is shipped; after space is freed the held alerts are written once and read back.
+Not covered: Redpanda, ClickHouse, PostgreSQL and the object store on a full disk (they share one filesystem; the 20 percent and 10 percent disk alerts are the protection).
