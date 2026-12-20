@@ -1,5 +1,5 @@
 """Tenant lifecycle test (suspend, reinstate, offboard) in one rolled-back transaction: nothing is stored.
-Run in an image that has psycopg and can reach PostgreSQL: python /app/db/test_tenant_lifecycle.py (GHOST_PG_HOST and GHOST_PG_PASSWORD set)."""
+Run in an image that has psycopg and can reach PostgreSQL: python /app/db/live_tenant_lifecycle.py (GHOST_PG_HOST and GHOST_PG_PASSWORD set)."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import identity as I
