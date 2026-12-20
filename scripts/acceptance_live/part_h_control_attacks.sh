@@ -38,6 +38,14 @@ main() {
   [ -n "$FOREIGN" ] || FOREIGN=none
   BEFORE=$([ "$FOREIGN" = none ] && echo none || pg "SELECT md5(row_to_json(c)::text) FROM commands c WHERE command_id='$FOREIGN'")
   RUN() { docker run --rm --network host --entrypoint python -v "$T:/c:ro" "$IMG" /c/ctl_attack.py "$@" </dev/null 2>&1 | grep -E '^(PASS|FAIL|SKIP)\|'; }
+  # a previous run leaves the attacker endpoint revoked: lift that first so this run starts from a known state
+  CLI_IMG=""; MNT=()
+  for cand in "$IMG" ghostlayer-ghostit-control; do
+    docker image inspect "$cand" >/dev/null 2>&1 || continue
+    docker run --rm --entrypoint python "$cand" -c "import control.revocation" </dev/null >/dev/null 2>&1 && { CLI_IMG=$cand; break; }
+  done
+  if [ -z "$CLI_IMG" ]; then CLI_IMG=$IMG; MNT=(-v "$REPO/control/revocation.py:/app/control/revocation.py:ro" -v "$REPO/control/cli.py:/app/control/cli.py:ro"); fi
+  docker run --rm --network "$NET" -e GHOST_PG_HOST=postgres -e GHOST_PG_PASSWORD "${MNT[@]}" "$CLI_IMG" python -m control.cli reinstate customer-test-003 zz-attacker part-h "re-run" </dev/null 2>&1 | tail -1 | cut -c1-120
   echo "== attacks as customer-test-003/zz-attacker and as unauthenticated parties =="
   RUN main "$FOREIGN" | tee "$T/res.txt"
   AFTER=$([ "$FOREIGN" = none ] && echo none || pg "SELECT md5(row_to_json(c)::text) FROM commands c WHERE command_id='$FOREIGN'")
