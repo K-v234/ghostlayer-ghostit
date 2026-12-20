@@ -1,0 +1,26 @@
+# Containers that must be running. One name per line; text after the name and lines starting with # are ignored.
+# scripts/container_state_metrics.sh reads this file (installed as /etc/ghostit/expected-containers.list) and the container alerts depend on it:
+# a container that is not listed here raises no down or unhealthy alert. Add every long-running container when you add it to the stack.
+ghostit-alert-enricher
+ghostit-archive-writer
+ghostit-archive-writer-raw
+ghostit-canary
+ghostit-control
+ghostit-dashboard-api
+ghostit-detection
+ghostit-exporter
+ghostit-fl
+ghostit-gateway
+ghostit-gcrf
+ghostit-grafana
+ghostit-honeypot-ssh
+ghostit-objstore
+ghostit-prometheus
+ghostit-ransomware-lane
+ghostit-redpanda
+ghostit-sidestores
+ghostit-storage-lane
+ghostit-tempo
+ghostlayer-ghostit-clickhouse-1
+ghostlayer-ghostit-postgres-1
+ghostit-deception-relay

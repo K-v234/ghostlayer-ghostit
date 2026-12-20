@@ -33,3 +33,13 @@ Optional settings: `GHOST_ISOLATION_ALLOW=ip[/prefix],...` keeps extra addresses
 - Installing a bundle made by `onboard_tenant.sh` on a second real machine.
 - Installing the server side on a clean machine.
 - Upgrading an installed agent in place.
+
+## Container monitoring list
+
+The container alerts (down, unhealthy, restarting) only watch the containers named in `/etc/ghostit/expected-containers.list`. A container that is not in that list raises no alert when it stops. The repo keeps the reference list in `scripts/expected-containers.list`.
+
+    sudo install -m 644 scripts/expected-containers.list /etc/ghostit/expected-containers.list
+    sudo systemctl start ghostit-container-state.service
+    bash scripts/check_expected_containers.sh
+
+The check prints every running container that is not listed and every listed container that is not running, and exits 1 if there is any difference. Run it after adding a service; add the new container name to `scripts/expected-containers.list` and install the file again.
