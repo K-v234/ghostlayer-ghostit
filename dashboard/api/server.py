@@ -98,7 +98,8 @@ async def grafana_alert_webhook(request: Request):
     for a in alerts:
         lab = a.get("labels") if isinstance(a.get("labels"), dict) else {}
         rec = {"received": datetime.now(timezone.utc).isoformat(), "status": a.get("status"), "alert": lab.get("alertname"),
-               "severity": lab.get("severity"), "summary": (a.get("annotations") if isinstance(a.get("annotations"), dict) else {}).get("summary"), "starts_at": a.get("startsAt")}
+               "severity": lab.get("severity"), "summary": (a.get("annotations") if isinstance(a.get("annotations"), dict) else {}).get("summary"), "starts_at": a.get("startsAt"),
+               "labels": {str(k)[:40]: str(v)[:120] for k, v in list(lab.items())[:12]}}
         log.warning("grafana alert %s", json.dumps(rec))
         try:
             alert_log.append(ALERT_LOG, json.dumps(rec))
