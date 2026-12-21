@@ -22,7 +22,7 @@ python -m grpc_tools.protoc -I gateway/proto --python_out=lanes gateway/proto/in
 mkdir -p control/gen
 python -m grpc_tools.protoc -I control/proto --python_out=control/gen --grpc_python_out=control/gen control/proto/control.proto || exit 2
 touch control/gen/__init__.py
-export PYTHONPATH="$ROOT:$ROOT/db:$ROOT/lanes:$ROOT/detection:$ROOT/control:$ROOT/control/gen:$ROOT/fl/gen"
+export PYTHONPATH="$ROOT:$ROOT/detectors:$ROOT/db:$ROOT/lanes:$ROOT/detection:$ROOT/control:$ROOT/control/gen:$ROOT/fl/gen"
 
 TEST_TIMEOUT=${CI_TEST_TIMEOUT:-300}   # seconds per test file; shared runners can be slow (model_pipeline/test_learn.py trains many forests)
 : > "$LOGS/summary.txt"
