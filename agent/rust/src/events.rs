@@ -468,22 +468,36 @@ fn host_automation_for(pid: u32, ppid: u32, target: &str) -> Option<String> {
     if guard.entries.is_empty() {
         return None;
     }
+    // Only starts of shells and python are sampled (the events the identity rule can alert on), and only when left unmarked.
+    let shell_start = ["bash", "sh", "dash", "python3"].contains(&target.rsplit('/').next().unwrap_or(""));
+    let seen: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
     let read = |p: u32| {
         let r = read_proc_identity(p);
-        match &r {
-            None if p == pid => { AUTO_UNREADABLE.fetch_add(1, Relaxed); }
-            Some((exe, cmdline)) if p == pid => {
-                let interp = exe.ends_with("bash") || exe.ends_with("/sh") || exe.ends_with("/env") || exe.ends_with("/dash");
-                if interp {
-                    if let Ok(mut g) = AUTO_SAMPLE.lock() { *g = automation_sample(exe, cmdline, target); }
+        if p == pid {
+            match &r {
+                None => {
+                    AUTO_UNREADABLE.fetch_add(1, Relaxed);
+                    *seen.borrow_mut() = Some(format!("caller_gone target={}", target.chars().take(40).collect::<String>()));
                 }
+                Some((exe, cmdline)) => *seen.borrow_mut() = Some(automation_sample(exe, cmdline, target)),
             }
-            _ => {}
         }
         r
     };
     let res = host_automation_with(&read, pid, ppid, target, &guard, &crate::automation::script_trusted);
-    if res.is_some() { AUTO_MARKED.fetch_add(1, Relaxed); } else { AUTO_UNMATCHED.fetch_add(1, Relaxed); }
+    if res.is_some() {
+        AUTO_MARKED.fetch_add(1, Relaxed);
+    } else {
+        AUTO_UNMATCHED.fetch_add(1, Relaxed);
+        if shell_start {
+            if let (Some(text), Ok(mut g)) = (seen.take(), AUTO_SAMPLE.lock()) {
+                if g.len() < 600 && !g.contains(&text) {
+                    if !g.is_empty() { g.push_str(" | "); }
+                    g.push_str(&text);
+                }
+            }
+        }
+    }
     res
 }
 
