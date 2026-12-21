@@ -30,6 +30,16 @@ class IdentityAlert:
 # shell. This mirrors real, published PtH detection heuristics
 # (unusual process spawning authentication activity).
 PTH_SUSPICIOUS_COMMS = {"bash", "sh", "powershell.exe", "cmd.exe", "python3"}
+# Program names that count as "a shell or scripting engine" when they are the PROGRAM BEING STARTED (Linux exec events).
+_SHELL_PROGRAMS = {"bash", "sh", "dash", "zsh", "ash", "ksh", "csh", "tcsh", "fish", "busybox"}
+
+
+def _is_shell_program(path: str) -> bool:
+    """True when the program an exec event is about to run is a shell or a python interpreter."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name.endswith(" (deleted)"):
+        name = name[: -len(" (deleted)")]
+    return name in _SHELL_PROGRAMS or name == "python" or (name.startswith("python") and name[6:].replace(".", "").isdigit())
 SERVICE_UID_THRESHOLD = 1000  # real, standard Linux convention: UIDs below this are system/service accounts
 
 # Real, simple impossible-travel check: minimum plausible time (sec)
@@ -59,7 +69,19 @@ class IdentityDetector:
             return None
         if uid >= SERVICE_UID_THRESHOLD:
             return None
-        if comm not in PTH_SUSPICIOUS_COMMS:
+        if etype == "exec":
+            # Linux exec events are recorded as the process is about to run a program: "comm" is the CALLER's name and the
+            # program being started is in "file" (or "path"). Checking comm made every command a root shell script runs
+            # (pg_isready, docker, mv, chmod ...) look like "a service account spawned a shell". The question is whether the
+            # program being started is a shell. Only when the event names no program do we fall back to the caller's name.
+            target = event.get("file") or event.get("path") or ""
+            if target:
+                if not _is_shell_program(target):
+                    return None
+                comm = target.rsplit("/", 1)[-1]
+            elif comm not in PTH_SUSPICIOUS_COMMS:
+                return None
+        elif comm not in PTH_SUSPICIOUS_COMMS:
             return None
 
         return IdentityAlert(
