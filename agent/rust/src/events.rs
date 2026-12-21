@@ -433,12 +433,58 @@ fn host_automation_with(
     None
 }
 
+static AUTO_MARKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_UNREADABLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_UNMATCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_LAST_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// What the last unmatched interpreter caller looked like: its exe path and, when argv[1] is an absolute path, that path.
+/// Never other arguments (they can hold secrets).
+static AUTO_SAMPLE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn automation_sample(exe: &str, cmdline: &[String], target: &str) -> String {
+    let script: String = cmdline.iter().skip(1).take(2).find(|a| a.starts_with('/')).map(|a| a.chars().take(100).collect()).unwrap_or_else(|| "-".to_string());
+    format!("caller_exe={} argc={} script_arg={} target={}", exe, cmdline.len(), script, target.chars().take(60).collect::<String>())
+}
+
+/// One line a minute when any exec was checked against the automation list: how many were marked, how many callers could not be
+/// read (already gone), and how many were readable but matched no entry, with one sample of the latter.
+pub fn log_automation_stats_if_due() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let last = AUTO_LAST_LOG.load(Relaxed);
+    if now.saturating_sub(last) < 60 || AUTO_LAST_LOG.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let (m, u, n) = (AUTO_MARKED.swap(0, Relaxed), AUTO_UNREADABLE.swap(0, Relaxed), AUTO_UNMATCHED.swap(0, Relaxed));
+    if m + u + n > 0 {
+        let sample = AUTO_SAMPLE.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+        tracing::info!(marked = m, caller_unreadable = u, unmatched = n, sample = %sample, "host automation matching, last minute");
+    }
+}
+
 fn host_automation_for(pid: u32, ppid: u32, target: &str) -> Option<String> {
+    use std::sync::atomic::Ordering::Relaxed;
     let guard = AUTOMATION.get()?.read().ok()?;
     if guard.entries.is_empty() {
         return None;
     }
-    host_automation_with(&read_proc_identity, pid, ppid, target, &guard, &crate::automation::script_trusted)
+    let read = |p: u32| {
+        let r = read_proc_identity(p);
+        match &r {
+            None if p == pid => { AUTO_UNREADABLE.fetch_add(1, Relaxed); }
+            Some((exe, cmdline)) if p == pid => {
+                let interp = exe.ends_with("bash") || exe.ends_with("/sh") || exe.ends_with("/env") || exe.ends_with("/dash");
+                if interp {
+                    if let Ok(mut g) = AUTO_SAMPLE.lock() { *g = automation_sample(exe, cmdline, target); }
+                }
+            }
+            _ => {}
+        }
+        r
+    };
+    let res = host_automation_with(&read, pid, ppid, target, &guard, &crate::automation::script_trusted);
+    if res.is_some() { AUTO_MARKED.fetch_add(1, Relaxed); } else { AUTO_UNMATCHED.fetch_add(1, Relaxed); }
+    res
 }
 
 static PLUMBING_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -928,6 +974,7 @@ pub async fn run_event_loop(
 fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) {
     refresh_automation();
     log_entropy_stats_if_due();
+    log_automation_stats_if_due();
     if let (Some(m), Ok(file)) = (cg, std::env::var("GHOST_IGNORE_CGROUPS_FILE")) {
         match cgx::desired(std::path::Path::new(&file)) {
             Ok(want) => {
