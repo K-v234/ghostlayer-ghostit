@@ -436,6 +436,18 @@ fn host_automation_with(
 static AUTO_MARKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static AUTO_UNREADABLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static AUTO_UNMATCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_RETRIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_RETRY_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_RETRY_USED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// At most 100 re-reads a second, in total.
+fn automation_retry_budget_ok() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if AUTO_RETRY_WINDOW.swap(now, Relaxed) != now {
+        AUTO_RETRY_USED.store(0, Relaxed);
+    }
+    AUTO_RETRY_USED.fetch_add(1, Relaxed) < 100
+}
 static AUTO_LAST_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// What the last unmatched interpreter caller looked like: its exe path and, when argv[1] is an absolute path, that path.
 /// Never other arguments (they can hold secrets).
@@ -458,7 +470,8 @@ pub fn log_automation_stats_if_due() {
     let (m, u, n) = (AUTO_MARKED.swap(0, Relaxed), AUTO_UNREADABLE.swap(0, Relaxed), AUTO_UNMATCHED.swap(0, Relaxed));
     if m + u + n > 0 {
         let sample = AUTO_SAMPLE.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
-        tracing::info!(marked = m, caller_unreadable = u, unmatched = n, sample = %sample, "host automation matching, last minute");
+        let r = AUTO_RETRIED.swap(0, Relaxed);
+        tracing::info!(marked = m, caller_unreadable = u, unmatched = n, reread = r, sample = %sample, "host automation matching, last minute");
     }
 }
 
@@ -471,6 +484,7 @@ fn host_automation_for(pid: u32, ppid: u32, target: &str) -> Option<String> {
     // Only starts of shells and python are sampled (the events the identity rule can alert on), and only when left unmarked.
     let shell_start = ["bash", "sh", "dash", "python3"].contains(&target.rsplit('/').next().unwrap_or(""));
     let seen: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let seen_exe: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
     let read = |p: u32| {
         let r = read_proc_identity(p);
         if p == pid {
@@ -479,12 +493,32 @@ fn host_automation_for(pid: u32, ppid: u32, target: &str) -> Option<String> {
                     AUTO_UNREADABLE.fetch_add(1, Relaxed);
                     *seen.borrow_mut() = Some(format!("caller_gone target={}", target.chars().take(40).collect::<String>()));
                 }
-                Some((exe, cmdline)) => *seen.borrow_mut() = Some(automation_sample(exe, cmdline, target)),
+                Some((exe, cmdline)) => {
+                    *seen_exe.borrow_mut() = Some(exe.clone());
+                    *seen.borrow_mut() = Some(automation_sample(exe, cmdline, target));
+                }
             }
         }
         r
     };
-    let res = host_automation_with(&read, pid, ppid, target, &guard, &crate::automation::script_trusted);
+    // A caller in the middle of execve shows an empty or cut-off command line for a moment, so a covered-looking caller that did
+    // not match is read again a few times, briefly, within a small per-second budget so a burst of execs can never slow the path.
+    let mut res = host_automation_with(&read, pid, ppid, target, &guard, &crate::automation::script_trusted);
+    let mut tries = 0;
+    while res.is_none() && tries < 3 {
+        let worth = match seen_exe.take() {
+            Some(exe) => guard.could_match(&exe, target) && automation_retry_budget_ok(),
+            None => false,
+        };
+        if !worth {
+            break;
+        }
+        tries += 1;
+        AUTO_RETRIED.fetch_add(1, Relaxed);
+        std::thread::sleep(std::time::Duration::from_micros(150));
+        seen.borrow_mut().take();
+        res = host_automation_with(&read, pid, ppid, target, &guard, &crate::automation::script_trusted);
+    }
     if res.is_some() {
         AUTO_MARKED.fetch_add(1, Relaxed);
     } else {

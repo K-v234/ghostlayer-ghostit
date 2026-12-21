@@ -102,6 +102,13 @@ impl Policy {
         Ok(Policy { entries: f.entries.into_iter().filter(|e| e.valid(today)).collect() })
     }
 
+    /// True when `exe` is a listed caller of some entry whose `runs` include `target`. Used only to decide whether a failed match is
+    /// worth re-reading the caller for: a process in the middle of execve shows an empty or cut-off command line for a moment.
+    pub fn could_match(&self, exe: &str, target: &str) -> bool {
+        let prog = norm_program(target);
+        self.entries.iter().any(|e| e.runs.iter().any(|r| norm_program(r) == prog) && e.caller_exe.iter().any(|p| p == exe))
+    }
+
     /// The entry id that covers this exec, if any. `cmdline` is the caller's argv; `script_ok` says whether a script path is
     /// trustworthy on disk (see module docs). `target` is the path of the program about to start.
     pub fn matching(&self, exe: &str, cmdline: &[String], target: &str, script_ok: &dyn Fn(&str) -> bool) -> Option<&str> {
@@ -248,5 +255,19 @@ mod tests {
             assert!(load(&f, TODAY).is_err());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod could_match_tests {
+    use super::*;
+    #[test]
+    fn only_listed_callers_of_listed_programs_are_worth_a_retry() {
+        let p = Policy::parse(r#"{"version":1,"entries":[{"id":"t","owner":"o","reason":"r","expires":"2027-06-01",
+            "caller_exe":["/usr/bin/bash"],"script":"/opt/ghostit/scripts/a.sh","runs":["bash","python3"]}]}"#, parse_date("2026-12-21").unwrap()).unwrap();
+        assert!(p.could_match("/usr/bin/bash", "/usr/sbin/bash"));
+        assert!(p.could_match("/usr/bin/bash", "/usr/bin/python3"));
+        assert!(!p.could_match("/usr/bin/bash", "/usr/bin/sleep"));
+        assert!(!p.could_match("/usr/bin/dash", "/usr/bin/bash"));
     }
 }
