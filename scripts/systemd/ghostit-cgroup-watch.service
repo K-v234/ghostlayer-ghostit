@@ -1,0 +1,15 @@
+[Unit]
+Description=Ghost IT: keep the agent's ignored-cgroup list in step with running containers
+After=docker.service ghostit-agent.service
+
+[Service]
+Type=simple
+User=root
+Environment=GHOST_IGNORE_EXTRA_UNITS=docker.service containerd.service
+# the copy under /opt is root-owned; never point this at the git checkout (a root process must not run a user-writable script)
+ExecStart=/bin/bash /opt/ghostit/scripts/gen_ignored_cgroups.sh --watch
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

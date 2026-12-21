@@ -24,3 +24,7 @@ A recovery ended failed, escalated, rolled back or isolated. Open the recovery i
 
 ## Exporter query failing (`ghostit-exporter-query-failing`)
 One of the exporter's database queries fails; the metric `ghostit_exporter_query_ok{query="..."}` says which. Check the exporter logs (`docker logs --tail 30 ghostit-exporter`), that the read-only accounts still exist, and that Postgres and ClickHouse are healthy. Other alerts based on that metric are blind until it is fixed.
+
+## Hardening switches (set by the operator, nothing changes until the container is recreated)
+- Control port: set `GHOST_CTL_BIND=<address endpoints connect to>` in `.env` (example `192.168.154.130`), then recreate ONLY the `control` service with the exact compose file list recorded on the running container's labels (never from an empty list). Then check `ss -ltn | grep 9444` shows that address and that `win-test-01` still checks in. Unset keeps all addresses.
+- Ignored-cgroup watcher: `sudo bash scripts/ops/install_cgroup_watch.sh` installs a root-owned copy and a unit; start it with the printed command after stopping any hand-started watcher.
