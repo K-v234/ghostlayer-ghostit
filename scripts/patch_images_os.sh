@@ -83,7 +83,7 @@ patch_one() {
     if [ "$P1" = "$P2" ]; then echo "  gate ok: $(echo "$P1" | wc -l) python packages identical"; else echo "  GATE FAIL: python packages differ"; R+=("$REPO|gate failed: packages"); return 0; fi
   else echo "  note: no python in the image"; fi
   docker save "$NEWID" -o "$SCAN/$STAMP.tar" </dev/null || { echo "  GATE FAIL: could not save image for the scan"; R+=("$REPO|gate failed: save"); return 0; }
-  timeout 900 docker run --rm --network host --user "$(id -u):$(id -g)" -e TRIVY_CACHE_DIR=/cache -v "$CACHE:/cache" -v "$SCAN:/scan" aquasec/trivy:latest \
+  timeout 900 docker run --rm --network host --user "$(id -u):$(id -g)" -e TRIVY_CACHE_DIR=/cache -v "$CACHE:/cache" -v "$SCAN:/scan" "${TRIVY_IMAGE:-aquasec/trivy:latest}" \
     image --input /scan/$STAMP.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --quiet --format json --output /scan/$STAMP.json </dev/null 2>&1 | grep -E 'FATAL' | cut -c1-160 | tail -1
   rm -f "$SCAN/$STAMP.tar"
   read -r NC NH < <(python3 -c '

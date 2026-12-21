@@ -5,7 +5,7 @@ Manages micro-honeypots with automatic runtime selection:
   - KVM unavailable → gVisor container (development fallback)
 
 Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
-# STATUS: 40% — KVM detection + gVisor fallback done, honeypot types in progress
+# STATUS: gVisor fallback implemented; Firecracker path is a non-functional stub
 """
 from __future__ import annotations
 import os
@@ -32,12 +32,11 @@ def detect_runtime() -> str:
     Returns: 'firecracker' if KVM available, 'gvisor' as fallback.
     """
     try:
-        result = subprocess.check_output(
-            "egrep -c '(vmx|svm)' /proc/cpuinfo",
-            shell=True, stderr=subprocess.DEVNULL
-        )
-        kvm_ok = int(result.strip()) > 0
-    except subprocess.CalledProcessError:
+        # Pure-Python equivalent of `egrep -c '(vmx|svm)' /proc/cpuinfo` (no shell)
+        import re
+        with open("/proc/cpuinfo") as f:
+            kvm_ok = any(re.search(r"(vmx|svm)", line) for line in f)
+    except OSError:
         kvm_ok = False
 
     # Also check /dev/kvm exists
@@ -49,6 +48,12 @@ def detect_runtime() -> str:
     return mode
 
 RUNTIME = detect_runtime()
+
+
+def _endpoint_ip() -> str:
+    """IP registered for the C14 suppressor. Defaults to 127.0.0.1 (dev);
+    set GHOST_HONEYPOT_ENDPOINT_IP to the host/honeypot address in production."""
+    return os.environ.get("GHOST_HONEYPOT_ENDPOINT_IP", "127.0.0.1")
 
 # ------------------------------------------------------------------ #
 # Honeypot Config                                                       #
@@ -122,8 +127,9 @@ class HoneypotOrchestrator:
         never imports this orchestrator, so an in-process set update would
         silently update a copy the real detection engine never sees.
         Using a shared JSON file instead, polled periodically by correlator.py.
-        gVisor path binds to the HOST's IP (docker -p port:port --network
-        none), so 127.0.0.1 + the honeypot's port is the correct endpoint.
+        gVisor path publishes on the HOST's IP, so the host address + the
+        honeypot's port is the endpoint. Defaults to 127.0.0.1 (dev); override
+        with GHOST_HONEYPOT_ENDPOINT_IP.
         NOTE: revisit once Firecracker's network-interface attachment is
         actually implemented -- production honeypots may get a real,
         separate IP instead of sharing the host's.
@@ -138,23 +144,26 @@ class HoneypotOrchestrator:
                     endpoints = json.load(f)
             except Exception:
                 endpoints = []
-        entry = {"ip": "127.0.0.1", "port": hp.port, "htype": hp.htype, "registered_at": time.time()}
+        entry = {"ip": _endpoint_ip(), "port": hp.port, "htype": hp.htype, "registered_at": time.time()}
         endpoints = [e for e in endpoints if e.get("htype") != hp.htype]
         endpoints.append(entry)
         tmp_path = endpoints_file + ".tmp"
         with open(tmp_path, "w") as f:
             json.dump(endpoints, f, indent=2)
         os.replace(tmp_path, endpoints_file)
-        log.info(f"Registered honeypot endpoint for C14 suppressor: 127.0.0.1:{hp.port} ({hp.htype})")
+        log.info(f"Registered honeypot endpoint for C14 suppressor: {entry['ip']}:{hp.port} ({hp.htype})")
 
     def _deploy_gvisor(self, hp: HoneypotConfig, cfg: dict) -> bool:
         """Deploy honeypot using gVisor (runsc) — development fallback."""
         try:
-            # Create network namespace
-            subprocess.run(["ip", "netns", "add", hp.network_ns],
-                         capture_output=True)
-
             # Run container with gVisor runtime
+            env_args = []
+            for name in cfg.get("env", []):
+                # Value is taken from the orchestrator's environment (never stored in the repo)
+                if not os.environ.get(name):
+                    log.error(f"gVisor deploy failed: required env var {name} is not set")
+                    return False
+                env_args += ["-e", name]
             cmd = [
                 "docker", "run", "-d",
                 "--runtime=runsc",              # gVisor runtime
@@ -162,6 +171,7 @@ class HoneypotOrchestrator:
                 "--network", "none",            # isolated network
                 "-p", f"{hp.port}:{hp.port}",
                 "--restart", "unless-stopped",
+            ] + env_args + [
                 cfg["image"]
             ] + cfg.get("args", [])
 
@@ -179,7 +189,12 @@ class HoneypotOrchestrator:
             return False
 
     def _deploy_firecracker(self, hp: HoneypotConfig, cfg: dict) -> bool:
-        """Deploy honeypot using Firecracker microVM — production mode."""
+        """Deploy honeypot using Firecracker microVM — production mode.
+
+        NOT FUNCTIONAL YET: urllib cannot talk to the Firecracker API socket
+        (no http+unix support), and only boot-source is configured (no rootfs,
+        network interface or InstanceStart). Deploys fail and are cleaned up.
+        """
         try:
             socket_path = f"/tmp/firecracker-{hp.htype}.socket"
 
@@ -213,6 +228,13 @@ class HoneypotOrchestrator:
 
         except Exception as e:
             log.error(f"Firecracker deploy error: {e}")
+            # Do not leave an orphaned, half-configured firecracker process behind
+            try:
+                if hp.pid:
+                    os.kill(hp.pid, 15)
+                    hp.pid = None
+            except OSError:
+                pass
             return False
 
     def stop(self, htype: str):
@@ -252,7 +274,7 @@ class HoneypotOrchestrator:
         with self._lock:
             for hp in self.honeypots.values():
                 if hp.running:
-                    ips.add("127.0.0.1")  # Local dev — real IPs in production
+                    ips.add(_endpoint_ip())
         return ips
 
     def deploy_all(self):

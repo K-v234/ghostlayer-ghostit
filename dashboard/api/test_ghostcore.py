@@ -64,7 +64,7 @@ class Api(unittest.TestCase):
         cls.focus = cls.ch.add(300, 200, "curl", typ="detection", kind="alert", alert=True, score=90, reasons="C2 beacon", cust="acme", t=1000)
         cls.ch.add(200, 100, "bash", cust="acme", t=999)
         cls.foreign = cls.ch.add(500, 1, "x", typ="detection", kind="alert", alert=True, score=80, reasons="other tenant", cust="other", mach="m9", t=1000)
-        app.include_router(ghostcore.build_router(verify, ghostit_db.pool().connection, lambda n: list(ALERTS)[-n:], scope, poll=0.01, ch=cls.ch))
+        app.include_router(ghostcore.build_router(verify, ghostit_db.pool().connection, lambda n, t=None: list(ALERTS)[-n:], scope, poll=0.01, ch=cls.ch))
         cls.c = TestClient(app)
 
     def get(self, path, who="op", **kw):

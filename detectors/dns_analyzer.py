@@ -11,6 +11,7 @@ Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
 from __future__ import annotations
 import math
 import re
+import time
 import logging
 from dataclasses import dataclass
 from typing import Optional, List
@@ -148,9 +149,16 @@ class DNSAnalyzer:
 
         # Check 4: High query frequency (simple rate check)
         base_domain = ".".join(parts[-2:]) if len(parts) >= 2 else domain
-        self._query_counts[base_domain] = self._query_counts.get(base_domain, 0) + 1
-        if self._query_counts[base_domain] > self.TUNNEL_QUERY_THRESHOLD:
-            self._query_counts[base_domain] = 0  # Reset counter
+        now = time.time()
+        start, cnt = self._query_counts.get(base_domain, (now, 0))
+        if now - start >= 60:           # per-minute window: counters decay instead of accumulating for life
+            start, cnt = now, 0
+        cnt += 1
+        self._query_counts[base_domain] = (start, cnt)
+        if len(self._query_counts) > 10000:   # bound memory: drop expired windows
+            self._query_counts = {k: v for k, v in self._query_counts.items() if now - v[0] < 60}
+        if cnt > self.TUNNEL_QUERY_THRESHOLD:
+            self._query_counts[base_domain] = (now, 0)  # Reset counter
             return DNSAlert(
                 severity="HIGH",
                 domain=domain,

@@ -13,9 +13,9 @@ set -euo pipefail
 
 
 
-BACKUP_DIR="/home/ubuntu/ghostit-backups"
+BACKUP_DIR="${GHOSTIT_BACKUP_DIR:-/home/ubuntu/ghostit-backups}"
 
-SOURCE_DIR="/var/lib/docker/volumes/ghostlayer_ghostit-data/_data"
+SOURCE_DIR="/var/lib/docker/volumes/ghostlayer-ghostit_ghostit-data/_data"
 
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
 

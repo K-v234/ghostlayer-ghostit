@@ -12,10 +12,10 @@ services:
     env_file: !reset []
     environment:
       GHOST_BROKERS: redpanda:9092
-      GHOST_DECEPTION_TENANT: customer-test-001
-      GHOST_DECEPTION_MACHINE: vm-test
+      GHOST_DECEPTION_TENANT: ${GHOST_DECEPTION_TENANT:-customer-test-001}
+      GHOST_DECEPTION_MACHINE: ${GHOST_DECEPTION_MACHINE:-vm-test}
       GHOST_ALERT_SPOOL: /spool/canary_alert_spool.jsonl
     volumes: !override
-      - /home/ubuntu/ghostlayer/data/canary_registry.json:/root/ghostlayer/data/canary_registry.json
+      - ${GHOST_CANARY_REGISTRY_PATH:-/home/ubuntu/ghostlayer/data/canary_registry.json}:/root/ghostlayer/data/canary_registry.json
       - ./detection/alert_publisher.py:/app/deception/canary/alert_publisher.py:ro
       - ghostit-canary-spool:/spool

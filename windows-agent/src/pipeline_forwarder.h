@@ -2,7 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <winsock2.h>
-// STATUS: 100% — header complete
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 // pipeline_forwarder.h
 // GhostIT C9 — Windows Agent → Ubuntu Pipeline Forwarder
 // Target: ghostit-winsidecar on loopback 127.0.0.1:9100 (it delivers over mTLS gRPC)

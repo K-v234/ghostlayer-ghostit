@@ -3,6 +3,7 @@
   "port": 3306,
   "image": "mysql:8.0",
   "description": "MySQL listener — data exfiltration target",
-  "args": ["-e", "MYSQL_ROOT_PASSWORD=honeypot123"],
+  "args": [],
+  "env": ["MYSQL_ROOT_PASSWORD"],
   "kernel": "/opt/ghost/kernels/vmlinux-5.15"
 }

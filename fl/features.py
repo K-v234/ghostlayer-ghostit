@@ -71,7 +71,10 @@ def transform(row):
     return win, np.asarray(v, dtype=np.float64)
 
 
-def windows(ch, tenant, window_s=2, min_events=50, boot_epoch=None, since=None):
+WINDOW_S = 2   # seconds per feature window; the reference builder must use the same value
+
+
+def windows(ch, tenant, window_s=WINDOW_S, min_events=50, boot_epoch=None, since=None):
     """(window ids, X (n, DIM), flagged bool array) for a tenant. flagged = the window contains a detection or alert.
     boot_epoch=None windows by ingest time. With boot_epoch (unix time of the machine's boot) windows are by EVENT time and only
     rows ingested since `since` (default: that boot) are used: the agent's ts clock is boot-relative, and ingest lags events by minutes under load."""

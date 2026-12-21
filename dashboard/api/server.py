@@ -57,7 +57,8 @@ except ImportError:
 init_tracing(app, "ghostit-dashboard-api")
 
 app.add_middleware(CORSMiddleware,
-    allow_origins=["*"], allow_methods=["*"], allow_headers=["*"],
+    allow_origins=[o.strip() for o in os.environ.get("GHOST_CORS_ORIGINS", "*").split(",") if o.strip()] or ["*"],   # set a comma list to restrict
+    allow_methods=["*"], allow_headers=["*"],
     expose_headers=["Last-Event-ID"])
 
 
@@ -123,10 +124,12 @@ def _load_sessions() -> dict:
 def _save_sessions(sessions: dict):
     try:
         serialisable = {k: {**v, "expires": v["expires"].isoformat()} for k,v in sessions.items()}
-        with open(SESSION_FILE, "w") as f:
+        fd = os.open(SESSION_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
             json.dump(serialisable, f)
-    except Exception:
-        pass
+        os.chmod(SESSION_FILE, 0o600)
+    except Exception as e:
+        log.error("session file save failed: %s", e)
 
 _SESSIONS: dict[str, dict] = {k: v for k, v in _load_sessions().items() if v.get("user_id")}   # sessions of the old tenancy.json login are dropped
 SESSION_TTL = timedelta(hours=8)
@@ -454,8 +457,9 @@ def msp_bulk_action(action: str, customer_ids: str, session=Depends(_verify_sess
         if cid not in known:
             results.append({"customer_id": cid, "status": "skipped", "reason": "unknown customer"})
             continue
-        results.append({"customer_id": cid, "status": "applied", "action": action})
-    log.info(f"[MSP bulk] {action} applied to {len(results)} clients by {session.get('username')}")
+        # No executor is wired up yet: the request is recorded only, nothing is applied to the tenant.
+        results.append({"customer_id": cid, "status": "not_executed", "action": action, "reason": "bulk actions are not implemented; nothing was applied"})
+    log.info(f"[MSP bulk] {action} requested for {len(results)} clients by {session.get('username')}; not executed")
     return {"action": action, "total_clients": len(results), "results": results}
 @app.get("/api/alerts")
 def get_alerts(limit: int = 100, session=Depends(_verify_session)):
@@ -487,7 +491,7 @@ def get_incidents(limit: int = 50, session=Depends(_verify_session)):
             return dashboard_queries.incidents_payload(conn, limit, tenant=_tenant)
     except Exception as ex:
         log.error(f"incidents error: {ex}")
-        return {"total": 0, "incidents": [], "error": str(ex)}
+        return {"total": 0, "incidents": [], "error": "incidents unavailable"}
 
 @app.get("/api/incidents/{incident_id}/explain")
 def explain_incident(incident_id: str, session=Depends(_verify_session)):
@@ -577,7 +581,8 @@ def get_endpoints(session=Depends(_verify_session)):
             for p in procs
         ]}
     except Exception as ex:
-        return {"total": 0, "endpoints": [], "error": str(ex)}
+        log.error(f"endpoints error: {ex}")
+        return {"total": 0, "endpoints": [], "error": "endpoints unavailable"}
 
 @app.get("/api/stats")
 def get_stats(session=Depends(_verify_session)):
@@ -589,6 +594,9 @@ def get_stats(session=Depends(_verify_session)):
             pipeline_stats = json.loads(r.read())
     except Exception:
         pipeline_stats = {}
+    _now = datetime.now(timezone.utc)
+    for _k in [k for k, v in _SESSIONS.items() if _now > v["expires"]]:      # expired sessions are not active
+        _SESSIONS.pop(_k, None)
     try:
         import dashboard_queries
         with _pg() as conn:
@@ -716,6 +724,9 @@ async def grant_consent(request: Request, session=Depends(_verify_session)):
     body = await request.json()
     authz.require_tenant(session, "users:manage")
     require_customer_access(_scope(session), body.get("customer_id") if isinstance(body, dict) else None)
+    missing = [k for k in ("customer_id", "entity", "purpose") if not isinstance(body.get(k), str) or not body.get(k)]
+    if missing:
+        raise HTTPException(400, "missing or invalid field(s): " + ", ".join(missing))
     return consent_store.grant(customer_id=body["customer_id"],
         entity=body["entity"], purpose=body["purpose"]).to_dict()
 
@@ -865,7 +876,8 @@ def pipeline_proxy(path: str, request: Request, session=Depends(_verify_session)
 
     except Exception as e:
 
-        raise HTTPException(status_code=502, detail=f"pipeline call failed: {e}")
+        log.error("pipeline call failed: %s", e)
+        raise HTTPException(status_code=502, detail="pipeline call failed")
 
 
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """
+LEGACY: targets the retired TCP pipeline on :9000. The supported agent is the Rust ghost-agent (gRPC to the gateway); this script is kept for reference only.
 Ghost IT — C19: LKRG Kernel Integrity Watcher
 Tails dmesg for LKRG kernel integrity events and forwards them to the
 Ghost IT pipeline as structured events. LKRG itself runs entirely in

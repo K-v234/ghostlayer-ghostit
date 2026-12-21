@@ -4,7 +4,7 @@ Trains 3-model ensemble on provenance graph data.
 Includes PGD adversarial training + synthetic C14 attack data.
 
 Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
-# STATUS: 100% — complete
+# STATUS: implemented; see README (weights random unless a trained .pt exists; not validated)
 """
 from __future__ import annotations
 import sys

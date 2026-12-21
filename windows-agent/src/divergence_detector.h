@@ -1,4 +1,4 @@
-// STATUS: 100% — header complete
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 // divergence_detector.h
 // GhostIT C9 — eBPF vs ETW Cross-Layer Divergence Detector
 // If eBPF and ETW disagree on any event within 50ms → HIGH alert (attacker tampering)

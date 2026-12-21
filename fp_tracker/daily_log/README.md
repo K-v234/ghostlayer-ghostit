@@ -3,7 +3,7 @@
 
 
 
-Started: 2026-07-12
+Started: 2026-08-15 (restart date; see fp_log.json start_date)
 
 Target: 60 consecutive days of real usage tracking
 

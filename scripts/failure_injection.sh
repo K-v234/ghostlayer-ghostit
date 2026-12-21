@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Failure injection on the running stack (Phase 8): stops one dependency at a time, starts it again and proves the pipeline recovers by itself.
 # Per test it prints: recovery time, empty 10 s ingest buckets during the outage, size of the catch-up burst, containers whose restart count changed.
-# Recovery means: 22 containers up, none unhealthy, no consumer group without members, dashboard health 200, events flowing.
+# Recovery means: 23 containers up, none unhealthy, no consumer group without members, dashboard health 200, events flowing.
 # Stops at the first test that does not recover (nothing is repaired automatically). Exit 0 only if every test recovered.
 # Usage: scripts/failure_injection.sh      (real outages on the live stack; GCRF should be in simulation)
 set -u
@@ -14,7 +14,7 @@ snap() { docker inspect -f '{{.Name}} {{.RestartCount}}' $(docker ps -aq) 2>/dev
 recovered() {
   local n u g d f
   n=$(docker ps -q | wc -l); u=$(docker ps -f health=unhealthy -q | wc -l)
-  [ "$n" = 22 ] && [ "$u" = 0 ] || return 1
+  [ "$n" = 23 ] && [ "$u" = 0 ] || return 1
   g=$(groups_missing); [ "$g" = 0 ] || return 1
   d=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8001/api/health); [ "$d" = 200 ] || return 1
   f=$(CH "SELECT count() FROM ghost_events WHERE received_dt > now() - INTERVAL 30 SECOND"); [ "${f:-0}" -gt 0 ] 2>/dev/null || return 1

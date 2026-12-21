@@ -117,7 +117,7 @@ def _imp():
 def main():
     logging.basicConfig(level=os.environ.get("GHOST_LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    os.environ.setdefault("GHOST_TOPIC_MAX_LAG", "0")      # this lane never sheds
+    os.environ["GHOST_TOPIC_MAX_LAG"] = "0"      # this lane never sheds (forced, not setdefault)
     TopicSource, to_pipeline_event, AlertPublisher = _imp()
     source = TopicSource.from_env(group="ghost-ransom-v1", offset_reset="latest")
     pub = AlertPublisher.from_env()

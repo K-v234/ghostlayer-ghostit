@@ -148,7 +148,9 @@ class GhostIsolationForest:
         """Score via ONNX runtime if available — faster, signed model."""
         try:
             import sys
-            sys.path.insert(0, '/home/keerthivahanan/ghostlayer')
+            _root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            if _root not in sys.path:
+                sys.path.insert(0, _root)
             from inference.runtime import GhostONNXRuntime
             if not hasattr(self, '_onnx_runtime'):
                 self._onnx_runtime = GhostONNXRuntime(os.environ.get("GHOST_ONNX_MODEL", "isolation_forest"))

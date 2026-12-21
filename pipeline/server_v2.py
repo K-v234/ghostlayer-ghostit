@@ -666,7 +666,8 @@ def insert_batch(events):
     enriched = enrich_batch(events)
     try:
         import sys as _sys_pr
-        _sys_pr.path.insert(0, "/app/causal-engine")
+        if "/app/causal-engine" not in _sys_pr.path:
+            _sys_pr.path.insert(0, "/app/causal-engine")
         try:
             from path_router import classify_event
         except ImportError:
@@ -1274,7 +1275,8 @@ def threat_mesh_broadcast(origin_deployment: str, fingerprint: str, tactic: str,
     tier-2+ decision anywhere in the fleet.
     """
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from threat_mesh import ThreatMesh
     except ImportError:
@@ -1291,7 +1293,8 @@ def threat_mesh_check(comm: str, resource: str):
     what ANY OTHER connected deployment already confirmed, before its
     own local pillars would independently figure it out."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from threat_mesh import ThreatMesh
     except ImportError:
@@ -1310,7 +1313,8 @@ def _behavioral_dna():
         with _DNA_LOCK:
             if _DNA_SINGLETON is None:
                 import sys as _sys
-                _sys.path.insert(0, "/app/causal-engine")
+                if "/app/causal-engine" not in _sys.path:
+                    _sys.path.insert(0, "/app/causal-engine")
                 try:
                     from behavioral_dna import BehavioralDNA
                 except ImportError:
@@ -1354,7 +1358,8 @@ def dna_observe(comm: str, parent_comm: str, event_type: str, path: str = ""):
     """Record a real behavioral observation, building this comm's
     trusted profile from genuine local activity."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from behavioral_dna import BehavioralDNA
     except ImportError:
@@ -1365,7 +1370,8 @@ def dna_observe(comm: str, parent_comm: str, event_type: str, path: str = ""):
 @app.get("/insurance-report")
 def insurance_report():
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from insurance_report import generate_readiness_report
     except ImportError:
@@ -1379,7 +1385,8 @@ def insurance_report():
 @app.get("/guided-action/{rule_id}")
 def guided_action(rule_id: str, score: float = Query(0)):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from guided_response import get_guided_action
     except ImportError:
@@ -1389,7 +1396,8 @@ def guided_action(rule_id: str, score: float = Query(0)):
 @app.get("/identity-risk")
 def identity_risk(username: str, login_hour: int, is_new_device: bool = Query(False), mfa_used: bool = Query(True)):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from identity_correlation import score_login_anomaly
         from cortex import Cortex, CortexContribution
@@ -1408,7 +1416,8 @@ def identity_risk(username: str, login_hour: int, is_new_device: bool = Query(Fa
 @app.post("/rollback")
 def rollback(affected_paths: str):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from ransomware_rollback import rollback_from_ransomware
     except ImportError:
@@ -1450,7 +1459,8 @@ def deception_inject(entity_id: str, context_hint: str, cortex_score: float):
     suspicious entity -- actively wastes attacker reconnaissance
     effort rather than just passively detecting."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from active_deception import ActiveDeception
     except ImportError:
@@ -1466,7 +1476,8 @@ def explain_entity(pid: int):
     process suspicious,' explained the way a human analyst would.
     """
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     for mod_name in ["cortex", "temporal_memory", "threat_mesh",
                        "behavioral_dna", "autonomous_response", "explainability_engine"]:
         pass
@@ -1503,7 +1514,8 @@ def threat_mesh_signals(limit: int = Query(50, ge=1, le=200)):
     """All currently active mesh immunity signals -- the real,
     live 'collective knowledge' every connected deployment shares."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from threat_mesh import ThreatMesh
     except ImportError:
@@ -1518,7 +1530,8 @@ def autonomous_response_history(entity_id: str = Query(None), limit: int = Query
     contributing pillars, reasoning, tier, and whether it was actually
     executed or just simulated."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from autonomous_response import AutonomousResponseEngine
     except ImportError:
@@ -1536,7 +1549,8 @@ def predict_next(tactic: str):
     reactive into genuinely anticipatory.
     """
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from predictive_inference import predict_next_tactics
     except ImportError:
@@ -1555,7 +1569,8 @@ def _adaptive_thresholds():
         with _AT_LOCK:
             if _AT_SINGLETON is None:
                 import sys as _sys
-                _sys.path.insert(0, "/app/causal-engine")
+                if "/app/causal-engine" not in _sys.path:
+                    _sys.path.insert(0, "/app/causal-engine")
                 try:
                     from adaptive_thresholds import AdaptiveThresholds
                 except ImportError:
@@ -1571,7 +1586,8 @@ def adaptive_threshold_observe(pillar: str, score: float):
     -- same single-writer-via-pipeline pattern as Cortex/temporal
     memory."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from adaptive_thresholds import AdaptiveThresholds
     except ImportError:
@@ -1598,7 +1614,8 @@ def adaptive_threshold_get(pillar: str):
     """Current, locally-calibrated threshold for a pillar, based on
     this deployment's own observed activity distribution."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from adaptive_thresholds import AdaptiveThresholds
     except ImportError:
@@ -1610,7 +1627,8 @@ def temporal_memory_sighting(host: str, comm: str, resource: str, pillar: str, r
     """HTTP-based sighting recorder for Temporal Attack-Graph Memory --
     same single-writer-via-pipeline pattern as /cortex/contribute."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from temporal_memory import TemporalMemory
     except ImportError:
@@ -1625,7 +1643,8 @@ def temporal_memory_recurring(min_count: int = Query(2, ge=1), limit: int = Quer
     multiple times, possibly days apart, indicating a returning
     actor rather than isolated unrelated events."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from temporal_memory import TemporalMemory
     except ImportError:
@@ -1796,7 +1815,8 @@ def _cortex_singleton():
             if _CORTEX_SINGLETON is None:
                 import sys as _sys
                 if "/app/causal-engine" not in _sys.path:
-                    _sys.path.insert(0, "/app/causal-engine")
+                    if "/app/causal-engine" not in _sys.path:
+                        _sys.path.insert(0, "/app/causal-engine")
                 try:
                     from cortex import Cortex
                 except ImportError:
@@ -1840,7 +1860,8 @@ def cortex_contribute(pid: int, pillar: str, reason: str, entity: str = ""):
 @app.post("/worldmodel/observe")
 def worldmodel_observe(entity_id: str, host: str, comm: str, parent_id: str = Query(None), event_type: str = Query("")):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from world_model import WorldModel
     except ImportError:
@@ -1851,7 +1872,8 @@ def worldmodel_observe(entity_id: str, host: str, comm: str, parent_id: str = Qu
 @app.get("/worldmodel/blast-radius/{entity_id}")
 def worldmodel_blast_radius(entity_id: str):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from world_model import WorldModel
     except ImportError:
@@ -1861,7 +1883,8 @@ def worldmodel_blast_radius(entity_id: str):
 @app.post("/governor/evaluate")
 def governor_evaluate(proposed_tier: int, proposed_action: str, entity_id: str, false_positive_history_count: int = Query(0)):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from world_model import WorldModel
         from safety_governor import govern
@@ -1875,7 +1898,8 @@ def governor_evaluate(proposed_tier: int, proposed_action: str, entity_id: str, 
 @app.post("/replay/record")
 def replay_record(incident_id: str, entity_id: str, event_type: str, description: str, pillar: str = Query("")):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from attack_replay import AttackReplay
     except ImportError:
@@ -1902,7 +1926,8 @@ def replay_record(incident_id: str, entity_id: str, event_type: str, description
 @app.get("/replay/{incident_id}")
 def replay_get(incident_id: str):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from attack_replay import AttackReplay
     except ImportError:
@@ -1913,7 +1938,8 @@ def replay_get(incident_id: str):
 @app.get("/replay/{incident_id}/what-if/{sequence_num}")
 def replay_what_if(incident_id: str, sequence_num: int):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from attack_replay import AttackReplay
     except ImportError:
@@ -1923,7 +1949,8 @@ def replay_what_if(incident_id: str, sequence_num: int):
 @app.post("/contradiction/check")
 def contradiction_check(pillar_beliefs: str):
     import sys as _sys, json as _json
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from contradiction_engine import detect_contradiction
     except ImportError:
@@ -1934,7 +1961,8 @@ def contradiction_check(pillar_beliefs: str):
 @app.post("/intent/infer")
 def intent_infer(observed_stages: str):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from intent_engine import infer_intent
     except ImportError:
@@ -1945,7 +1973,8 @@ def intent_infer(observed_stages: str):
 @app.get("/curiosity/evaluate")
 def curiosity_evaluate(entity_id: str, comm: str, cortex_score: float, distinct_pillars: int = Query(1)):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from curiosity_engine import should_investigate, build_investigation_plan
     except ImportError:
@@ -1957,7 +1986,8 @@ def curiosity_evaluate(entity_id: str, comm: str, cortex_score: float, distinct_
 @app.post("/simulation/check-trajectory")
 def simulation_check(predicted: str, observed: str):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from simulation_engine import check_trajectory_match
     except ImportError:
@@ -1969,7 +1999,8 @@ def simulation_check(predicted: str, observed: str):
 @app.post("/evolution/record-outcome")
 def evolution_record(pillar: str, outcome: str):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from self_evolving_architecture import SelfEvolvingArchitecture
     except ImportError:
@@ -1980,7 +2011,8 @@ def evolution_record(pillar: str, outcome: str):
 @app.post("/evolution/generate-recommendation")
 def evolution_recommend(pillar: str, current_weight: float):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from self_evolving_architecture import SelfEvolvingArchitecture
     except ImportError:
@@ -1990,7 +2022,8 @@ def evolution_recommend(pillar: str, current_weight: float):
 @app.post("/evolution/approve/{recommendation_id}")
 def evolution_approve(recommendation_id: str, reviewed_by: str):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from self_evolving_architecture import SelfEvolvingArchitecture
     except ImportError:
@@ -2000,7 +2033,8 @@ def evolution_approve(recommendation_id: str, reviewed_by: str):
 @app.get("/path-router/classify")
 def path_router_classify(event_type: str = Query(""), rule_id: str = Query(""), score: float = Query(0)):
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from path_router import classify_event
     except ImportError:
@@ -2017,7 +2051,8 @@ def get_cortex_score(pid: int):
     just whether any single pillar's threshold fired.'
     """
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from cortex import Cortex
     except ImportError:
@@ -2030,7 +2065,8 @@ def get_cortex_top(limit: int = Query(20, ge=1, le=100)):
     """Top currently-most-suspicious entities per the Cortex's live
     fused scoring -- a real-time 'watch this' priority queue."""
     import sys as _sys
-    _sys.path.insert(0, "/app/causal-engine")
+    if "/app/causal-engine" not in _sys.path:
+        _sys.path.insert(0, "/app/causal-engine")
     try:
         from cortex import Cortex
     except ImportError:

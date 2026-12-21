@@ -1,4 +1,4 @@
-// STATUS: 100% — ML-KEM-768 encapsulate/decapsulate via liboqs
+// STATUS: implemented, not production-validated (built in CI only; prototype, see README)
 // pqcrypto/src/kem.rs
 // GhostIT C11 — ML-KEM-768 (CRYSTALS-Kyber) Key Encapsulation
 // NIST PQC Standard 2024 — quantum-resistant key exchange
@@ -23,7 +23,8 @@ pub struct KemKeyPair {
     pub secret_key:  Vec<u8>,
 }
 
-/// ML-KEM-768 wrapper around liboqs
+/// Kyber768 wrapper around liboqs. NOTE: this is the pre-standard Kyber768 algorithm, not FIPS 203 ML-KEM-768
+/// (the names are used interchangeably in this crate); the two are not interoperable.
 pub struct MlKem768 {
     kem: Kem,
 }

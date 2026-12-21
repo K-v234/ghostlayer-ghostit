@@ -65,11 +65,11 @@ log = logging.getLogger(__name__)
 
 AUTH_LOG_PATH = os.environ.get("GHOST_AUTH_LOG", "/var/log/auth.log")
 
-PIPELINE_HOST = os.environ.get("GHOST_PIPELINE_HOST", "13.205.24.55")
+PIPELINE_HOST = os.environ.get("GHOST_PIPELINE_HOST", "")
 
 PIPELINE_PORT = int(os.environ.get("GHOST_PIPELINE_PORT", "9443"))
 
-API_KEY = os.environ.get("GHOST_API_KEY", "e5fc9ef08eb9a71509e7420ea42cf8577f10da26b43d8a71")
+API_KEY = os.environ.get("GHOST_API_KEY", "")
 
 
 
@@ -200,6 +200,14 @@ def tail_auth_log():
 
 
 if __name__ == "__main__":
+
+    _missing = [n for n, v in (("GHOST_PIPELINE_HOST", PIPELINE_HOST), ("GHOST_API_KEY", API_KEY)) if not v]
+
+    if _missing:
+
+        log.error("required environment variable(s) not set: %s", ", ".join(_missing))
+
+        raise SystemExit(f"auth_watcher: set {', '.join(_missing)} before starting")
 
     while True:
 

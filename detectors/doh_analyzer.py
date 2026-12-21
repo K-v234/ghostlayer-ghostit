@@ -48,7 +48,7 @@ class DoHBehavioralAnalyzer:
     MAX_NORMAL_PAYLOAD   = 512  # bytes — normal DoH query is small
 
     def __init__(self):
-        self._flow_history: Dict[str, list] = {}  # dst_ip → [timestamps]
+        self._flow_history: Dict[tuple, list] = {}  # (src_ip, dst_ip) → [timestamps]
 
     def is_doh_flow(self, flow: NetworkFlow) -> bool:
         """Check if flow looks like DoH (HTTPS to DNS resolver)."""
@@ -69,13 +69,15 @@ class DoHBehavioralAnalyzer:
                 )
 
         # Check 2: High frequency to DoH resolver
-        if flow.dst_ip in DOH_WHITELIST:
+        # DoH is HTTPS on 443: plain DNS (53) to the same resolvers is normal and must not count.
+        if flow.dst_ip in DOH_WHITELIST and flow.dst_port == 443:
             now = time.time()
-            history = self._flow_history.get(flow.dst_ip, [])
+            hkey = (flow.src_ip or "", flow.dst_ip)   # per endpoint, not global
+            history = self._flow_history.get(hkey, [])
             # Keep only last 60 seconds
             history = [t for t in history if now - t < 60]
             history.append(now)
-            self._flow_history[flow.dst_ip] = history
+            self._flow_history[hkey] = history
 
             if len(history) > self.MAX_NORMAL_CONN_RATE:
                 return DoHAlert(
@@ -86,7 +88,7 @@ class DoHBehavioralAnalyzer:
                 )
 
         # Check 3: Unusually large DoH payload (possible data exfil)
-        if flow.dst_ip in DOH_WHITELIST and flow.bytes_out > self.MAX_NORMAL_PAYLOAD * 10:
+        if flow.dst_ip in DOH_WHITELIST and flow.dst_port == 443 and flow.bytes_out > self.MAX_NORMAL_PAYLOAD * 10:
             return DoHAlert(
                 severity="HIGH",
                 dst_ip=flow.dst_ip,

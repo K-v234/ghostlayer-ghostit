@@ -17,11 +17,15 @@ log = logging.getLogger(__name__)
 IN_ACCESS      = 0x00000001   # File read
 IN_MODIFY      = 0x00000002   # File modified
 IN_OPEN        = 0x00000020   # File opened
-IN_CLOSE_READ  = 0x00000008   # File closed after read
-IN_CLOSE_WRITE = 0x00000010   # File closed after write
+# Kernel values: IN_CLOSE_WRITE=0x08 (closed after being opened for writing),
+# IN_CLOSE_NOWRITE=0x10 (closed after being opened read-only).
+IN_CLOSE_WRITE   = 0x00000008   # File closed after write
+IN_CLOSE_NOWRITE = 0x00000010   # File closed after read-only open
+IN_CLOSE_READ    = IN_CLOSE_NOWRITE  # backwards-compatible alias
 IN_DELETE_SELF = 0x00000400   # Canary file deleted
 
-WATCH_FLAGS = IN_ACCESS | IN_OPEN | IN_MODIFY | IN_CLOSE_READ | IN_CLOSE_WRITE
+WATCH_FLAGS = (IN_ACCESS | IN_OPEN | IN_MODIFY | IN_CLOSE_NOWRITE |
+               IN_CLOSE_WRITE | IN_DELETE_SELF)
 
 EVENT_STRUCT = "iIII"
 EVENT_SIZE   = struct.calcsize(EVENT_STRUCT)

@@ -1,5 +1,6 @@
 """Small input guards for API routes that take free-form JSON."""
 
+import logging
 import re
 
 MAX_WEBHOOK_BYTES = 256 * 1024
@@ -44,7 +45,11 @@ def tenant_alert_filter(tenant, machine_ids, cap=500):
     t = sql_literal(tenant)
     if t is None:
         return None
-    ids = [q for q in (sql_literal(m) for m in sorted(machine_ids)[:cap]) if q]
+    all_ids = sorted(machine_ids)
+    ids = [q for q in (sql_literal(m) for m in all_ids[:cap]) if q]
+    if len(all_ids) > cap or len(ids) < len(all_ids[:cap]):
+        logging.getLogger("safe_input").warning("tenant_alert_filter: %d endpoint ids, %d usable (cap %d); untagged alerts of the rest are not shown",
+                                                len(all_ids), len(ids), cap)
     if ids:
         return " AND (customer_id = %s OR (customer_id = '' AND machine_id IN (%s)))" % (t, ", ".join(ids))
     return " AND customer_id = %s" % t

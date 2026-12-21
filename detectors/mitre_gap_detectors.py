@@ -28,7 +28,7 @@ T1059_PATTERNS = ["powershell -enc", "powershell -encodedcommand", "python3 -c",
 # Real, genuine T1055 indicators -- real process-injection syscalls,
 # not the syscalls themselves (kernel-level) but real userspace tool
 # signatures commonly used to perform injection
-T1055_TOOLS = ["ptrace", "process_vm_writev", "gdb -p", "/proc/", "LD_PRELOAD="]
+T1055_TOOLS = ["ptrace", "process_vm_writev", "gdb -p", "/proc/self/mem", "LD_PRELOAD="]
 
 # Real, genuine T1547 patterns -- real, common Linux persistence
 # locations attackers plant themselves in

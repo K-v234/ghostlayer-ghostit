@@ -80,5 +80,6 @@ std::string serialize_event(const ghost_event_t& evt) {
     if (evt.dst_ip != 0)   j["daddr"]    = ip_to_str(evt.dst_ip);
     if (evt.dst_port != 0) j["dport"]    = evt.dst_port;
     if (evt.src_port != 0) j["sport"]    = evt.src_port;
-    return j.dump();
+    // replace invalid UTF-8 (e.g. a path cut mid-character at the 55-byte limit) instead of throwing
+    return j.dump(-1, ' ', false, json::error_handler_t::replace);
 }

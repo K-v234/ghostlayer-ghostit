@@ -43,6 +43,10 @@ def _behavioral_features():
     return mod.BEHAVIORAL_FEATURES
 
 
+# Records where the last training matrix came from, so the audit metadata can say so honestly.
+_DATA_SOURCE = {"value": "unknown"}
+
+
 def load_training_data() -> np.ndarray:
     """
     Load real behavioral feature vectors from DuckDB.
@@ -70,6 +74,7 @@ def load_training_data() -> np.ndarray:
 
     if len(real_samples) >= MIN_REAL_SAMPLES:
         log.info(f"Using {len(real_samples)} real behavioral samples")
+        _DATA_SOURCE["value"] = "real"
         return np.array(real_samples, dtype=np.float32)
 
     # Fall back to synthetic data
@@ -77,6 +82,7 @@ def load_training_data() -> np.ndarray:
         f"Insufficient real data ({len(real_samples)} < {MIN_REAL_SAMPLES})"
         f" — using synthetic bootstrap data"
     )
+    _DATA_SOURCE["value"] = "synthetic"
     return _generate_synthetic_data()
 
 
@@ -136,6 +142,7 @@ def save_training_metadata(X: np.ndarray, output_dir: str):
         "n_features":    int(X.shape[1]),
         "data_sha256":   hashlib.sha256(X.tobytes()).hexdigest(),
         "version":       "0.1.0",
+        "data_source":   _DATA_SOURCE["value"],   # "real" | "synthetic" | "unknown"
     }
     path = os.path.join(output_dir, "training_metadata.json")
     with open(path, "w") as f:

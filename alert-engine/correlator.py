@@ -1,5 +1,5 @@
 # STATUS: 100% — alert fusion, 15-min fast window, 4-hour APT window, confidence
-#                scoring, suppression rules, MITRE tagging, DuckDB persistence,
+#                scoring, suppression rules, MITRE tagging, PostgreSQL persistence,
 #                C14/C3 duplicate suppression, pipeline JSON output
 # alert-engine/correlator.py
 # GhostIT C17 — Alert Correlation Engine
@@ -178,16 +178,23 @@ class AlertCorrelator:
 
     def _expiry_loop(self):
         import time
+        import logging
         while self._running:
             time.sleep(60)
-            now=now_utc()
-            with self._lock:
-                for k,bs in list(self._buckets.items()):
-                    exp=[b for b in bs if b.is_expired(now)]
-                    self._buckets[k]=[b for b in bs if not b.is_expired(now)]
-                    for b in exp:
-                        i=b.to_incident();i.closed=True
-                        self._store.save_incident(i);self._store.close_incident(i.incident_id)
+            try:
+                now=now_utc()
+                with self._lock:
+                    for k,bs in list(self._buckets.items()):
+                        exp=[b for b in bs if b.is_expired(now)]
+                        self._buckets[k]=[b for b in bs if not b.is_expired(now)]
+                        for b in exp:
+                            try:
+                                i=b.to_incident();i.closed=True
+                                self._store.save_incident(i);self._store.close_incident(i.incident_id)
+                            except Exception as ex:   # store outage must not kill auto-closing for the process lifetime
+                                logging.getLogger(__name__).warning("incident close failed (will not retry): %s", ex)
+            except Exception as ex:
+                logging.getLogger(__name__).error("expiry loop error: %s", ex)
 
     def _flush_all(self):
         with self._lock:

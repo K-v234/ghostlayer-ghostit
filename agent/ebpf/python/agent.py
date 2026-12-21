@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
 Ghost IT Agent — Pipeline Forwarder v3
+LEGACY: targets the retired TCP pipeline on :9000. The supported agent is the Rust ghost-agent (gRPC to the gateway); this script is kept for reference/dry-run only.
 - Scored + filtered events
 - Time-based flush (every 5s) + size-based flush (every N events)
 - Auto-reconnect on pipeline disconnect

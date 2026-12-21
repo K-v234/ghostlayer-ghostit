@@ -266,4 +266,13 @@ class ErasureAPI:
         return ErasureRecord(**row) if row else None
 
 
-erasure_api = ErasureAPI()
+_singleton = None
+
+def __getattr__(name):
+    """Lazy singleton: no DB connection/migration at import time."""
+    global _singleton
+    if name == "erasure_api":
+        if _singleton is None:
+            _singleton = ErasureAPI()
+        return _singleton
+    raise AttributeError(name)

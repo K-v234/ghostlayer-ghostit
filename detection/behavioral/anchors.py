@@ -47,7 +47,7 @@ UNIVERSAL_INVARIANTS = [
         name      = "no_exec_from_tmp",
         check     = lambda e: (
             e.get("type") == "exec" and
-            (e.get("path") or "").startswith("/tmp/")
+            (e.get("path") or e.get("file") or "").startswith("/tmp/")
         ),
         rationale = "Executable loaded from /tmp — malware staging",
     ),
@@ -55,7 +55,7 @@ UNIVERSAL_INVARIANTS = [
         name      = "no_exec_from_dev_shm",
         check     = lambda e: (
             e.get("type") == "exec" and
-            (e.get("path") or "").startswith("/dev/shm/")
+            (e.get("path") or e.get("file") or "").startswith("/dev/shm/")
         ),
         rationale = "Executable loaded from /dev/shm — fileless malware",
     ),

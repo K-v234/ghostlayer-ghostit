@@ -1,7 +1,7 @@
 # STATUS: 100% — India data residency enforcement, foreign IP detection, audit log
 # compliance/residency_enforcer.py
 # GhostIT C12 — DPDP Data Residency Enforcer
-# Ensures all telemetry stays within India — blocks/alerts on foreign data flows
+# Detects and LOGS foreign data flows (does not block them). CIDR list is a small hand-picked subset.
 # Ghost Layer Technologies · Chennai · June 2026
 
 import os
@@ -50,10 +50,24 @@ def _cidr_contains(cidr: str, ip_int: int) -> bool:
         return False
 
 def is_india_ip(ip: str) -> bool:
-    """Return True if IP is within India cloud or on-premises ranges."""
+    """Return True if IP is within India cloud or on-premises ranges.
+
+    No destination at all counts as local. A non-empty address that cannot be
+    verified (unparseable, or a global IPv6 address -- no IPv6 India ranges are
+    configured) is NOT assumed to be India: it is reported as foreign/unverified.
+    """
     if not ip or ip in ("None", "null"): return True  # no dest = local
-    ip_int = _ip_to_int(ip)
-    if ip_int == 0: return True  # unparseable = treat as local
+    import ipaddress
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return False
+    if addr.version == 6:
+        if addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        else:
+            return addr.is_loopback or addr.is_private or addr.is_link_local
+    ip_int = int(addr)
     return any(_cidr_contains(cidr, ip_int) for cidr in INDIA_CIDRS)
 
 def check_event(event: dict) -> Optional[dict]:

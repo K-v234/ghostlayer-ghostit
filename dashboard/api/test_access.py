@@ -31,7 +31,7 @@ class T(unittest.TestCase):
     @classmethod
     def setUpClass(c):
         app = FastAPI()
-        app.include_router(ghostcore.build_router(verify, PG, lambda n: list(ALERTS), lambda r, t: authz.filter_alerts(r, t, set()), poll=0.01, ch=object()))
+        app.include_router(ghostcore.build_router(verify, PG, lambda n, t=None: list(ALERTS), lambda r, t: authz.filter_alerts(r, t, set()), poll=0.01, ch=object()))
         c.c = TestClient(app)
     def g(s, p, who): return s.c.get(p, headers={"Authorization": "Bearer " + who})
     def test_deny(s):

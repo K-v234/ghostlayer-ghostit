@@ -66,7 +66,8 @@ class ProvenanceStore:
         except Exception as e:
             log.error(f"Failed to save node {node_id}: {e}")
 
-    def save_edge(self, src_id: str, dst_id: str, etype: str, ts: float, attrs: dict = {}):
+    def save_edge(self, src_id: str, dst_id: str, etype: str, ts: float, attrs: dict | None = None):
+        attrs = attrs or {}
         edge_id = f"{src_id}:{etype}:{dst_id}:{ts}"
         try:
             self.conn.execute("""

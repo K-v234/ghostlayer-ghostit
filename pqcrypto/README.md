@@ -1,6 +1,6 @@
 # C11: Post-Quantum Cryptography
 Owner: Dakshin
-# STATUS: 0% — folder created
+# STATUS: experimental prototype; not used by the agent or gateway (only CI builds it)
 
 ## Files to create:
 - src/kem.rs

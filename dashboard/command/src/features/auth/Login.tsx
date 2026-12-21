@@ -4,7 +4,7 @@ import { useSession } from "../../stores/session";
 
 export function Login() {
   const setToken = useSession((s) => s.setToken);
-  const [user, setUser] = useState("admin"); const [pass, setPass] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  const [user, setUser] = useState(""); const [pass, setPass] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setBusy(true); setErr("");
     try { setToken(await login(user, pass)); } catch (x) { setErr((x as Error).message); } finally { setBusy(false); }

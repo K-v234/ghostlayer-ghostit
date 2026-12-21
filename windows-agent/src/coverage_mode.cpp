@@ -1,4 +1,4 @@
-// STATUS: 100% — RtlGetVersion detection, Full/Standard coverage classification,
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 //                dashboard badge string, JSON heartbeat payload
 // coverage_mode.cpp
 // GhostIT C9 — Windows Version Detection + Coverage Mode

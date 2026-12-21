@@ -6,11 +6,12 @@ repeatedly (every 1s) for a real window right after, to catch the
 result before the volatile hot buffer evicts it under heavy real
 background load.
 """
+import os
 import subprocess
 import time
 import requests
 
-PIPELINE = "http://13.205.24.55:8000"
+PIPELINE = os.environ.get("GHOST_PIPELINE_URL", "http://127.0.0.1:8000")
 
 
 def main():

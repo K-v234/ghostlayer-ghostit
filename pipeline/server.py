@@ -432,7 +432,7 @@ def events_file_opens(
         q = """
             SELECT id, ts, received_at, pid, uid, comm, type, score, alert,
                    reasons, file, args, daddr, dport, dpdp_pii_flag
-            FROM ghost_events
+            FROM events
             WHERE type = 'open'
               AND file LIKE ?
               AND id > ?

@@ -36,7 +36,7 @@ def _make_tracer_id(seed: str) -> str:
     letting Ghost IT correlate "this exact fake record" back to
     "this exact real attacker interaction" if it ever resurfaces.
     """
-    return hashlib.sha256(f"{seed}:{time.time()}".encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{seed}".encode()).hexdigest()[:16]
 
 
 def generate_fake_employee_record(session_id: str) -> PoisonedRecord:

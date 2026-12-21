@@ -1,4 +1,4 @@
-// STATUS: 100% — SCM registration, LOCAL SYSTEM service, watchdog auto-restart,
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 //                component orchestration, install/uninstall, interactive debug mode
 // ghost_windows_service.cpp
 // GhostIT C9 — Windows Service Wrapper + Watchdog
@@ -8,7 +8,7 @@
 //   SCM starts GhostITAgent as LOCAL SYSTEM on boot.
 //   service_main() initialises all C9 components in order:
 //     1. CoverageMode  — detect Win10 vs Win11, set eBPF/ETW flags
-//     2. PipelineForwarder — connect to Ubuntu 192.168.88.131:9000
+//     2. PipelineForwarder — connect to the sidecar (TCP, JSON lines)
 //     3. EtwProvider   — start ETW-TI session (needs SeSecurityPrivilege = LOCAL SYSTEM)
 //     4. DivergenceDetector — start cross-layer comparison
 //   Watchdog thread checks all components every 10s and restarts any that died.
@@ -410,8 +410,12 @@ void GhostWindowsService::on_ghost_event(const ghost_event_t& evt)
 
     // Serialize and forward to Ubuntu pipeline
     if (pipeline_) {
-        std::string json = serialize_event(evt);
-        pipeline_->send_event(json);
+        try {
+            std::string json = serialize_event(evt);
+            pipeline_->send_event(json);
+        } catch (const std::exception& ex) {
+            std::cerr << "[GhostIT SVC] event dropped, serialize failed: " << ex.what() << "\n";
+        }
     }
 }
 

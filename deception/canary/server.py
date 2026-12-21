@@ -25,7 +25,6 @@ from tokens  import (TokenRegistry, generate_fake_aws_key,
                      generate_fake_aws_secret, generate_fake_db_password,
                      generate_fake_api_key, generate_fake_ssh_key)
 from alerts  import AlertForwarder, CanaryAlert
-from pid_whitelist import whitelist as _pid_whitelist
 import time as _time
 from watcher import FileCanaryWatcher
 
@@ -46,11 +45,14 @@ CANARY_DIR = "/var/lib/ghostit/canary"
 
 
 class CanaryServer:
+    DEDUPE_WINDOW_S = 2.0
+
     def __init__(self, http_port: int):
         self.http_port     = http_port
         self.registry      = TokenRegistry()
         self.forwarder     = AlertForwarder()
         self.watcher       = FileCanaryWatcher(self._on_file_hit)
+        self._last_alert: dict = {}
         self._startup_time = _time.time()  # Suppress alerts for 10s after startup
 
     def _on_file_hit(self, filepath: str, event_type: str, pid: int = 0, comm: str = 'unknown'):
@@ -58,19 +60,20 @@ class CanaryServer:
         # Suppress self-trigger: ignore hits within 30s of startup
         if _time.time() - self._startup_time < 30.0:
             return
-        # Suppress known OS telemetry processes
-        WHITELISTED_PROCS = {"ubuntu-insights", "ubuntu-insigh", "updatedb", "locate", "mlocate"}
-        import subprocess as _sp
-        try:
-            # Check recent processes for known scanners
-            pass  # Process name not available via inotify — handled by startup window
-        except Exception:
-            pass
         # Whitelist known safe processes
         WHITELISTED_PROCS = {"ubuntu-insights", "ubuntu-insigh", "updatedb",
                               "locate", "mlocate", "systemd", "snapd", "aide"}
         if comm in WHITELISTED_PROCS:
             return
+
+        # Dedupe: one access raises several inotify flags (open/access/close);
+        # send one alert per file per window. Deletion always alerts.
+        now = _time.time()
+        if event_type != "file_deleted":
+            last = self._last_alert.get(filepath, 0.0)
+            if now - last < self.DEDUPE_WINDOW_S:
+                return
+        self._last_alert[filepath] = now
 
         token = self.registry.lookup_value(filepath)
         if not token:

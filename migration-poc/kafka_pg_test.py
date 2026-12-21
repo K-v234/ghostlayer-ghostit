@@ -6,12 +6,13 @@ proving the migration mechanism works correctly, using the exact
 same real event schema as the current production pipeline.
 """
 import json
+import os
 import time
 import psycopg2
 from kafka import KafkaProducer, KafkaConsumer
 
 KAFKA_BOOTSTRAP = "localhost:9092"
-PG_DSN = "dbname=ghostit_events user=ghostit password=ghostit-poc-2026 host=localhost port=5432"
+PG_DSN = "dbname=ghostit_events user=ghostit password=%s host=localhost port=5432" % os.environ["POC_PG_PASSWORD"]  # set POC_PG_PASSWORD; no default
 TOPIC = "ghostit-events-poc"
 
 

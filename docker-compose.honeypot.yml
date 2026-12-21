@@ -17,7 +17,7 @@ services:
       - "2222:2222"
     environment:
       GHOST_BROKERS: redpanda:9092
-      GHOST_DECEPTION_TENANT: customer-test-001
+      GHOST_DECEPTION_TENANT: ${GHOST_DECEPTION_TENANT:-customer-test-001}
       GHOST_ALERT_SPOOL: /spool/honeypot_alert_spool.jsonl
       HONEYPOT_PORT: "2222"
     volumes:

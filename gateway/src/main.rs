@@ -200,7 +200,20 @@ pub struct AgentIdentity {
     pub uri: String,
 }
 
-const URI_PREFIX: &str = "spiffe://ghostit.local/tenant/";
+/// Identity URI prefix. The trust domain defaults to ghostit.local and can be set with GHOST_GW_TRUST_DOMAIN
+/// (match the agent control client's GHOST_CTL_TRUST_DOMAIN).
+fn uri_prefix() -> &'static str {
+    static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    P.get_or_init(|| {
+        let d = std::env::var("GHOST_GW_TRUST_DOMAIN").ok().filter(|d| valid_name(d)).unwrap_or_else(|| "ghostit.local".to_string());
+        format!("spiffe://{}/tenant/", d)
+    })
+}
+
+/// A client may not move its replay window forward by more than this in one batch, and no sequence may exceed
+/// MAX_SEQUENCE: otherwise one huge value would make the gateway drop every later event of that boot as a duplicate.
+const MAX_SEQ_JUMP: u64 = 1 << 32;
+const MAX_SEQUENCE: u64 = 1 << 62;
 
 fn valid_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
@@ -222,7 +235,7 @@ pub fn identity_from_der(der: &[u8]) -> Result<AgentIdentity, String> {
         .ok_or("certificate has no subject alternative name")?;
     for name in &san.value.general_names {
         if let GeneralName::URI(uri) = name {
-            if let Some(rest) = uri.strip_prefix(URI_PREFIX) {
+            if let Some(rest) = uri.strip_prefix(uri_prefix()) {
                 if let Some((tenant, endpoint)) = rest.split_once("/endpoint/") {
                     if valid_name(tenant) && valid_name(endpoint) {
                         return Ok(AgentIdentity {
@@ -336,6 +349,8 @@ pub struct Gateway {
     cfg: Config,
     /// "tenant/endpoint" -> (boot_id, highest durable sequence). One entry per endpoint.
     seen: Mutex<HashMap<String, (String, u64)>>,
+    /// One async lock per endpoint: serialises check -> publish -> advance so concurrent batches cannot both publish.
+    endpoint_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     inflight: Semaphore,
     pub stats: Arc<Stats>,
     pub otel: Option<Arc<otel::Otel>>,
@@ -345,7 +360,7 @@ pub struct Gateway {
 impl Gateway {
     pub fn new(publisher: Arc<dyn Publisher>, cfg: Config) -> Self {
         let inflight = Semaphore::new(cfg.max_inflight);
-        Self { publisher, cfg, seen: Mutex::new(HashMap::new()), inflight, stats: Arc::new(Stats::default()), otel: None, revoked: Arc::new(revoked::Revocations::none()) }
+        Self { publisher, cfg, seen: Mutex::new(HashMap::new()), endpoint_locks: Mutex::new(HashMap::new()), inflight, stats: Arc::new(Stats::default()), otel: None, revoked: Arc::new(revoked::Revocations::none()) }
     }
 
     pub fn with_otel(mut self, o: Option<Arc<otel::Otel>>) -> Self {
@@ -403,6 +418,11 @@ impl Gateway {
         let key = format!("{}/{}", id.tenant, id.endpoint);
         let boot = events[0].boot_id.clone();
         let max_seq = events.last().map(|e| e.monotonic_sequence).unwrap_or(0);
+        let ep_lock = {
+            let mut locks = self.endpoint_locks.lock().unwrap();
+            locks.entry(key.clone()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone()
+        };
+        let _ep_guard = ep_lock.lock().await;
         let last_seen = {
             let seen = self.seen.lock().unwrap();
             match seen.get(&key) {
@@ -410,6 +430,11 @@ impl Gateway {
                 _ => 0,
             }
         };
+        if max_seq > MAX_SEQUENCE || (last_seen > 0 && max_seq > last_seen && max_seq - last_seen > MAX_SEQ_JUMP) {
+            self.stats.rejected_invalid.fetch_add(1, Ordering::Relaxed);
+            log(&format!("[{}] rejected: implausible sequence jump ({} after {})", key, max_seq, last_seen));
+            return Err(Status::invalid_argument("monotonic_sequence jumps implausibly far ahead"));
+        }
         let total = events.len();
         events.retain(|e| e.monotonic_sequence > last_seen);
         let duplicates = (total - events.len()) as u32;
@@ -788,6 +813,20 @@ mod tests {
         assert_eq!(p.events().len(), 0);
         let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false)]).await.unwrap();
         assert!(ack.durable);
+        assert_eq!(ack.accepted, 1);
+    }
+
+    #[tokio::test]
+    async fn an_implausible_sequence_jump_is_rejected_and_does_not_blind_the_endpoint() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, _stats) = start(p.clone(), &pki, 100).await;
+        let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false)]).await.unwrap();
+        assert_eq!(ack.accepted, 1);
+        let err = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1u64 << 63, false)]).await.expect_err("a huge jump must be rejected");
+        assert!(err.contains("InvalidArgument"), "unexpected error: {err}");
+        let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(2, false)]).await.unwrap();
         assert_eq!(ack.accepted, 1);
     }
 

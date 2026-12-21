@@ -4,5 +4,6 @@
 #define GHOST_AGENT_VERSION_MINOR @PROJECT_VERSION_MINOR@
 #define GHOST_AGENT_VERSION_PATCH @PROJECT_VERSION_PATCH@
 #define GHOST_AGENT_VERSION_STR   "@PROJECT_VERSION@"
+/* LEGACY, unused: the old TCP pipeline lab address. The agent now sends to the local sidecar. */
 #define GHOST_PIPELINE_HOST       "192.168.88.131"
 #define GHOST_PIPELINE_PORT       9000

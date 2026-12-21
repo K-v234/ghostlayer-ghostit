@@ -2,7 +2,7 @@
 
 Path of an event: agent, gateway (mTLS, Rust), Redpanda, detection and the side stores, ClickHouse. Check from the front: is the agent active, does the gateway accept connections, is Redpanda up, are the consumers keeping up.
 
-General first steps: `docker ps | wc -l` (22), `docker logs --tail 50 ghostit-gateway`, `docker logs --tail 50 ghostit-redpanda`, `docker logs --tail 50 ghostit-detection`, and the Prometheus targets page (127.0.0.1:9090/targets): seven targets should be up.
+General first steps: `docker ps | wc -l` (23 containers plus the header line), `docker logs --tail 50 ghostit-gateway`, `docker logs --tail 50 ghostit-redpanda`, `docker logs --tail 50 ghostit-detection`, and the Prometheus targets page (127.0.0.1:9090/targets): all nine targets should be up.
 
 ## Metrics target down (`ghostit-target-down`) and Detection metrics target is down (`ghostit-detection-down`)
 Prometheus cannot scrape a service. The target name in the alert says which. Check the container is running and healthy (containers.md), then `docker logs --tail 50 <container>`. A target can be down while the service works if its metrics port changed; compare with `observability/prometheus.yml`.

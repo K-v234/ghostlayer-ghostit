@@ -1,4 +1,6 @@
-// STATUS: 100% — eBPF-for-Windows process hook, dual ring buffer (4MB critical +
+// NOT BUILT: this file is not in the CMake source list and uses fields that ghost_event_t does not have
+// (args, severity, reason, ...). It needs porting before it can compile.
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 //                16MB standard), 6 hardcoded LOLBin invariants, sterile parent
 //                detection, integrity level capture, thread-safe spin locks
 // process_hook.c

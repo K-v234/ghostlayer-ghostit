@@ -1,4 +1,4 @@
-// STATUS: 100% — header complete
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 // coverage_mode.h
 // GhostIT C9 — Windows Version Detection + Coverage Mode
 // Win11 22H2+ → Full Coverage (eBPF + ETW)

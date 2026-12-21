@@ -22,9 +22,8 @@ def generate_report(customer_id: str) -> dict:
     Generate a DPDP compliance audit report for a customer.
     Covers: data residency, consent status, breach history, erasure history.
     """
-    from compliance.residency_enforcer import get_violations, violation_count
+    from compliance.residency_enforcer import get_violations
     from compliance.consent_api        import consent_store
-    from compliance.breach_notifier    import breach_notifier
     import compliance_store as cs
     import ghostit_db
 
@@ -58,8 +57,11 @@ def generate_report(customer_id: str) -> dict:
 
     # Residency violations
     violations = get_violations(limit=50)
+    # Violations are logged without a customer id, so they cannot be attributed
+    # to one customer. Include those tagged for this customer AND untagged ones
+    # (deployment-wide) rather than silently reporting COMPLIANT.
     customer_violations = [v for v in violations if
-                           v.get("comm", "").find(customer_id) >= 0]
+                           v.get("customer_id") in (None, "", customer_id)]
 
     report = {
         "report_id":        f"DPDP-{customer_id}-{_now().strftime('%Y%m%d%H%M%S')}",
@@ -79,7 +81,9 @@ def generate_report(customer_id: str) -> dict:
         },
         "breach_notifications": {
             "total_breaches":    len(breach_summary),
-            "sla_72h_met":       all(b["notified"] for b in breach_summary),
+            # None = no breaches recorded (not applicable), not a pass
+            "sla_72h_met":       (all(b["notified"] for b in breach_summary)
+                                  if breach_summary else None),
             "breaches":          breach_summary,
         },
         "right_to_erasure": {
@@ -87,8 +91,8 @@ def generate_report(customer_id: str) -> dict:
             "requests":       erasure_summary,
         },
         "data_minimisation": {
-            "status":  "COMPLIANT",
-            "details": "Behavioral features only — no raw file content, keystrokes, or personal data captured",
+            "status":  "ATTESTED_BY_DESIGN",
+            "details": "Design statement (behavioral features only; no raw file content or keystrokes), not machine-verified by this report",
         },
         "overall_status": "COMPLIANT" if not customer_violations else "REVIEW_REQUIRED",
     }

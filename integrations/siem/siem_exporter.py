@@ -30,7 +30,7 @@ class SIEMExporter:
     def __init__(self, pipeline_api: str, siem_host: str, siem_port: int,
                  protocol: str = "udp", poll_interval: int = 15,
                  format: str = "cef", splunk_hec_url: str = "",
-                 splunk_hec_token: str = ""):
+                 splunk_hec_token: str = "", state_file: str = ""):
         self.pipeline_api = pipeline_api
         self.siem_host = siem_host
         self.siem_port = siem_port
@@ -40,16 +40,45 @@ class SIEMExporter:
         self.splunk_hec_url = splunk_hec_url
         self.splunk_hec_token = splunk_hec_token
         self._max_seen_id = 0
+        # Persist the high-water mark so a restart does not re-export everything
+        self.state_file = state_file
+        self._load_state()
+
+    def _load_state(self):
+        if not self.state_file:
+            return
+        try:
+            with open(self.state_file) as f:
+                self._max_seen_id = int(json.load(f).get("max_seen_id", 0))
+        except (OSError, ValueError):
+            pass
+
+    def _save_state(self):
+        if not self.state_file:
+            return
+        try:
+            tmp = self.state_file + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump({"max_seen_id": self._max_seen_id}, f)
+            os.replace(tmp, self.state_file)
+        except OSError as e:
+            log.error(f"Could not save exporter state: {e}")
 
     def _fetch_new_alerts(self) -> list[dict]:
         try:
             url = f"{self.pipeline_api}/alerts?limit=100"
-            with urllib.request.urlopen(url, timeout=10) as r:
+            headers = {}
+            secret = os.environ.get("GHOST_INTERNAL_SECRET", "")
+            if secret:
+                headers["X-Internal-Auth"] = secret
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=10) as r:
                 data = json.loads(r.read())
             alerts = data.get("alerts", [])
             new = [a for a in alerts if a.get("id", 0) > self._max_seen_id]
             if new:
                 self._max_seen_id = max(a.get("id", 0) for a in new)
+                self._save_state()
             return new
         except Exception as e:
             log.error(f"Pipeline fetch error: {e}")
@@ -107,15 +136,21 @@ class SIEMExporter:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pipeline-api", default="http://127.0.0.1:8000")
-    ap.add_argument("--siem-host", required=True)
+    ap.add_argument("--pipeline-api", default=os.environ.get("GHOST_PIPELINE_API", "http://127.0.0.1:8000"))
+    ap.add_argument("--siem-host", default="")
     ap.add_argument("--siem-port", type=int, default=514)
     ap.add_argument("--protocol", choices=["udp", "tcp"], default="udp")
     ap.add_argument("--poll-interval", type=int, default=15)
     ap.add_argument("--format", choices=["cef", "leef", "splunk"], default="cef")
     ap.add_argument("--splunk-hec-url", default="")
     ap.add_argument("--splunk-hec-token", default="")
+    ap.add_argument("--state-file", default=os.environ.get("GHOST_SIEM_STATE", ""),
+                    help="optional file to persist the last exported alert id across restarts")
     args = ap.parse_args()
+    if args.format != "splunk" and not args.siem_host:
+        ap.error("--siem-host is required unless --format splunk")
+    if args.format == "splunk" and not (args.splunk_hec_url and args.splunk_hec_token):
+        ap.error("--splunk-hec-url and --splunk-hec-token are required with --format splunk")
 
     exporter = SIEMExporter(
         pipeline_api=args.pipeline_api,
@@ -126,6 +161,7 @@ def main():
         format=args.format,
         splunk_hec_url=args.splunk_hec_url,
         splunk_hec_token=args.splunk_hec_token,
+        state_file=args.state_file,
     )
     exporter.run()
 

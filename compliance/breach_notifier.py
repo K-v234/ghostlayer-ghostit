@@ -52,10 +52,13 @@ class BreachRecord:
 
 
 class BreachNotifier:
-    def __init__(self, dsn=None, smtp_host="localhost", smtp_port=25):
+    def __init__(self, dsn=None, smtp_host=None, smtp_port=None):
         self.dsn       = dsn
-        self.smtp_host = smtp_host
-        self.smtp_port = smtp_port
+        # Overridable via env: GHOST_SMTP_HOST / GHOST_SMTP_PORT / GHOST_SMTP_FROM /
+        # GHOST_SMTP_STARTTLS (1/0) / GHOST_SMTP_USER / GHOST_SMTP_PASSWORD
+        self.smtp_host = smtp_host or os.environ.get("GHOST_SMTP_HOST", "localhost")
+        self.smtp_port = int(smtp_port or os.environ.get("GHOST_SMTP_PORT", "25"))
+        self.smtp_from = os.environ.get("GHOST_SMTP_FROM", "ghostit-alerts@ghostlayer.in")
         self._init_schema()
         # Background thread checks every 15 minutes
         self._thread = threading.Thread(
@@ -82,10 +85,11 @@ class BreachNotifier:
         log.warning(f"Breach registered: {r.breach_id} — DPO notification due by {r.notification_due}")
         return r
 
-    def _send_notification(self, r: BreachRecord):
+    def _send_notification(self, r: BreachRecord) -> bool:
+        """Send the DPO email. Returns True only if the mail was handed to the SMTP server."""
         try:
             msg = MIMEMultipart()
-            msg["From"]    = "ghostit-alerts@ghostlayer.in"
+            msg["From"]    = self.smtp_from
             msg["To"]      = r.dpo_email
             msg["Subject"] = f"[DPDP §8] Data Breach Notification — {r.severity.upper()} — {r.breach_id[:8]}"
             body = f"""Dear Data Protection Officer,
@@ -107,15 +111,26 @@ Chennai, India
 """
             msg.attach(MIMEText(body, "plain"))
             with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=10) as s:
+                if os.environ.get("GHOST_SMTP_STARTTLS", "0") == "1":
+                    s.starttls()
+                user = os.environ.get("GHOST_SMTP_USER")
+                if user:
+                    s.login(user, os.environ.get("GHOST_SMTP_PASSWORD", ""))
                 s.sendmail(msg["From"], [r.dpo_email], msg.as_string())
             log.info(f"DPO notified: {r.dpo_email} for breach {r.breach_id}")
+            return True
         except Exception as ex:
             log.error(f"Breach notification failed for {r.breach_id}: {ex}")
             # Log to file as fallback
             fallback = os.path.expanduser("~/ghostlayer/data/breach_notifications.jsonl")
-            with open(fallback, "a") as f:
-                f.write(json.dumps(r.to_dict()) + "\n")
+            try:
+                os.makedirs(os.path.dirname(fallback), exist_ok=True)
+                with open(fallback, "a") as f:
+                    f.write(json.dumps(r.to_dict()) + "\n")
+            except OSError as fex:
+                log.error(f"Breach fallback write failed: {fex}")
             log.warning(f"Breach notification logged to {fallback} as fallback")
+            return False
 
     def _monitor_loop(self):
         import time
@@ -132,14 +147,28 @@ Chennai, India
             rows = cs.pending_breaches(con)
         for row in rows:
             r = BreachRecord(**row)
-            # Notify if due within next 6 hours or overdue
-            if r.notification_due - now <= timedelta(hours=6):
-                self._send_notification(r)
-                with self._conn() as con:
-                    cs.mark_breach_notified(con, r.breach_id, now)
+            # Notify as soon as the breach is seen (not just near the deadline).
+            # Only mark notified if the email was actually sent; otherwise it stays
+            # pending and is retried on the next monitor pass.
+            ok = self._send_notification(r)
+            if ok is False:
+                log.error(f"Breach {r.breach_id} still pending: DPO email not delivered")
+                continue
+            with self._conn() as con:
+                cs.mark_breach_notified(con, r.breach_id, now)
 
     def pending_count(self) -> int:
         with self._conn() as con:
             return cs.pending_breach_count(con)
 
-breach_notifier = BreachNotifier()
+_singleton = None
+
+def __getattr__(name):
+    """Lazy singleton: importing this module no longer runs DB migrations or
+    starts the monitor thread; `breach_notifier` is created on first access."""
+    global _singleton
+    if name == "breach_notifier":
+        if _singleton is None:
+            _singleton = BreachNotifier()
+        return _singleton
+    raise AttributeError(name)

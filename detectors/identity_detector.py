@@ -42,7 +42,7 @@ IMPOSSIBLE_TRAVEL_MIN_SEC = 60
 class IdentityDetector:
     def __init__(self):
         # Real, per-uid state: last seen (timestamp, source_ip)
-        self._last_login: dict[int, tuple[float, str]] = {}
+        self._last_login: dict[tuple, tuple[float, str]] = {}   # (machine_id, uid) -> (ts, ip)
 
     def check_pass_the_hash(self, event: dict) -> Optional[IdentityAlert]:
         """
@@ -55,7 +55,7 @@ class IdentityDetector:
         comm = event.get("comm", "")
         etype = event.get("type") or event.get("event_type") or ""
 
-        if uid is None or etype != "process_exec":
+        if uid is None or etype not in ("process_exec", "exec"):
             return None
         if uid >= SERVICE_UID_THRESHOLD:
             return None
@@ -88,8 +88,9 @@ class IdentityDetector:
             return None
 
         now = time.time()
-        prev = self._last_login.get(uid)
-        self._last_login[uid] = (now, src_ip)
+        lkey = (event.get("machine_id") or "", uid)
+        prev = self._last_login.get(lkey)
+        self._last_login[lkey] = (now, src_ip)
 
         if prev is None:
             return None

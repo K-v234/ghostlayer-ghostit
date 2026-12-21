@@ -50,6 +50,10 @@ INDICATOR_LABELS = {
     "R004": ["anomalous-activity"],
 }
 
+def _stix_escape(value) -> str:
+    """Escape a value for use inside a single-quoted STIX pattern string."""
+    return str(value).replace("\\", "\\\\").replace("'", "\\'")
+
 def _build_pattern(alert: dict) -> str:
     """
     Construct a STIX Patterning Language expression from a Ghost IT
@@ -60,17 +64,16 @@ def _build_pattern(alert: dict) -> str:
     check if you have it too."
     """
     clauses = []
-    file_val = alert.get("file", "")
+    file_val = alert.get("file") or ""
     if file_val and not file_val.startswith(("Attacker", "fake")):
         # Looks like a real file path, not a human-readable description
-        escaped = file_val.replace("'", "\\'")
-        clauses.append(f"[file:name = '{escaped}']")
+        clauses.append(f"[file:name = '{_stix_escape(file_val)}']")
     daddr = alert.get("daddr")
     if daddr and daddr not in ("local_process", None):
-        clauses.append(f"[ipv4-addr:value = '{daddr}']")
+        clauses.append(f"[ipv4-addr:value = '{_stix_escape(daddr)}']")
     comm = alert.get("comm", "")
     if comm and not comm.startswith("detection:"):
-        clauses.append(f"[process:name = '{comm}']")
+        clauses.append(f"[process:name = '{_stix_escape(comm)}']")
     if not clauses:
         # Fallback: at minimum, indicate this rule_id fired -- STIX
         # requires SOME pattern, even a minimal one.

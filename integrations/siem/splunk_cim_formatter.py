@@ -37,9 +37,9 @@ def to_splunk_cim(alert: dict) -> dict:
         "src": alert.get("source_ip", ""),
         "dest": alert.get("daddr", "") or alert.get("host", ""),
         "dvc": alert.get("host", "unknown"),
-        "user": str(alert.get("pid", "")) if alert.get("pid") else "",
+        "process_id": str(alert.get("pid", "")) if alert.get("pid") else "",  # PID is not a CIM user
         "action": "detected",
-        "description": alert.get("file", ""),
+        "description": alert.get("file") or "",
         # Ghost IT-specific extensions beyond the base CIM fields --
         # Splunk's flexible JSON ingestion handles extra fields fine,
         # they just won't be part of the standard CIM search unless

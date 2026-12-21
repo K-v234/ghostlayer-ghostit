@@ -24,7 +24,7 @@ export function Investigation() {
   const alertId = Number(params.get("alert")) || 0;
   const [storyId, setStoryId] = useState<string | null>(null);
   const open = (id: number | string) => setParams({ alert: String(id) });
-  const investigate = async (incidentId: string) => { const r = await api<IncidentAlerts>(`/api/v2/incidents/${incidentId}/alerts`); if (r.alerts[0]) open(r.alerts[0].alert_id); };
+  const investigate = async (incidentId: string) => { const r = await api<IncidentAlerts>(`/api/v2/incidents/${encodeURIComponent(incidentId)}/alerts`); if (r.alerts[0]) open(r.alerts[0].alert_id); };
   const incidents = useQuery({ queryKey: ["incidents"], queryFn: () => api<{ total: number; incidents: Incident[] }>("/api/incidents?limit=50"), staleTime: 15_000 });
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/v2/me"), staleTime: 5 * 60_000 });
   const isOperator = me.data?.role === "operator";   // the attack-chain feed is operator-only (chains carry no tenant)

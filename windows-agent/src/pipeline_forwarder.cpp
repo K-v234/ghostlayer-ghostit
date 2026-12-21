@@ -1,4 +1,4 @@
-// STATUS: 100% — TCP send, exponential backoff, 72h offline buffer,
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 //                heartbeat every 30s, reconnect flush, V0-compatible format
 // pipeline_forwarder.cpp
 // GhostIT C9 — Windows Agent → Ubuntu Pipeline Forwarder
@@ -254,8 +254,13 @@ bool PipelineForwarder::connect_with_backoff()
     std::lock_guard<std::mutex> reconnect_lk(reconnect_mutex_);
     if (is_connected()) return true;
 
+    // Bounded: callers (send_event on the ETW worker, the heartbeat) must get control back so the event
+    // can be buffered to disk instead of blocking while the sidecar is down.
+    constexpr int MAX_CONNECT_ATTEMPTS = 3;
+    int attempts = 0;
     while (running_ || !is_connected()) {
         if (tcp_connect()) return true;
+        if (++attempts >= MAX_CONNECT_ATTEMPTS) break;
 
         std::cerr << "[GhostIT C9] Retrying in " << backoff_ms_ << "ms …\n";
         std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms_));

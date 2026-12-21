@@ -21,10 +21,10 @@ export const WORKSPACES = [
   { to: "/investigation", label: "Investigation Studio", tenantOnly: true },
   { to: "/response", label: "Response Desk", tenantOnly: true },
   { to: "/endpoints", label: "Endpoint Intelligence", tenantOnly: true },
-  { to: "/deception", label: "Deception Operations" },
+  { to: "/deception", label: "Deception Operations", tenantOnly: true },
   { to: "/defence", label: "Autonomous Defence" },
   { to: "/collective", label: "Collective Intelligence", operatorOnly: true },
-  { to: "/neuromorphic", label: "Neuromorphic Intelligence" },
+  { to: "/neuromorphic", label: "Neuromorphic Intelligence", tenantOnly: true },
   { to: "/trust", label: "Trust and Quantum Security" },
 ];
 

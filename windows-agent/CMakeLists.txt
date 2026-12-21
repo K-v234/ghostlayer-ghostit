@@ -53,7 +53,7 @@ set(GHOST_AGENT_SOURCES
     src/etw_provider.cpp            # ETW-TI kernel event session
     src/divergence_detector.cpp     # eBPF vs ETW cross-check
     src/coverage_mode.cpp           # Win10/Win11 detection + badge
-    src/pipeline_forwarder.cpp      # TCP send to Ubuntu 192.168.88.131:9000
+    src/pipeline_forwarder.cpp      # TCP send (JSON lines) to the sidecar
     src/event_serializer.cpp        # ghost_event_t → JSON
 )
 
@@ -129,5 +129,5 @@ message(STATUS "  Compiler:   ${CMAKE_CXX_COMPILER}")
 message(STATUS "  Build type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "  Output:     ${CMAKE_BINARY_DIR}/bin/GhostITAgent.exe")
 message(STATUS "  Target:     Windows 10 RS3+ / Windows 11 22H2+")
-message(STATUS "  Pipeline:   192.168.88.131:9000")
+message(STATUS "  Pipeline:   JSON over TCP to the sidecar (see pipeline_forwarder.cpp)")
 message(STATUS "")

@@ -1,4 +1,4 @@
-// STATUS: 100% — gRPC interceptor wrapping V0 channels with hybrid PQ KEM,
+// STATUS: implemented, not production-validated (built in CI only; prototype, see README)
 //                transparent to existing gRPC code, <10ms overhead target
 // pqcrypto/src/grpc_interceptor.rs
 // GhostIT C11 -- gRPC Post-Quantum Interceptor
@@ -48,7 +48,8 @@ pub struct PqServerInterceptor {
 }
 
 impl PqServerInterceptor {
-    /// Create server interceptor — generates a fresh hybrid key pair
+    /// Create server interceptor — generates a fresh hybrid key pair.
+    /// NOTE (prototype): the key is ephemeral and unauthenticated; clients must pin it out-of-band.
     pub fn new() -> Result<Self, InterceptorError> {
         let kem     = HybridKem::new()?;
         let keypair = kem.generate_keypair()?;

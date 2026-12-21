@@ -174,7 +174,7 @@
     "id": "MTD-WIREGUARD-VERIFIED-01",
     "component": "C3/MTD",
     "title": "wireguard_announce.py confirmed working -- real WireGuard interface created and tested",
-    "detail": "Installed wireguard-tools, generated real keypair, created and brought up a genuine wg-ghostit interface (10.99.0.1/24) matching what the code expects. Tested WireGuardAnnouncer.announce() end-to-end: correctly detected the live WireGuard interface and confirmed 'WireGuard available -- MTD announcements encrypted' rather than falling back to dev-mode logging. This completes verification of all three MTD components (rotator.py, topology_decoys.py, wireguard_announce.py) -- MTD is now fully code-complete AND tested, closing the final gap from MTD-BUILD-GAP-VERIFIED-01.",
+    "detail": "Installed wireguard-tools, generated real keypair, created and brought up a genuine wg-ghostit interface (10.99.0.1/24) matching what the code expects. Tested WireGuardAnnouncer.announce() end-to-end: correctly detected the live WireGuard interface and confirmed 'WireGuard available -- MTD announcements encrypted' rather than falling back to dev-mode logging. This verified the announcer's interface detection on a real wg-ghostit interface. NOTE (corrected 2026-12-21): live proof of announcements over a real tunnel and wiring of the announcer into the rotator are still separate, not-yet-done steps (see deception/mtd/wireguard_announce.py header).",
     "severity": "RESOLVED",
     "owner": "unassigned",
     "date_found": "2026-07-14"
@@ -256,15 +256,6 @@
     "component": "Architecture",
     "title": "Adaptive Threshold Calibration built, wired, and verified end-to-end with real production data",
     "detail": "Architectural upgrade #3: closes the gap where detection thresholds are fixed global constants -- a quiet deployment and a noisy deployment have wildly different baseline activity, and a fixed threshold is either too sensitive or too blind for one of them. Built causal-engine/adaptive_thresholds.py: continuously observes each deployment's own raw score distribution per pillar, computes locally-calibrated thresholds via percentile statistics with min/max safety clamps. Self-tested with two simulated deployments of different noise characteristics, correctly producing meaningfully different calibrated thresholds (30 vs 75.2). Wired via POST /adaptive-thresholds/observe and GET /adaptive-thresholds/{pillar} HTTP endpoints. Verified end-to-end with real production data: sample_size=132 real Linux telemetry observations, correctly calibrated (threshold=30, mean=10.0) -- also revealed an honest finding that most raw Linux eBPF events currently default to a flat score of 10 (a pre-existing characteristic, not a bug in this upgrade).",
-    "severity": "RESOLVED",
-    "owner": "unassigned",
-    "date_found": "2026-07-17"
-  },
-  {
-    "id": "PREDICTIVE-INFERENCE-VERIFIED-01",
-    "component": "Architecture",
-    "title": "Predictive Next-Step Inference built, wired, and verified fully automatic with real live detection",
-    "detail": "Architectural upgrade #4: closes the gap where C4's causal reasoning only explains what ALREADY happened, never predicting what's statistically likely to happen NEXT -- the system was purely reactive. Built causal-engine/predictive_inference.py using real, documented MITRE ATT&CK kill-chain tactic sequencing to predict likely next tactics given a confirmed detection's tactic, with concrete actionable watch-guidance per prediction. Wired directly into send_to_pipeline() so EVERY real detection automatically triggers a prediction, no manual querying needed. Verified end-to-end with a real live canary trigger: R001 (Discovery tactic) automatically and correctly predicted [Lateral Movement, Collection] as likely next moves, correctly positioned at kill-chain stage 9/14 -- genuine, automatic, real-time anticipatory detection confirmed working in production.",
     "severity": "RESOLVED",
     "owner": "unassigned",
     "date_found": "2026-07-17"
@@ -372,7 +363,7 @@
     "id": "CANARY-DECEPTION-ALERTS-NEVER-REACHED-PIPELINE-01",
     "component": "Deception / Canary Server",
     "title": "Canary hits were detected correctly but never once reached the pipeline -- missing --pipeline-host argument",
-    "detail": "Discovered while testing Category 6 (Deception Evasion): touching a real monitored canary decoy correctly triggered local detection (confirmed via real CANARY HIT log entries), but zero events ever reached the cloud pipeline. Root cause: the systemd service file only ever passed --pipeline-port 9000, never --pipeline-host -- the AlertForwarder silently used its default of 127.0.0.1 for the entire lifetime of this service's deployment. Fixed by adding --pipeline-host 3.7.6.9. Verified: repeated canary touch produced 3 real canary_hit events correctly delivered and queryable from the production pipeline. This systemd service file is not currently version-controlled -- recommend adding it to the repo.",
+    "detail": "Discovered while testing Category 6 (Deception Evasion): touching a real monitored canary decoy correctly triggered local detection (confirmed via real CANARY HIT log entries), but zero events ever reached the cloud pipeline. Root cause: the systemd service file only ever passed --pipeline-port 9000, never --pipeline-host -- the AlertForwarder silently used its default of 127.0.0.1 for the entire lifetime of this service's deployment. Fixed by adding --pipeline-host 3.7.6.9. Verified: repeated canary touch produced 3 real canary_hit events correctly delivered and queryable from the production pipeline. This systemd service file is not currently version-controlled -- recommend adding it to the repo. NOTE (2026-12-21): this fix is historical; deception/canary/server.py no longer accepts --pipeline-host (only --http-port) because alerts now go to the replicated alerts topic.",
     "severity": "RESOLVED",
     "owner": "unassigned",
     "date_found": "2026-07-25"
