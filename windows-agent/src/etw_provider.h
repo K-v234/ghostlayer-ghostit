@@ -95,6 +95,8 @@ public:
     bool        is_running()       const;
     std::string session_name()     const;
     uint64_t    events_captured()  const;
+    // True only if the ETW Threat-Intelligence provider was actually enabled in the session.
+    bool        ti_active()        const { return ti_enabled_; }
 
 private:
     bool open_session();

@@ -60,6 +60,14 @@ public:
     // Log coverage level to stdout — call after detect()
     void log_coverage() const;
 
+    // Record what is ACTUALLY running (call after the collectors started).
+    // The OS-capability flags above say what this Windows version could run;
+    // the badge and the coverage report use these runtime flags instead, so an
+    // endpoint is never labelled "Full Coverage" for a layer that is not loaded.
+    void set_runtime(bool ebpf_active, bool etw_ti_active);
+    bool ebpf_active()   const { return ebpf_active_;   }
+    bool etw_ti_active() const { return etw_ti_active_; }
+
 private:
     // Read true build number via RtlGetVersion (bypasses compatibility shim)
     static bool rtl_get_version(OSVERSIONINFOEXW& out);
@@ -69,4 +77,6 @@ private:
 
     WindowsVersionInfo info_;
     bool               detected_;
+    bool               ebpf_active_   = false;   // eBPF-for-Windows loaded and emitting
+    bool               etw_ti_active_ = false;   // ETW Threat-Intelligence session enabled
 };
