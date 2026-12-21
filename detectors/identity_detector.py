@@ -54,6 +54,7 @@ class IdentityDetector:
         # Real, per-uid state: last seen (timestamp, source_ip)
         self._last_login: dict[tuple, tuple[float, str]] = {}   # (machine_id, uid) -> (ts, ip)
         self._recent_shell: dict[tuple, float] = {}              # (machine_id, pid, program) -> ts, see check_pass_the_hash
+        self.suppressed: dict[str, int] = {}                     # automation entry id -> alerts skipped (audit trail)
 
     def check_pass_the_hash(self, event: dict) -> Optional[IdentityAlert]:
         """
@@ -90,6 +91,17 @@ class IdentityDetector:
         # event is still stored and still reaches every other rule; only this identity rule skips it. An event the agent could
         # not place (process already gone, no cgroup data) is not marked and alerts as before.
         if event.get("platform_container") is True:
+            return None
+
+        # Root-owned scripts of the platform itself (timers, the agent), named in the signed-off host automation list the agent
+        # reads from /etc/ghostit/automation_policy.json. The agent marks an exec only when the caller's executable and script
+        # path match an unexpired entry and the script is root-owned and not writable by others (agent/rust/src/automation.rs).
+        # Skipped events are counted per entry and logged, so an exemption is never invisible.
+        ha = event.get("host_automation")
+        if isinstance(ha, str) and ha:
+            n = self.suppressed[ha] = self.suppressed.get(ha, 0) + 1
+            if n == 1 or n % 500 == 0:
+                log.info("C10 skipped by host automation entry %r (%d so far)", ha, n)
             return None
 
         # The agent records each exec ATTEMPT, so a program looked up along PATH produces one event per directory tried

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "entries": [
+    {"id": "agent-drops-timer", "owner": "keerthivahanan", "reason": "ghostit-agent-drops.timer: turns the agent journal into metrics", "expires": "2027-12-01",
+     "caller_exe": ["/usr/bin/bash", "/bin/bash"], "script": "/opt/ghostit/scripts/agent_drop_metrics.sh", "runs": ["bash", "sh", "python3"]},
+    {"id": "container-state-timer", "owner": "keerthivahanan", "reason": "ghostit-container-state.timer: container state metrics", "expires": "2027-12-01",
+     "caller_exe": ["/usr/bin/bash", "/bin/bash"], "script": "/opt/ghostit/scripts/container_state_metrics.sh", "runs": ["bash", "sh", "python3"]},
+    {"id": "event-ship-timer", "owner": "keerthivahanan", "reason": "ghostit-event-ship.timer: catch-up shipping of events", "expires": "2027-12-01",
+     "caller_exe": ["/usr/bin/bash", "/bin/bash"], "script": "/opt/ghostit/scripts/event_ship_catchup.sh", "runs": ["bash", "sh", "python3"]},
+    {"id": "cert-renew-timer", "owner": "keerthivahanan", "reason": "ghostit-cert-renew.timer: renews certificates when due", "expires": "2027-12-01",
+     "caller_exe": ["/usr/bin/bash", "/bin/bash"], "script": "/opt/ghostit/scripts/cert_renew_if_due.sh", "runs": ["bash", "sh", "python3"]},
+    {"id": "isolation-allow-timer", "owner": "keerthivahanan", "reason": "ghostit-isolation-allow.timer: keeps the isolation allow-list current", "expires": "2027-12-01",
+     "caller_exe": ["/usr/bin/bash", "/bin/bash"], "script": "/usr/local/sbin/ghostit-refresh-isolation-allow", "runs": ["bash", "sh"]},
+    {"id": "agent-helper", "owner": "keerthivahanan", "reason": "the Ghost IT agent starts python3 helpers", "expires": "2027-12-01",
+     "caller_exe": ["/opt/ghostit/ghost-agent"], "runs": ["python3"]}
+  ]
+}

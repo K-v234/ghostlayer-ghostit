@@ -158,6 +158,9 @@ pub struct GhostEvent {
     /// was used up). Encrypted data is close to 8; text and ordinary backups are far lower.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entropy: Option<f32>,
+    /// Id of the host-automation entry (see automation.rs) that covers this exec; absent for everything else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_automation: Option<String>,
 }
 
 /// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
@@ -303,6 +306,51 @@ pub fn sample_file_entropy(path: &str) -> Option<f32> {
 #[cfg(not(unix))]
 pub fn sample_file_entropy(_path: &str) -> Option<f32> { None }
 
+/// The host-automation list (see automation.rs), reloaded with the cgroup list. None until a valid file has been read.
+static AUTOMATION: std::sync::OnceLock<std::sync::RwLock<crate::automation::Policy>> = std::sync::OnceLock::new();
+static AUTOMATION_WARNED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn refresh_automation() {
+    let file = std::env::var("GHOST_AUTOMATION_POLICY_FILE").unwrap_or_else(|_| "/etc/ghostit/automation_policy.json".to_string());
+    let lock = AUTOMATION.get_or_init(|| std::sync::RwLock::new(crate::automation::Policy::default()));
+    let path = std::path::Path::new(&file);
+    let result = if path.exists() { crate::automation::load(path, crate::automation::today_days()) } else { Ok(crate::automation::Policy::default()) };
+    match result {
+        Ok(p) => {
+            if let Ok(mut g) = lock.write() {
+                if g.entries.len() != p.entries.len() {
+                    info!(entries = p.entries.len(), "host automation list updated");
+                }
+                *g = p;
+            }
+            if let Ok(mut w) = AUTOMATION_WARNED.lock() { *w = None; }
+        }
+        Err(e) => {
+            // an unreadable or untrusted list means no exemptions at all
+            if let Ok(mut g) = lock.write() { *g = crate::automation::Policy::default(); }
+            if let Ok(mut w) = AUTOMATION_WARNED.lock() {
+                if w.as_deref() != Some(e.as_str()) {
+                    warn!("host automation list not applied: {}", e);
+                    *w = Some(e);
+                }
+            }
+        }
+    }
+}
+
+/// Entry id when this exec (caller `pid`, program `target`) is covered by the host-automation list. Reads the caller's executable
+/// and command line from /proc, which at the moment of the exec event still describe the caller; any failure means None.
+fn host_automation_for(pid: u32, target: &str) -> Option<String> {
+    let guard = AUTOMATION.get()?.read().ok()?;
+    if guard.entries.is_empty() {
+        return None;
+    }
+    let exe = std::fs::read_link(format!("/proc/{}/exe", pid)).ok()?.to_str()?.to_string();
+    let raw = std::fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
+    let cmdline: Vec<String> = raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).to_string()).collect();
+    guard.matching(&exe, &cmdline, target, &crate::automation::script_trusted).map(|s| s.to_string())
+}
+
 static PLUMBING_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(test)]
@@ -441,6 +489,7 @@ impl GhostEvent {
         let exe = if !comm.is_empty() && comm.bytes().all(|b| b.is_ascii_digit()) {
             std::fs::read_link(format!("/proc/{}/exe", exe_pid)).ok().and_then(|p| p.to_str().map(|s| s.to_string()))
         } else { None };
+        let host_automation = if matches!(et, EventType::Exec) { path.as_deref().and_then(|t| host_automation_for(exe_pid, t)) } else { None };
         let entropy = if matches!(et, EventType::Rename) { path.as_deref().and_then(sample_file_entropy) } else { None };
         Some(GhostEvent {
             ts: raw.timestamp_ns, pid: raw.pid, ppid: raw.parent_pid,
@@ -451,6 +500,7 @@ impl GhostEvent {
             start_time_ns, parent_start_time_ns, exe, coalesced: None,
             platform_container: matches!(et, EventType::Exec) && in_platform_container(exe_pid),
             entropy,
+            host_automation,
         })
     }
 }
@@ -785,6 +835,7 @@ pub async fn run_event_loop(
 // ---- cgroup exclusion + kernel drop counters (slice: self-noise fix) ----
 #[cfg(target_os = "linux")]
 fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) {
+    refresh_automation();
     if let (Some(m), Ok(file)) = (cg, std::env::var("GHOST_IGNORE_CGROUPS_FILE")) {
         match cgx::desired(std::path::Path::new(&file)) {
             Ok(want) => {

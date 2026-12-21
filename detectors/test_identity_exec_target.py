@@ -47,3 +47,12 @@ def test_path_search_attempts_count_once_but_other_processes_still_alert():
     hits = [d.check_pass_the_hash({**ev, "file": f"{x}/bash"}) for x in ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin")]
     assert sum(h is not None for h in hits) == 1
     assert d.check_pass_the_hash({**ev, "pid": 4243, "file": "/usr/bin/bash"}) is not None   # a different process is a new finding
+
+
+def test_host_automation_marker_skips_and_is_counted():
+    d = IdentityDetector()
+    ev = {"type": "exec", "uid": 0, "comm": "bash", "file": "/bin/sh", "pid": 9, "machine_id": "m", "host_automation": "agent-drops"}
+    assert d.check_pass_the_hash(ev) is None
+    assert d.suppressed == {"agent-drops": 1}
+    for bad in ("", None, True, 7):
+        assert d.check_pass_the_hash({**ev, "pid": 10 + (bad is None), "host_automation": bad, "file": "/bin/sh"}) is not None

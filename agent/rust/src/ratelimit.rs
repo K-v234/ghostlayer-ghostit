@@ -243,7 +243,7 @@ mod tests {
         GhostEvent {
             ts: 1, pid, ppid: 1, uid: 1000, gid: 1000, comm: "noisy".to_string(), event_type: "read".to_string(),
             priority: 1, path: Some("/x".to_string()), flags: 0, score: 0, start_time_ns: start,
-            parent_start_time_ns: 0, exe: None, coalesced: None, platform_container: false, entropy: None,
+            parent_start_time_ns: 0, exe: None, coalesced: None, platform_container: false, entropy: None, host_automation: None,
         }
     }
 
