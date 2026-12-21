@@ -401,15 +401,44 @@ fn refresh_automation() {
 
 /// Entry id when this exec (caller `pid`, program `target`) is covered by the host-automation list. Reads the caller's executable
 /// and command line from /proc, which at the moment of the exec event still describe the caller; any failure means None.
-fn host_automation_for(pid: u32, target: &str) -> Option<String> {
+fn read_proc_identity(pid: u32) -> Option<(String, Vec<String>)> {
+    let exe = std::fs::read_link(format!("/proc/{}/exe", pid)).ok()?.to_str()?.to_string();
+    let raw = std::fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
+    let cmdline = raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).to_string()).collect();
+    Some((exe, cmdline))
+}
+
+/// Which automation entry (if any) covers this exec. The caller is checked first. A shell started by a script is usually a
+/// short-lived child that has already become the NEW program by the time we read /proc (its exe and arguments are then the new
+/// program's, not the script's), so when the caller does not match, its parent (the script's own long-lived process) is checked
+/// the same way. Anything unreadable or unmatched yields None and the event alerts as before.
+fn host_automation_with(
+    read: &dyn Fn(u32) -> Option<(String, Vec<String>)>,
+    pid: u32,
+    ppid: u32,
+    target: &str,
+    policy: &crate::automation::Policy,
+    script_ok: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    for p in [pid, ppid] {
+        if p == 0 {
+            continue;
+        }
+        if let Some((exe, cmdline)) = read(p) {
+            if let Some(id) = policy.matching(&exe, &cmdline, target, script_ok) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn host_automation_for(pid: u32, ppid: u32, target: &str) -> Option<String> {
     let guard = AUTOMATION.get()?.read().ok()?;
     if guard.entries.is_empty() {
         return None;
     }
-    let exe = std::fs::read_link(format!("/proc/{}/exe", pid)).ok()?.to_str()?.to_string();
-    let raw = std::fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
-    let cmdline: Vec<String> = raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).to_string()).collect();
-    guard.matching(&exe, &cmdline, target, &crate::automation::script_trusted).map(|s| s.to_string())
+    host_automation_with(&read_proc_identity, pid, ppid, target, &guard, &crate::automation::script_trusted)
 }
 
 static PLUMBING_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -550,7 +579,8 @@ impl GhostEvent {
         let exe = if !comm.is_empty() && comm.bytes().all(|b| b.is_ascii_digit()) {
             std::fs::read_link(format!("/proc/{}/exe", exe_pid)).ok().and_then(|p| p.to_str().map(|s| s.to_string()))
         } else { None };
-        let host_automation = if matches!(et, EventType::Exec) { path.as_deref().and_then(|t| host_automation_for(exe_pid, t)) } else { None };
+        let exe_ppid = u32::try_from(raw.parent_pid).unwrap_or(0); // copy: packed struct; 0 = no parent to check
+        let host_automation = if matches!(et, EventType::Exec) { path.as_deref().and_then(|t| host_automation_for(exe_pid, exe_ppid, t)) } else { None };
         let entropy = if matches!(et, EventType::Rename) { path.as_deref().and_then(|p| sample_file_entropy_for(exe_pid, p)) } else { None };
         Some(GhostEvent {
             ts: raw.timestamp_ns, pid: raw.pid, ppid: raw.parent_pid,
@@ -1305,5 +1335,60 @@ mod entropy_tests {
         let _ = std::os::unix::fs::symlink(&hi, &link);
         assert_eq!(sample_file_entropy(link.to_str().unwrap()), None);   // final symlink is not followed
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod automation_parent_tests {
+    use super::*;
+    use crate::automation::Policy;
+
+    fn policy() -> Policy {
+        Policy::parse(r#"{"version":1,"entries":[{"id":"t","owner":"o","reason":"r","expires":"2027-06-01",
+            "caller_exe":["/usr/bin/bash","/usr/bin/env"],"script":"/opt/ghostit/scripts/a.sh","runs":["bash","python3"]}]}"#,
+            crate::automation::parse_date("2026-12-21").unwrap()).unwrap()
+    }
+    fn s(v: &[&str]) -> Vec<String> { v.iter().map(|x| x.to_string()).collect() }
+    fn ok(_: &str) -> bool { true }
+
+    #[test]
+    fn env_shebang_caller_matches() {
+        let r = |p: u32| if p == 10 { Some(("/usr/bin/env".to_string(), s(&["/usr/bin/env", "bash", "/opt/ghostit/scripts/a.sh"]))) } else { None };
+        assert_eq!(host_automation_with(&r, 10, 1, "/usr/bin/bash", &policy(), &ok), Some("t".to_string()));
+    }
+
+    #[test]
+    fn child_already_became_python_falls_back_to_the_script_parent() {
+        let r = |p: u32| match p {
+            20 => Some(("/usr/bin/python3.12".to_string(), s(&["python3", "-c", "print(1)"]))),
+            21 => Some(("/usr/bin/bash".to_string(), s(&["/bin/bash", "/opt/ghostit/scripts/a.sh"]))),
+            _ => None,
+        };
+        assert_eq!(host_automation_with(&r, 20, 21, "/usr/bin/python3", &policy(), &ok), Some("t".to_string()));
+    }
+
+    #[test]
+    fn unrelated_parent_or_gone_processes_stay_unmarked() {
+        let r = |p: u32| match p {
+            30 => Some(("/usr/bin/python3.12".to_string(), s(&["python3", "x.py"]))),
+            31 => Some(("/usr/bin/bash".to_string(), s(&["/bin/bash", "/home/u/evil.sh"]))),
+            _ => None,
+        };
+        assert_eq!(host_automation_with(&r, 30, 31, "/usr/bin/python3", &policy(), &ok), None);
+        assert_eq!(host_automation_with(&r, 99, 98, "/usr/bin/python3", &policy(), &ok), None);
+        assert_eq!(host_automation_with(&r, 30, 0, "/usr/bin/python3", &policy(), &ok), None);
+    }
+
+    #[test]
+    fn untrusted_script_is_never_exempt_even_via_the_parent() {
+        let r = |p: u32| if p == 41 { Some(("/usr/bin/bash".to_string(), s(&["/bin/bash", "/opt/ghostit/scripts/a.sh"]))) } else { None };
+        let writable = |_: &str| false;
+        assert_eq!(host_automation_with(&r, 40, 41, "/usr/bin/bash", &policy(), &writable), None);
+    }
+
+    #[test]
+    fn a_program_the_entry_does_not_list_is_not_exempt() {
+        let r = |p: u32| if p == 51 { Some(("/usr/bin/bash".to_string(), s(&["/bin/bash", "/opt/ghostit/scripts/a.sh"]))) } else { None };
+        assert_eq!(host_automation_with(&r, 50, 51, "/usr/bin/zsh", &policy(), &ok), None);
     }
 }
