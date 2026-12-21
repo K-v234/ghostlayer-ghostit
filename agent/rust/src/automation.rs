@@ -7,6 +7,8 @@
 //!   * the entry is complete (id, owner, reason, expiry, what it may run) and not expired, and its expiry is at most
 //!     MAX_DAYS ahead, so nothing is exempt "forever";
 //!   * the caller's executable and/or script path (read from /proc at the moment of the exec, before it happens) equal the entry;
+//!     an entry for a fixed inline command (no script file) may instead pin the caller's exact full argv with `cmdline`, which
+//!     always requires `caller_exe` too. Accepted residual risk: a root attacker can run that same command line;
 //!   * a script named by the entry is a regular file owned by root, not writable by group or others, in a directory with the same
 //!     properties: a root process running a user-writable script is a privilege-escalation path and is never exempted;
 //!   * the program being started is one the entry lists.
@@ -28,6 +30,10 @@ pub struct Entry {
     pub caller_exe: Vec<String>,
     #[serde(default)]
     pub script: Option<String>,
+    /// The caller's complete argv (argv[0] included), compared exactly. For a fixed inline command that has no script file, such as a
+    /// systemd `ExecCondition=sh -c '...'`. Only allowed together with `caller_exe`, so the executable is always pinned too.
+    #[serde(default)]
+    pub cmdline: Option<Vec<String>>,
     /// Basenames of the programs the caller may start (python3.x is read as python3).
     pub runs: Vec<String>,
 }
@@ -82,6 +88,9 @@ impl Entry {
         if self.caller_exe.is_empty() && self.script.is_none() {
             return false; // would match any caller
         }
+        if self.cmdline.as_ref().map_or(false, |c| c.is_empty() || self.caller_exe.is_empty()) {
+            return false; // an exact command line must come with the executable it belongs to
+        }
         if self.caller_exe.iter().any(|p| !p.starts_with('/')) || self.script.as_deref().map_or(false, |p| !p.starts_with('/')) {
             return false;
         }
@@ -119,6 +128,11 @@ impl Policy {
             }
             if !e.caller_exe.is_empty() && !e.caller_exe.iter().any(|p| p == exe) {
                 return None;
+            }
+            if let Some(c) = &e.cmdline {
+                if cmdline != c.as_slice() {
+                    return None;
+                }
             }
             if let Some(s) = &e.script {
                 // the interpreter line puts the script right after the interpreter: argv[1], or argv[2] after a flag
@@ -269,5 +283,34 @@ mod could_match_tests {
         assert!(p.could_match("/usr/bin/bash", "/usr/bin/python3"));
         assert!(!p.could_match("/usr/bin/bash", "/usr/bin/sleep"));
         assert!(!p.could_match("/usr/bin/dash", "/usr/bin/bash"));
+    }
+}
+
+#[cfg(test)]
+mod cmdline_tests {
+    use super::*;
+    fn pol(extra: &str) -> Result<Policy, String> {
+        Policy::parse(&format!(r#"{{"version":1,"entries":[{{"id":"c","owner":"o","reason":"r","expires":"2027-06-01",
+            "caller_exe":["/usr/bin/dash"],"runs":["sh"]{}}}]}}"#, extra), parse_date("2026-12-21").unwrap())
+    }
+    fn v(a: &[&str]) -> Vec<String> { a.iter().map(|x| x.to_string()).collect() }
+    fn ok(_: &str) -> bool { true }
+
+    #[test]
+    fn exact_command_line_matches_and_any_difference_does_not() {
+        let p = pol(r#","cmdline":["sh","-c","test x"]"#).unwrap();
+        assert_eq!(p.matching("/usr/bin/dash", &v(&["sh", "-c", "test x"]), "/usr/bin/sh", &ok), Some("c"));
+        assert_eq!(p.matching("/usr/bin/dash", &v(&["sh", "-c", "test y"]), "/usr/bin/sh", &ok), None);
+        assert_eq!(p.matching("/usr/bin/dash", &v(&["sh", "-c", "test x", "extra"]), "/usr/bin/sh", &ok), None);
+        assert_eq!(p.matching("/usr/bin/dash", &v(&[]), "/usr/bin/sh", &ok), None);
+        assert_eq!(p.matching("/usr/bin/bash", &v(&["sh", "-c", "test x"]), "/usr/bin/sh", &ok), None);
+    }
+
+    #[test]
+    fn a_command_line_without_a_pinned_executable_is_rejected() {
+        let p = Policy::parse(r#"{"version":1,"entries":[{"id":"c","owner":"o","reason":"r","expires":"2027-06-01",
+            "script":"/opt/x.sh","cmdline":["sh"],"runs":["sh"]}]}"#, parse_date("2026-12-21").unwrap()).unwrap();
+        assert!(p.entries.is_empty());
+        assert!(pol(r#","cmdline":[]"#).unwrap().entries.is_empty());
     }
 }
