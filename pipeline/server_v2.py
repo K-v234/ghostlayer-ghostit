@@ -252,12 +252,21 @@ def _extract_dport(path):
     except Exception:
         return None
 
+def _pipeline_slot_next(cur):
+    """Next id after cur that lies in slot 0 (bits 8-9 == 0). The raw and alert archive writers issue ids into the same table
+    using slots 1 and 2 (lanes/archive_writer.SlotIdAllocator), so the pipeline must never use those bit patterns."""
+    n = cur + 1
+    if (n >> 8) & 3:
+        n = ((n >> 10) + 1) << 10
+    return n
+
+
 def next_id():
     global EVENT_SEQ
     with SEQ_LOCK:
         if EVENT_SEQ == 0:
             EVENT_SEQ = int(time.time() * 1000) << 10
-        EVENT_SEQ += 1
+        EVENT_SEQ = _pipeline_slot_next(EVENT_SEQ)
         return EVENT_SEQ
 
 def parquet_path_for_now():
