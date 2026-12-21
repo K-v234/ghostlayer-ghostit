@@ -202,7 +202,14 @@ def check_event(event: dict) -> Optional[Detection]:
             evidence    = [event],
         )
     # R017 — T1547 Persistence location write
-    if type_ in ("open", "lsm_open", "write") and file_ and any(
+    # An open() only counts as a write when its flags ask for write access. The agent reports the open flags; a read-only
+    # open of a unit file (a script that cats its own drop-in, systemd itself, a backup job) is not persistence. When the
+    # flags are missing the old behaviour stays, so a write is never missed for lack of data.
+    _fl = event.get("flags")
+    _write_intent = True
+    if type_ in ("open", "lsm_open") and isinstance(_fl, (int, float)) and not isinstance(_fl, bool):
+        _write_intent = bool(int(_fl) & 0o3103)   # O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND
+    if type_ in ("open", "lsm_open", "write") and _write_intent and file_ and any(
         p in file_ for p in ("/etc/cron.d/", "/etc/cron.daily/", ".bashrc", ".profile",
                               "/etc/systemd/system/", "/etc/rc.local")):
         return Detection(
