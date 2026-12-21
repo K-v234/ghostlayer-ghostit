@@ -53,6 +53,7 @@ class IdentityDetector:
     def __init__(self):
         # Real, per-uid state: last seen (timestamp, source_ip)
         self._last_login: dict[tuple, tuple[float, str]] = {}   # (machine_id, uid) -> (ts, ip)
+        self._recent_shell: dict[tuple, float] = {}              # (machine_id, pid, program) -> ts, see check_pass_the_hash
 
     def check_pass_the_hash(self, event: dict) -> Optional[IdentityAlert]:
         """
@@ -82,6 +83,25 @@ class IdentityDetector:
             elif comm not in PTH_SUSPICIOUS_COMMS:
                 return None
         elif comm not in PTH_SUSPICIOUS_COMMS:
+            return None
+
+        # Container health checks and start-up run through Ghost IT's own containers. The agent marks an exec whose process sits
+        # in one of their cgroups (read from the root-owned list the kernel-side filter also uses, never by process name). The
+        # event is still stored and still reaches every other rule; only this identity rule skips it. An event the agent could
+        # not place (process already gone, no cgroup data) is not marked and alerts as before.
+        if event.get("platform_container") is True:
+            return None
+
+        # The agent records each exec ATTEMPT, so a program looked up along PATH produces one event per directory tried
+        # (/usr/local/sbin/bash, /usr/local/bin/bash, ... only one exists). One process starting one program is one finding.
+        now = time.time()
+        rkey = (event.get("machine_id") or "", event.get("pid"), comm)
+        prev = self._recent_shell.get(rkey)
+        self._recent_shell[rkey] = now
+        if len(self._recent_shell) > 4096:
+            cutoff = now - 10.0
+            self._recent_shell = {k: t for k, t in self._recent_shell.items() if t >= cutoff}
+        if prev is not None and now - prev < 5.0:
             return None
 
         return IdentityAlert(

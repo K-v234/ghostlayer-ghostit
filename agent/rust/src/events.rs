@@ -148,6 +148,11 @@ pub struct GhostEvent {
     /// Number of identical occurrences this record stands for (set only on a coalesced summary; absent means 1).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coalesced: Option<u32>,
+    /// True on an exec event whose process sits in the cgroup of one of Ghost IT's own containers (health checks, container
+    /// start-up). Set only when the cgroup could be read and matched; any failure leaves it false, so the detection engine
+    /// never skips an event for lack of data. The event itself is still reported.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub platform_container: bool,
 }
 
 /// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
@@ -184,6 +189,43 @@ fn is_plumbing_read(is_read: bool, comm: &str, path: Option<&str>) -> bool {
             || p.starts_with("/run/docker/containerd/")
             || p.starts_with("/run/containerd/")
             || p.starts_with("/var/run/containerd/"))
+}
+
+/// Cgroup ids of Ghost IT's own containers, as last read from the root-owned list (same ids the kernel-side filter uses).
+static PLATFORM_CGROUPS: std::sync::OnceLock<std::sync::RwLock<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+
+pub fn publish_platform_cgroups(ids: &std::collections::HashSet<u64>) {
+    let lock = PLATFORM_CGROUPS.get_or_init(|| std::sync::RwLock::new(std::collections::HashSet::new()));
+    if let Ok(mut g) = lock.write() {
+        *g = ids.clone();
+    }
+}
+
+/// The cgroup v2 path from the contents of /proc/<pid>/cgroup ("0::/system.slice/docker-<id>.scope"), if present.
+pub fn cgroup_v2_path(content: &str) -> Option<String> {
+    content.lines().find_map(|l| l.strip_prefix("0::")).map(|p| p.trim().to_string()).filter(|p| p.starts_with('/'))
+}
+
+/// True when `pid` runs inside one of Ghost IT's own containers. Any failure (process already gone, no cgroup v2, path outside
+/// the cgroup root) is false: an event is never marked on guesswork.
+fn in_platform_container(pid: u32) -> bool {
+    let set = match PLATFORM_CGROUPS.get().and_then(|l| l.read().ok()) {
+        Some(g) if !g.is_empty() => g,
+        _ => return false,
+    };
+    let Ok(content) = std::fs::read_to_string(format!("/proc/{}/cgroup", pid)) else { return false };
+    let Some(path) = cgroup_v2_path(&content) else { return false };
+    if path.split('/').any(|c| c == "..") {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(md) = std::fs::metadata(format!("/sys/fs/cgroup{}", path)) {
+            return set.contains(&md.ino());
+        }
+    }
+    false
 }
 
 static PLUMBING_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -331,6 +373,7 @@ impl GhostEvent {
             priority: raw.priority,
             path, flags: raw.flags, score,
             start_time_ns, parent_start_time_ns, exe, coalesced: None,
+            platform_container: matches!(et, EventType::Exec) && in_platform_container(exe_pid),
         })
     }
 }
@@ -685,6 +728,7 @@ fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) 
                     }
                 }
                 if st.last_ids.as_ref() != Some(&want) {
+                    publish_platform_cgroups(&want);
                     info!(count = want.len(), added = add.len(), removed = del.len(), "ignored cgroups updated");
                     st.last_ids = Some(want);
                 }
@@ -992,5 +1036,31 @@ fn send_std(t: &mpsc::SyncSender<serde_json::Value>, v: serde_json::Value) {
             let prev = STD_CHAN_LOGGED.swap(n, Relaxed);
             warn!(total = n, since_last_report = n - prev, "standard channel full: events dropped inside the agent");
         }
+    }
+}
+
+#[cfg(test)]
+mod platform_container_tests {
+    use super::*;
+
+    #[test]
+    fn parses_cgroup_v2_path() {
+        assert_eq!(cgroup_v2_path("0::/system.slice/docker-abc.scope\n").as_deref(), Some("/system.slice/docker-abc.scope"));
+        assert_eq!(cgroup_v2_path("12:cpu:/x\n0::/a/b\n").as_deref(), Some("/a/b"));
+    }
+
+    #[test]
+    fn no_v2_line_or_relative_path_is_not_a_match() {
+        assert_eq!(cgroup_v2_path("12:cpu:/x\n"), None);
+        assert_eq!(cgroup_v2_path("0::relative\n"), None);
+        assert_eq!(cgroup_v2_path(""), None);
+    }
+
+    #[test]
+    fn unknown_or_missing_process_is_never_marked() {
+        publish_platform_cgroups(&std::collections::HashSet::from([1u64]));
+        assert!(!in_platform_container(u32::MAX));
+        publish_platform_cgroups(&std::collections::HashSet::new());
+        assert!(!in_platform_container(std::process::id()));
     }
 }

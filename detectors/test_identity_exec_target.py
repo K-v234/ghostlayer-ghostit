@@ -32,3 +32,18 @@ def test_normal_users_stay_quiet():
 def test_no_program_named_falls_back_to_caller_and_windows_unchanged():
     assert _pth(comm="bash") is not None
     assert IdentityDetector().check_pass_the_hash({"type": "process_exec", "uid": 0, "comm": "powershell.exe"}) is not None
+
+
+def test_platform_container_marker_skips_only_when_true():
+    assert _pth(comm="runc:[2:INIT]", file="/bin/sh", platform_container=True) is None
+    assert _pth(comm="runc:[2:INIT]", file="/bin/sh", platform_container=False) is not None
+    assert _pth(comm="runc:[2:INIT]", file="/bin/sh", platform_container="true") is not None   # only a real boolean counts
+    assert _pth(comm="runc:[2:INIT]", file="/bin/sh") is not None
+
+
+def test_path_search_attempts_count_once_but_other_processes_still_alert():
+    d = IdentityDetector()
+    ev = {"type": "exec", "uid": 0, "comm": "agent", "pid": 4242, "machine_id": "m"}
+    hits = [d.check_pass_the_hash({**ev, "file": f"{x}/bash"}) for x in ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin")]
+    assert sum(h is not None for h in hits) == 1
+    assert d.check_pass_the_hash({**ev, "pid": 4243, "file": "/usr/bin/bash"}) is not None   # a different process is a new finding
