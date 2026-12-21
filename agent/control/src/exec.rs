@@ -15,11 +15,10 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 pub const SUPPORTED: &[&str] = &["ping", "report_status", "probe_collector", "restart_collector", "isolate_network", "release_isolation"];
-// Windows: check-in and status only. There is no collector link (restart/probe) and no isolation backend in this build, so
-// every other action is refused before it reaches the executor (see execute_with). Isolating a Windows host needs its own
-// firewall implementation behind the same two-person approval; it is deliberately not done here.
+// Windows: check-in, status and network isolation (Windows Firewall block rules, see fwrules.rs). There is no collector link
+// (restart/probe) in this build, so those actions are refused before they reach the executor (see execute_with).
 #[cfg(windows)]
-pub const SUPPORTED: &[&str] = &["ping", "report_status"];
+pub const SUPPORTED: &[&str] = &["ping", "report_status", "isolate_network", "release_isolation"];
 #[cfg(not(any(target_os = "linux", windows)))]
 pub const SUPPORTED: &[&str] = &["ping", "report_status", "probe_collector", "restart_collector"];
 
@@ -100,9 +99,9 @@ pub async fn execute_with(env: &Envelope, agent_version: &str, started: Instant,
             (ok, json!({ "pong": echo }).to_string())
         }
         "report_status" => {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             let isolation = tokio::task::spawn_blocking(|| crate::isolation::Isolation::from_env().status()).await.unwrap_or(Value::Null);
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", windows)))]
             let isolation = json!({ "supported": false });
             (
             ok,

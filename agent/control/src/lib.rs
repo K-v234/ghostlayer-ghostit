@@ -6,6 +6,7 @@ pub mod pb {
 pub mod client;
 pub mod envelope;
 pub mod exec;
+pub mod fwrules;
 pub mod isolation;
 #[cfg(feature = "pki")]
 pub mod pki;

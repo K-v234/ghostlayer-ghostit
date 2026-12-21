@@ -167,8 +167,17 @@ fn failed(reason: &str, detail: &str) -> (i32, String) {
     (Outcome::Failed as i32, json!({ "reason": reason, "detail": trunc(detail, 300) }).to_string())
 }
 
+/// Which firewall carries the isolation: nftables (Linux) or Windows Firewall block rules through netsh (see fwrules.rs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    Nft,
+    Netsh,
+}
+
 pub struct Isolation {
     pub dir: PathBuf,
+    pub kind: Kind,
+    pub netsh: String,
     pub nft: String,
     pub urls: Vec<String>,
     pub extra_allow: String,
@@ -179,6 +188,8 @@ impl Isolation {
         let get = |n: &str| std::env::var(n).ok().filter(|v| !v.is_empty());
         Isolation {
             dir: crate::client::state_dir(),
+            kind: if cfg!(windows) { Kind::Netsh } else { Kind::Nft },
+            netsh: get("GHOST_ISOLATION_NETSH").unwrap_or_else(|| r"C:\Windows\System32\netsh.exe".into()),
             nft: get("GHOST_ISOLATION_NFT").unwrap_or_else(|| "/usr/sbin/nft".into()),
             urls: ["GHOST_CONTROL_URL", "GHOST_GW_URL"].iter().filter_map(|n| get(n)).collect(),
             extra_allow: get("GHOST_ISOLATION_ALLOW").unwrap_or_default(),
@@ -237,11 +248,77 @@ impl Isolation {
         }
     }
 
+    fn run_netsh(&self, args: &[String]) -> Result<String, String> {
+        let out = Command::new(&self.netsh)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run netsh: {e}"))?;
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            // netsh prints its errors on stdout
+            Err(trunc(&format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).replace(['\r', '\n'], " "), 300))
+        }
+    }
+
+    fn netsh_args(tail: &[&str]) -> Vec<String> {
+        ["advfirewall", "firewall"].iter().chain(tail.iter()).map(|s| s.to_string()).collect()
+    }
+
+    /// Put the isolation in place (replacing an earlier one). Windows: remove our rules, add all six; any failure removes them again.
+    fn apply_rules(&self, allow: &[String]) -> Result<(), String> {
+        match self.kind {
+            Kind::Nft => self.run_nft(&["-f", "-"], Some(&ruleset(allow))).map(|_| ()),
+            Kind::Netsh => {
+                let rules = crate::fwrules::rules(allow)?;
+                let _ = self.remove_netsh_rules();
+                for r in &rules {
+                    let mut a = Self::netsh_args(&["add", "rule"]);
+                    a.extend(r.args.iter().cloned());
+                    if let Err(e) = self.run_netsh(&a) {
+                        let _ = self.remove_netsh_rules();
+                        return Err(format!("{}: {e}", r.name));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn remove_netsh_rules(&self) -> Result<(), String> {
+        for n in crate::fwrules::rule_names() {
+            let _ = self.run_netsh(&Self::netsh_args(&["delete", "rule", &format!("name={n}")]));
+        }
+        // none may be left, whether the set was whole or partial
+        let left: Vec<String> = crate::fwrules::rule_names()
+            .into_iter()
+            .filter(|n| self.run_netsh(&Self::netsh_args(&["show", "rule", &format!("name={n}")])).is_ok())
+            .collect();
+        if left.is_empty() { Ok(()) } else { Err(format!("rules_still_present:{}", left.join(","))) }
+    }
+
+    /// All six rules must exist; the text of their definitions is what gets hashed (so a changed or missing rule changes the hash).
+    fn netsh_listing(&self) -> Result<String, String> {
+        let mut all = String::new();
+        for n in crate::fwrules::rule_names() {
+            all += &self.run_netsh(&Self::netsh_args(&["show", "rule", &format!("name={n}")]))?;
+        }
+        Ok(all)
+    }
+
     fn table_listing(&self) -> Result<String, String> {
-        self.run_nft(&["list", "table", "inet", TABLE], None)
+        match self.kind {
+            Kind::Nft => self.run_nft(&["list", "table", "inet", TABLE], None),
+            Kind::Netsh => self.netsh_listing(),
+        }
     }
 
     fn remove_table(&self) -> Result<(), String> {
+        if self.kind == Kind::Netsh {
+            // a partial set (some rules gone) still has to be cleaned: delete every name, then require that none is left
+            return self.remove_netsh_rules();
+        }
         if self.table_listing().is_err() {
             return Ok(()); // already absent
         }
@@ -275,15 +352,15 @@ impl Isolation {
             Ok(a) => a,
             Err(e) => return failed("management_path_unsafe", &e), // never isolate when the control path cannot be kept open
         };
-        if let Err(e) = self.run_nft(&["-f", "-"], Some(&ruleset(&allow))) {
+        if let Err(e) = self.apply_rules(&allow) {
             let _ = self.remove_table();
-            return failed("nft_apply_failed", &e);
+            return failed("firewall_apply_failed", &e);
         }
         let rule_hash = match self.table_listing() {
             Ok(l) => hash(&l),
             Err(e) => {
                 let _ = self.remove_table();
-                return failed("nft_readback_failed", &e);
+                return failed("firewall_readback_failed", &e);
             }
         };
         let st = State {
@@ -344,7 +421,7 @@ impl Isolation {
             };
         }
         if self.table_listing().is_err() {
-            return match self.run_nft(&["-f", "-"], Some(&ruleset(&st.allow))) {
+            return match self.apply_rules(&st.allow) {
                 Ok(_) => {
                     if let Ok(l) = self.table_listing() {
                         st.rule_hash = hash(&l);
@@ -421,12 +498,65 @@ exit 2
         })
     }
 
+    const FAKE_NETSH: &str = r#"#!/bin/sh
+D=$(dirname "$0"); R="$D/rules"; mkdir -p "$R"
+verb="$3"
+name=""
+for a in "$@"; do case "$a" in name=*) name="${a#name=}";; esac; done
+case "$verb" in
+  add) if [ -f "$D/failadd" ] && [ "$name" = "$(cat "$D/failadd")" ]; then echo "The parameter is incorrect."; exit 1; fi
+       printf '%s\n' "$@" > "$R/$name"; echo "Ok."; exit 0;;
+  delete) if [ -f "$R/$name" ]; then rm "$R/$name"; echo "Deleted 1 rule(s)."; exit 0; fi; echo "No rules match the specified criteria."; exit 1;;
+  show) if [ -f "$R/$name" ]; then cat "$R/$name"; exit 0; fi; echo "No rules match the specified criteria."; exit 1;;
+esac
+exit 2
+"#;
+
+    // Same one-time write as shared_nft (see the comment there): avoids "text file busy" when tests run in parallel.
+    fn shared_netsh() -> &'static std::path::PathBuf {
+        static SHARED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        SHARED.get_or_init(|| {
+            let dir = std::env::temp_dir().join(format!("ghostit-fake-netsh-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("netsh");
+            std::fs::write(&f, FAKE_NETSH).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            for _ in 0..500 {
+                match std::process::Command::new(&f).arg("probe").status() {
+                    Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    _ => break,
+                }
+            }
+            f
+        })
+    }
+
+    fn rig_win(urls: &[&str]) -> (tempfile::TempDir, Isolation) {
+        let d = tempfile::tempdir().unwrap();
+        let ns = d.path().join("netsh");
+        std::fs::hard_link(shared_netsh(), &ns).expect("hard link the fake netsh into the test folder");
+        let iso = Isolation {
+            dir: d.path().join("state"),
+            kind: Kind::Netsh,
+            netsh: ns.to_string_lossy().into_owned(),
+            nft: String::new(),
+            urls: urls.iter().map(|s| s.to_string()).collect(),
+            extra_allow: String::new(),
+        };
+        (d, iso)
+    }
+    fn win_rules(d: &tempfile::TempDir) -> usize {
+        std::fs::read_dir(d.path().join("rules")).map(|r| r.count()).unwrap_or(0)
+    }
+
     fn rig(urls: &[&str]) -> (tempfile::TempDir, Isolation) {
         let d = tempfile::tempdir().unwrap();
         let nft = d.path().join("nft");
         std::fs::hard_link(shared_nft(), &nft).expect("hard link the fake nft into the test folder");
         let iso = Isolation {
             dir: d.path().join("state"),
+            kind: Kind::Nft,
+            netsh: String::new(),
             nft: nft.to_string_lossy().into_owned(),
             urls: urls.iter().map(|s| s.to_string()).collect(),
             extra_allow: String::new(),
@@ -537,7 +667,7 @@ exit 2
         let (d, iso) = rig(&["https://127.0.0.1:9444"]);
         std::fs::write(d.path().join("fail"), "").unwrap();
         let r = iso.isolate("c1", &p(json!({"fencing_token": 1})), 1000);
-        assert_eq!((r.0, js(&r)["reason"].as_str()), (FAIL, Some("nft_apply_failed")));
+        assert_eq!((r.0, js(&r)["reason"].as_str()), (FAIL, Some("firewall_apply_failed")));
         assert!(!present(&d) && !iso.load().active);
     }
 
@@ -594,5 +724,84 @@ exit 2
         std::fs::write(iso.dir.join("isolation.json"), "{not json").unwrap();
         assert_eq!(iso.isolate("c1", &p(json!({"fencing_token": 1})), 1000).0, OK);
         assert!(iso.dir.join("isolation.corrupt").exists());
+    }
+
+    #[test]
+    fn windows_isolate_installs_six_block_rules_that_exclude_the_manager() {
+        let (d, iso) = rig_win(&["https://192.168.154.130:9444"]);
+        let r = iso.isolate("w1", &p(json!({"fencing_token": 2, "max_seconds": 120})), 1000);
+        assert_eq!(r.0, OK, "{}", r.1);
+        assert_eq!(win_rules(&d), 6);
+        let out_v4 = std::fs::read_to_string(d.path().join("rules/GhostIT-Isolation-out-v4")).unwrap();
+        assert!(out_v4.contains("action=block") && out_v4.contains("dir=out") && out_v4.contains("remoteip="));
+        assert!(!out_v4.contains("192.168.154.130-") && !out_v4.contains("-192.168.154.130"), "{out_v4}");
+        assert!(out_v4.contains("192.168.154.129") && out_v4.contains("192.168.154.131"), "{out_v4}");
+        assert_eq!(js(&r)["rule_hash"].as_str().unwrap().len(), 64);
+        let st = iso.load();
+        assert_eq!((st.active, st.highest_token), (true, 2));
+    }
+
+    #[test]
+    fn windows_release_removes_every_rule_and_is_repeatable() {
+        let (d, iso) = rig_win(&["https://192.168.154.130:9444"]);
+        assert_eq!(iso.isolate("w1", &p(json!({"fencing_token": 2})), 1000).0, OK);
+        let r = iso.release("w2", &p(json!({"fencing_token": 3})), 1010);
+        assert_eq!(r.0, OK, "{}", r.1);
+        assert_eq!(win_rules(&d), 0);
+        assert_eq!(iso.release("w3", &p(json!({"fencing_token": 3})), 1020).0, OK); // releasing twice is harmless
+        assert!(!iso.load().active);
+    }
+
+    #[test]
+    fn windows_failure_halfway_leaves_no_rules_and_no_state() {
+        let (d, iso) = rig_win(&["https://192.168.154.130:9444"]);
+        std::fs::create_dir_all(d.path().join("rules")).unwrap();
+        std::fs::write(d.path().join("failadd"), "GhostIT-Isolation-out-v4").unwrap(); // fourth rule fails to add
+        let r = iso.isolate("w1", &p(json!({"fencing_token": 2})), 1000);
+        assert_eq!((r.0, js(&r)["reason"].as_str()), (FAIL, Some("firewall_apply_failed")));
+        assert_eq!(win_rules(&d), 0);
+        assert!(!iso.load().active);
+    }
+
+    #[test]
+    fn windows_stale_token_cannot_release() {
+        let (d, iso) = rig_win(&["https://192.168.154.130:9444"]);
+        assert_eq!(iso.isolate("w1", &p(json!({"fencing_token": 5})), 1000).0, OK);
+        let r = iso.release("w2", &p(json!({"fencing_token": 4})), 1001);
+        assert_eq!((r.0, js(&r)["reason"].as_str()), (REJ, Some("stale_fencing_token")));
+        assert_eq!(win_rules(&d), 6);
+    }
+
+    #[test]
+    fn windows_watchdog_repairs_a_missing_rule_and_enforces_the_deadline() {
+        let (d, iso) = rig_win(&["https://192.168.154.130:9444"]);
+        assert_eq!(iso.isolate("w1", &p(json!({"fencing_token": 2, "max_seconds": 120})), 1000).0, OK);
+        assert_eq!(iso.tick(1010), None);
+        std::fs::remove_file(d.path().join("rules/GhostIT-Isolation-in-v6udp")).unwrap(); // somebody deleted one rule
+        assert_eq!(iso.tick(1020).as_deref(), Some("isolation_reapplied"));
+        assert_eq!(win_rules(&d), 6);
+        assert_eq!(iso.tick(1120).as_deref(), Some("isolation_expired_and_released"));
+        assert_eq!(win_rules(&d), 0);
+        assert!(!iso.load().active);
+    }
+
+    #[test]
+    fn windows_status_shows_what_the_firewall_holds() {
+        let (d, iso) = rig_win(&["https://192.168.154.130:9444"]);
+        assert_eq!(iso.status()["active"], json!(false));
+        assert_eq!(iso.isolate("w1", &p(json!({"fencing_token": 2})), 1000).0, OK);
+        let s = iso.status();
+        assert_eq!((s["active"].as_bool(), s["table_present"].as_bool()), (Some(true), Some(true)));
+        assert_eq!(s["live_rule_hash"], s["applied_rule_hash"]);
+        std::fs::remove_file(d.path().join("rules/GhostIT-Isolation-out-v4")).unwrap();
+        assert_eq!(iso.status()["table_present"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn windows_refuses_when_the_management_path_is_unresolvable() {
+        let (d, iso) = rig_win(&["https://no-such-host.invalid:9444"]);
+        let r = iso.isolate("w1", &p(json!({"fencing_token": 1})), 1000);
+        assert_eq!((r.0, js(&r)["reason"].as_str()), (FAIL, Some("management_path_unsafe")));
+        assert_eq!(win_rules(&d), 0);
     }
 }
