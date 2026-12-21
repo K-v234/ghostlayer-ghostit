@@ -417,6 +417,16 @@ bool EtwProvider::is_sane_process_name(const std::string& s)
 // zero contact between the two threads' hot paths.
 static std::mutex snapshot_map_mutex_;
 static std::unordered_map<uint32_t, uint32_t> snapshot_map_;
+// pid -> executable name, filled from the same process snapshot. Only ProcessStart events used to carry a name;
+// file, network and exit events arrived with an empty comm, so rules that match on the process name never saw them.
+static std::unordered_map<uint32_t, std::string> name_map_;
+
+static std::string narrow_ascii(const wchar_t* w)
+{
+    std::string s;
+    for (; *w; ++w) s += (*w > 0 && *w < 128) ? static_cast<char>(*w) : '?';
+    return s;
+}
 
 static void refresh_snapshot_map()
 {
@@ -425,14 +435,20 @@ static void refresh_snapshot_map()
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof(PROCESSENTRY32W);
     std::unordered_map<uint32_t, uint32_t> fresh;
+    std::unordered_map<uint32_t, std::string> fresh_names;
     if (Process32FirstW(hSnap, &pe)) {
         do {
             fresh[pe.th32ProcessID] = pe.th32ParentProcessID;
+            fresh_names[pe.th32ProcessID] = narrow_ascii(pe.szExeFile);
         } while (Process32NextW(hSnap, &pe));
     }
     CloseHandle(hSnap);
     std::lock_guard<std::mutex> lk(snapshot_map_mutex_);
     snapshot_map_ = std::move(fresh);
+    // Keep names of processes that already exited since the last snapshot (their late file/exit events still
+    // arrive); the cache is bounded.
+    for (auto& kv : fresh_names) name_map_[kv.first] = std::move(kv.second);
+    if (name_map_.size() > 20000) name_map_.clear();
 }
 
 // Called ONLY from dispatch_event() on the ETW thread. Does the absolute
@@ -492,6 +508,29 @@ void EtwProvider::ppid_worker_loop()
             }
             // Keep a CRITICAL priority set by the detectors (canary, ETW-TI, temp image loads); everything
             // else stays "high" as before. GHOST_LAYER_ETW (0x02) belongs in the layer field, not priority.
+            // Name every event by its process, not just ProcessStart: use the cache, then the Win32 lookup.
+            if (evt.comm[0] == 0) {
+                std::string nm;
+                {
+                    std::lock_guard<std::mutex> mlk(snapshot_map_mutex_);
+                    auto it = name_map_.find(evt.pid);
+                    if (it != name_map_.end()) nm = it->second;
+                }
+                if (nm.empty() && evt.pid > 4) {
+                    std::string base = wstr_to_utf8(resolve_process_name(evt.pid));
+                    if (is_sane_process_name(base)) nm = base;
+                }
+                if (!nm.empty()) {
+                    strncpy(evt.comm, nm.c_str(), sizeof(evt.comm) - 1);
+                    evt.comm[sizeof(evt.comm) - 1] = 0;
+                    std::lock_guard<std::mutex> mlk(snapshot_map_mutex_);
+                    name_map_[evt.pid] = nm;
+                } else if (evt.pid == 4) {
+                    snprintf(evt.comm, sizeof(evt.comm), "System");
+                } else {
+                    snprintf(evt.comm, sizeof(evt.comm), "pid_%u", evt.pid);
+                }
+            }
             if (evt.priority != GHOST_PRI_CRITICAL) evt.priority = GHOST_PRI_HIGH;
             if (evt.layer == 0) evt.layer = GHOST_LAYER_ETW;
             ++events_captured_;
