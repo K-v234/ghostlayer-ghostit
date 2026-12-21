@@ -6,7 +6,7 @@ foreach ($n in $names) {
     $t = Get-ScheduledTask -TaskName $n
     $s = $t.Settings
     $s.RestartCount = 999
-    $s.RestartInterval = New-TimeSpan -Minutes 1
+    $s.RestartInterval = "PT1M"                         # ISO 8601 text, not a TimeSpan
     $s.ExecutionTimeLimit = "PT0S"                      # never kill by time
     $s.StartWhenAvailable = $true
     $s.DisallowStartIfOnBatteries = $false
