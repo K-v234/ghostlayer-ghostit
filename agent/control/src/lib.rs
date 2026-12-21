@@ -7,6 +7,8 @@ pub mod client;
 pub mod envelope;
 pub mod exec;
 pub mod isolation;
+#[cfg(feature = "pki")]
+pub mod pki;
 pub mod state;
 pub mod vitals;
 
