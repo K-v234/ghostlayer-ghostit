@@ -262,6 +262,28 @@ const ENTROPY_BUDGET_PER_SEC: u64 = 300;
 static ENTROPY_WINDOW_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ENTROPY_WINDOW_USED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+static ENT_OK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_NO_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_OPEN_FAIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_NOT_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_TOO_SMALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_LAST_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One line a minute: how many rename samples worked and why the others did not (only when sampling was attempted).
+pub fn log_entropy_stats_if_due() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let last = ENT_LAST_LOG.load(Relaxed);
+    if now.saturating_sub(last) < 60 || ENT_LAST_LOG.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let (ok, nb, of, nf, ts) = (ENT_OK.swap(0, Relaxed), ENT_NO_BUDGET.swap(0, Relaxed), ENT_OPEN_FAIL.swap(0, Relaxed),
+        ENT_NOT_FILE.swap(0, Relaxed), ENT_TOO_SMALL.swap(0, Relaxed));
+    if ok + nb + of + nf + ts > 0 {
+        tracing::info!(sampled = ok, no_budget = nb, open_failed = of, not_regular = nf, too_small = ts, "rename entropy sampling, last minute");
+    }
+}
+
 /// True while the per-second sampling budget lasts. Sampling is best effort and must never slow the event path.
 fn entropy_budget_ok() -> bool {
     use std::sync::atomic::Ordering::Relaxed;
@@ -278,15 +300,27 @@ fn entropy_budget_ok() -> bool {
 pub fn sample_file_entropy(path: &str) -> Option<f32> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    if !path.starts_with('/') || !entropy_budget_ok() {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !path.starts_with('/') {
         return None;
     }
-    let mut f = std::fs::OpenOptions::new()
+    if !entropy_budget_ok() {
+        ENT_NO_BUDGET.fetch_add(1, Relaxed);
+        return None;
+    }
+    let mut f = match std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(path)
-        .ok()?;
+    {
+        Ok(f) => f,
+        Err(_) => {
+            ENT_OPEN_FAIL.fetch_add(1, Relaxed);
+            return None;
+        }
+    };
     if !f.metadata().ok()?.is_file() {
+        ENT_NOT_FILE.fetch_add(1, Relaxed);
         return None;
     }
     let mut buf = vec![0u8; ENTROPY_SAMPLE_BYTES];
@@ -299,12 +333,16 @@ pub fn sample_file_entropy(path: &str) -> Option<f32> {
         }
     }
     if got < ENTROPY_MIN_BYTES {
+        ENT_TOO_SMALL.fetch_add(1, Relaxed);
         return None;
     }
+    ENT_OK.fetch_add(1, Relaxed);
     Some(shannon_entropy(&buf[..got]))
 }
 #[cfg(not(unix))]
 pub fn sample_file_entropy(_path: &str) -> Option<f32> { None }
+#[cfg(not(unix))]
+pub fn log_entropy_stats_if_due() {}
 
 /// A relative rename path (an `mv a b` run from the file's folder, or ransomware walking a tree) is resolved against the caller's
 /// working directory, read from /proc at the time of the event. Any doubt (the process already exited, a `..` component, a
@@ -859,6 +897,7 @@ pub async fn run_event_loop(
 #[cfg(target_os = "linux")]
 fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) {
     refresh_automation();
+    log_entropy_stats_if_due();
     if let (Some(m), Ok(file)) = (cg, std::env::var("GHOST_IGNORE_CGROUPS_FILE")) {
         match cgx::desired(std::path::Path::new(&file)) {
             Ok(want) => {
