@@ -54,5 +54,5 @@ def test_host_automation_marker_skips_and_is_counted():
     ev = {"type": "exec", "uid": 0, "comm": "bash", "file": "/bin/sh", "pid": 9, "machine_id": "m", "host_automation": "agent-drops"}
     assert d.check_pass_the_hash(ev) is None
     assert d.suppressed == {"agent-drops": 1}
-    for bad in ("", None, True, 7):
-        assert d.check_pass_the_hash({**ev, "pid": 10 + (bad is None), "host_automation": bad, "file": "/bin/sh"}) is not None
+    for i, bad in enumerate(("", None, True, 7)):
+        assert d.check_pass_the_hash({**ev, "pid": 100 + i, "host_automation": bad}) is not None   # only a non-empty string counts
