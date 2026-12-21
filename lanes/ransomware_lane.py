@@ -123,14 +123,14 @@ def _imp():
         from detection.alert_publisher import AlertPublisher
     except ImportError:
         from alert_publisher import AlertPublisher
-    return TopicSource, to_pipeline_event, AlertPublisher
+    return TopicSource, to_pipeline_event, AlertPublisher, event_to_legacy
 
 
 def main():
     logging.basicConfig(level=os.environ.get("GHOST_LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     os.environ["GHOST_TOPIC_MAX_LAG"] = "0"      # this lane never sheds (forced, not setdefault)
-    TopicSource, to_pipeline_event, AlertPublisher = _imp()
+    TopicSource, to_pipeline_event, AlertPublisher, event_to_legacy = _imp()
     source = TopicSource.from_env(group="ghost-ransom-v1", offset_reset="latest")
     pub = AlertPublisher.from_env()
     det = EventRansomwareDetector()

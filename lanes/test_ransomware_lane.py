@@ -84,6 +84,17 @@ class T(unittest.TestCase):
         self.assertIsNotNone(run(7.95))   # encrypted-looking data under .bak: alert
         self.assertIsNone(run(3.2))       # ordinary text backup: no alert
 
+    def test_imp_returns_every_name_main_unpacks(self):
+        import inspect
+        src = inspect.getsource(rl.main)
+        self.assertIn("event_to_legacy", src)
+        try:
+            got = rl._imp()
+        except ImportError:
+            self.skipTest("lane runtime dependencies not installed here")
+        self.assertEqual(len(got), 4)
+        self.assertTrue(callable(got[3]))
+
 
 if __name__ == "__main__":
     unittest.main()
