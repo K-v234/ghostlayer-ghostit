@@ -153,6 +153,11 @@ pub struct GhostEvent {
     /// never skips an event for lack of data. The event itself is still reported.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub platform_container: bool,
+    /// Shannon entropy (bits per byte, 0..8) of the first bytes of a renamed file, measured by the agent. Absent when the file
+    /// could not be sampled (relative or truncated path, not a regular file, too small, unreadable, or the per-second budget
+    /// was used up). Encrypted data is close to 8; text and ordinary backups are far lower.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entropy: Option<f32>,
 }
 
 /// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
@@ -227,6 +232,76 @@ fn in_platform_container(pid: u32) -> bool {
     }
     false
 }
+
+/// Shannon entropy in bits per byte of `data`.
+pub fn shannon_entropy(data: &[u8]) -> f32 {
+    if data.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 256];
+    for &b in data {
+        counts[b as usize] += 1;
+    }
+    let n = data.len() as f32;
+    let mut h = 0.0f32;
+    for &c in counts.iter() {
+        if c > 0 {
+            let p = c as f32 / n;
+            h -= p * p.log2();
+        }
+    }
+    h
+}
+
+const ENTROPY_SAMPLE_BYTES: usize = 4096;
+const ENTROPY_MIN_BYTES: usize = 256; // below this the estimate is meaningless
+const ENTROPY_BUDGET_PER_SEC: u64 = 300;
+static ENTROPY_WINDOW_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENTROPY_WINDOW_USED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// True while the per-second sampling budget lasts. Sampling is best effort and must never slow the event path.
+fn entropy_budget_ok() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if ENTROPY_WINDOW_START.swap(now, Relaxed) != now {
+        ENTROPY_WINDOW_USED.store(0, Relaxed);
+    }
+    ENTROPY_WINDOW_USED.fetch_add(1, Relaxed) < ENTROPY_BUDGET_PER_SEC
+}
+
+/// Entropy of the first bytes of the regular file at the absolute `path`; None on any doubt. The open never blocks (a FIFO or
+/// device planted under a ransomware-looking name cannot stall the agent) and never follows a final symlink.
+#[cfg(unix)]
+pub fn sample_file_entropy(path: &str) -> Option<f32> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    if !path.starts_with('/') || !entropy_budget_ok() {
+        return None;
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut buf = vec![0u8; ENTROPY_SAMPLE_BYTES];
+    let mut got = 0;
+    while got < buf.len() {
+        match f.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(_) => return None,
+        }
+    }
+    if got < ENTROPY_MIN_BYTES {
+        return None;
+    }
+    Some(shannon_entropy(&buf[..got]))
+}
+#[cfg(not(unix))]
+pub fn sample_file_entropy(_path: &str) -> Option<f32> { None }
 
 static PLUMBING_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -366,6 +441,7 @@ impl GhostEvent {
         let exe = if !comm.is_empty() && comm.bytes().all(|b| b.is_ascii_digit()) {
             std::fs::read_link(format!("/proc/{}/exe", exe_pid)).ok().and_then(|p| p.to_str().map(|s| s.to_string()))
         } else { None };
+        let entropy = if matches!(et, EventType::Rename) { path.as_deref().and_then(sample_file_entropy) } else { None };
         Some(GhostEvent {
             ts: raw.timestamp_ns, pid: raw.pid, ppid: raw.parent_pid,
             uid: raw.uid, gid: raw.gid, comm,
@@ -374,6 +450,7 @@ impl GhostEvent {
             path, flags: raw.flags, score,
             start_time_ns, parent_start_time_ns, exe, coalesced: None,
             platform_container: matches!(et, EventType::Exec) && in_platform_container(exe_pid),
+            entropy,
         })
     }
 }
@@ -1062,5 +1139,42 @@ mod platform_container_tests {
         assert!(!in_platform_container(u32::MAX));
         publish_platform_cgroups(&std::collections::HashSet::new());
         assert!(!in_platform_container(std::process::id()));
+    }
+}
+
+#[cfg(test)]
+mod entropy_tests {
+    use super::*;
+
+    #[test]
+    fn entropy_of_known_inputs() {
+        assert_eq!(shannon_entropy(&[]), 0.0);
+        assert!(shannon_entropy(&[7u8; 1000]) < 0.001);
+        let all: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+        assert!((shannon_entropy(&all) - 8.0).abs() < 0.001);
+        let text = b"setting=1\n# edited\n".repeat(100);
+        assert!(shannon_entropy(&text) < 4.5);
+    }
+
+    #[test]
+    fn samples_only_what_it_can_trust() {
+        assert_eq!(sample_file_entropy("relative/file"), None);
+        assert_eq!(sample_file_entropy("/definitely/not/here"), None);
+        assert_eq!(sample_file_entropy("/dev/zero"), None);  // not a regular file
+        let dir = std::env::temp_dir().join(format!("ghost-ent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hi = dir.join("hi.bin");
+        let lo = dir.join("lo.txt");
+        let tiny = dir.join("tiny");
+        std::fs::write(&hi, (0..=255u8).cycle().take(8192).collect::<Vec<u8>>()).unwrap();
+        std::fs::write(&lo, b"key=value\n".repeat(500)).unwrap();
+        std::fs::write(&tiny, b"abc").unwrap();
+        assert!(sample_file_entropy(hi.to_str().unwrap()).unwrap() > 7.9);
+        assert!(sample_file_entropy(lo.to_str().unwrap()).unwrap() < 4.0);
+        assert_eq!(sample_file_entropy(tiny.to_str().unwrap()), None);
+        let link = dir.join("link");
+        let _ = std::os::unix::fs::symlink(&hi, &link);
+        assert_eq!(sample_file_entropy(link.to_str().unwrap()), None);   // final symlink is not followed
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

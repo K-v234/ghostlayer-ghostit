@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 WINDOW_SEC = float(os.environ.get("GHOST_RANSOM_WINDOW_S", "30"))
 MIN_FILES = int(os.environ.get("GHOST_RANSOM_MIN_FILES", "25"))
 COOLDOWN_SEC = 60.0
+ENTROPY_APPENDED_MIN = float(os.environ.get("GHOST_RANSOM_ENTROPY_MIN", "6.5"))
+ENTROPY_BENIGN_SUFFIX_MIN = float(os.environ.get("GHOST_RANSOM_ENTROPY_BENIGN_MIN", "7.5"))
 MAX_KEYS = 2048
 MAX_PER_KEY = 4096
 
@@ -116,15 +118,26 @@ class EventRansomwareDetector:
             return None
 
         kind = None
+        ent = event.get("entropy")
+        ent = float(ent) if isinstance(ent, (int, float)) and not isinstance(ent, bool) else None
         if self._ext(path) in RANSOM_EXTENSIONS:
             kind = "known"
         else:
             i, slash = path.rfind("."), path.rfind("/")
-            if i > slash + 1 and path[i:].lower() not in BENIGN_APPENDED_SUFFIXES:
-                w = self._written.get(key)
-                ts = w.get(path[:i]) if w is not None else None
-                if ts is not None and now - ts <= self.window:
-                    kind = "appended"
+            if i > slash + 1:
+                # The agent measures the Shannon entropy (bits per byte, 0..8) of the renamed file's first bytes when it can.
+                # Encrypted data is close to 8; text, config files and ordinary backups are far lower. A suffix that ordinary
+                # software appends counts only if the file really looks encrypted; any other appended suffix counts unless the
+                # content is clearly not (entropy unknown keeps the earlier behaviour: counted).
+                if path[i:].lower() in BENIGN_APPENDED_SUFFIXES:
+                    plausible = ent is not None and ent >= ENTROPY_BENIGN_SUFFIX_MIN
+                else:
+                    plausible = ent is None or ent >= ENTROPY_APPENDED_MIN
+                if plausible:
+                    w = self._written.get(key)
+                    ts = w.get(path[:i]) if w is not None else None
+                    if ts is not None and now - ts <= self.window:
+                        kind = "appended"
         if kind is None:
             return None
         hits = self._hits.setdefault(key, {})
