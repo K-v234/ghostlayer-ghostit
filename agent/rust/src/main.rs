@@ -13,6 +13,7 @@ mod config;
 mod coalesce;
 mod ratelimit;
 mod events;
+mod automation;
 mod grpc_transport;
 mod pipeline;
 mod proc_start;

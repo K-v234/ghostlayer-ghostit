@@ -44,6 +44,18 @@ def build_alert(rw, e, now=None):
     }
 
 
+def with_entropy(d, ev, to_legacy):
+    """to_pipeline_event keeps only an allow-list of fields (shared with the archive writers and the Parquet schema), and the
+    agent-measured file entropy is not on it. Carry just that one value across, as a finite number in 0..8, or not at all."""
+    try:
+        v = to_legacy(ev, 0).get("entropy")
+    except Exception:
+        return d
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and 0.0 <= v <= 8.0:
+        d["entropy"] = float(v)
+    return d
+
+
 def handle(e, det, publish, now=None):
     """One event in; returns the alert dict if one was published."""
     if e.get("type") not in WRITE_TYPES:
@@ -103,22 +115,22 @@ def handle_exfil(e, det, publish, now=None):
 def _imp():
     try:
         from lanes.topic_source import TopicSource
-        from lanes.ghost_events import to_pipeline_event
+        from lanes.ghost_events import to_pipeline_event, event_to_legacy
     except ImportError:
         from topic_source import TopicSource
-        from ghost_events import to_pipeline_event
+        from ghost_events import to_pipeline_event, event_to_legacy
     try:
         from detection.alert_publisher import AlertPublisher
     except ImportError:
         from alert_publisher import AlertPublisher
-    return TopicSource, to_pipeline_event, AlertPublisher
+    return TopicSource, to_pipeline_event, AlertPublisher, event_to_legacy
 
 
 def main():
     logging.basicConfig(level=os.environ.get("GHOST_LOG_LEVEL", "INFO"),
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     os.environ["GHOST_TOPIC_MAX_LAG"] = "0"      # this lane never sheds (forced, not setdefault)
-    TopicSource, to_pipeline_event, AlertPublisher = _imp()
+    TopicSource, to_pipeline_event, AlertPublisher, event_to_legacy = _imp()
     source = TopicSource.from_env(group="ghost-ransom-v1", offset_reset="latest")
     pub = AlertPublisher.from_env()
     det = EventRansomwareDetector()
@@ -138,6 +150,7 @@ def main():
                 d = to_pipeline_event(ev)
                 if not d:
                     continue
+                with_entropy(d, ev, event_to_legacy)
                 if not d.get("customer_id"):
                     d["customer_id"] = getattr(ev, "tenant_id", "") or ""
                 if not d.get("machine_id"):

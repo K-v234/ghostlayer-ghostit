@@ -77,6 +77,10 @@ std::string serialize_event(const ghost_event_t& evt) {
     j["path"]       = path_str;
     j["agent"]      = "windows-c9";
     j["machine_id"]  = get_machine_hostname();
+    if (evt.event_type == GHOST_EVT_FILE_RENAME && evt.reserved[12] == 1) {
+        float ent; std::memcpy(&ent, &evt.reserved[8], sizeof(ent));   // set by EtwProvider (bits per byte, first 4 KB)
+        j["entropy"] = ent;
+    }
     if (evt.dst_ip != 0)   j["daddr"]    = ip_to_str(evt.dst_ip);
     if (evt.dst_port != 0) j["dport"]    = evt.dst_port;
     if (evt.src_port != 0) j["sport"]    = evt.src_port;

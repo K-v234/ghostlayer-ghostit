@@ -85,14 +85,16 @@ const WindowsVersionInfo& CoverageMode::version_info() const
 
 std::string CoverageMode::badge_string() const
 {
-    switch (info_.coverage) {
-    case CoverageLevel::FULL:
-        return "Full Coverage (eBPF + ETW)";
-    case CoverageLevel::STANDARD:
-        return "Standard Coverage (ETW only)";
-    default:
-        return "Unknown Coverage";
-    }
+    // Report what is running, not what the OS could run.
+    if (info_.coverage == CoverageLevel::UNKNOWN) return "Unknown Coverage";
+    if (ebpf_active_) return "Full Coverage (eBPF + ETW)";
+    return "Standard Coverage (ETW only)";
+}
+
+void CoverageMode::set_runtime(bool ebpf_active, bool etw_ti_active)
+{
+    ebpf_active_   = ebpf_active;
+    etw_ti_active_ = etw_ti_active;
 }
 
 std::string CoverageMode::to_json() const
@@ -106,13 +108,19 @@ std::string CoverageMode::to_json() const
       << "\"os\":\"" << info_.display_name << "\","
       << "\"build\":" << info_.build << ","
       << "\"coverage\":\""
-      << (info_.coverage == CoverageLevel::FULL ? "full" : "standard")
+      << (ebpf_active_ ? "full" : "standard")
       << "\","
       << "\"badge\":\"" << badge_string() << "\","
       << "\"ebpf_active\":"
-      << (info_.ebpf_supported ? "true" : "false")
+      << (ebpf_active_ ? "true" : "false")
       << ","
       << "\"etw_ti_active\":"
+      << (etw_ti_active_ ? "true" : "false")
+      << ","
+      << "\"ebpf_capable\":"
+      << (info_.ebpf_supported ? "true" : "false")
+      << ","
+      << "\"etw_ti_capable\":"
       << (info_.etw_ti_supported ? "true" : "false")
       << "}";
     return j.str();

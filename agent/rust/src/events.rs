@@ -148,6 +148,19 @@ pub struct GhostEvent {
     /// Number of identical occurrences this record stands for (set only on a coalesced summary; absent means 1).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coalesced: Option<u32>,
+    /// True on an exec event whose process sits in the cgroup of one of Ghost IT's own containers (health checks, container
+    /// start-up). Set only when the cgroup could be read and matched; any failure leaves it false, so the detection engine
+    /// never skips an event for lack of data. The event itself is still reported.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub platform_container: bool,
+    /// Shannon entropy (bits per byte, 0..8) of the first bytes of a renamed file, measured by the agent. Absent when the file
+    /// could not be sampled (relative or truncated path, not a regular file, too small, unreadable, or the per-second budget
+    /// was used up). Encrypted data is close to 8; text and ordinary backups are far lower.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entropy: Option<f32>,
+    /// Id of the host-automation entry (see automation.rs) that covers this exec; absent for everything else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_automation: Option<String>,
 }
 
 /// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
@@ -184,6 +197,342 @@ fn is_plumbing_read(is_read: bool, comm: &str, path: Option<&str>) -> bool {
             || p.starts_with("/run/docker/containerd/")
             || p.starts_with("/run/containerd/")
             || p.starts_with("/var/run/containerd/"))
+}
+
+/// Cgroup ids of Ghost IT's own containers, as last read from the root-owned list (same ids the kernel-side filter uses).
+static PLATFORM_CGROUPS: std::sync::OnceLock<std::sync::RwLock<std::collections::HashSet<u64>>> = std::sync::OnceLock::new();
+
+pub fn publish_platform_cgroups(ids: &std::collections::HashSet<u64>) {
+    let lock = PLATFORM_CGROUPS.get_or_init(|| std::sync::RwLock::new(std::collections::HashSet::new()));
+    if let Ok(mut g) = lock.write() {
+        *g = ids.clone();
+    }
+}
+
+/// The cgroup v2 path from the contents of /proc/<pid>/cgroup ("0::/system.slice/docker-<id>.scope"), if present.
+pub fn cgroup_v2_path(content: &str) -> Option<String> {
+    content.lines().find_map(|l| l.strip_prefix("0::")).map(|p| p.trim().to_string()).filter(|p| p.starts_with('/'))
+}
+
+/// True when `pid` runs inside one of Ghost IT's own containers. Any failure (process already gone, no cgroup v2, path outside
+/// the cgroup root) is false: an event is never marked on guesswork.
+fn in_platform_container(pid: u32) -> bool {
+    let set = match PLATFORM_CGROUPS.get().and_then(|l| l.read().ok()) {
+        Some(g) if !g.is_empty() => g,
+        _ => return false,
+    };
+    let Ok(content) = std::fs::read_to_string(format!("/proc/{}/cgroup", pid)) else { return false };
+    let Some(path) = cgroup_v2_path(&content) else { return false };
+    if path.split('/').any(|c| c == "..") {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(md) = std::fs::metadata(format!("/sys/fs/cgroup{}", path)) {
+            return set.contains(&md.ino());
+        }
+    }
+    false
+}
+
+/// Shannon entropy in bits per byte of `data`.
+pub fn shannon_entropy(data: &[u8]) -> f32 {
+    if data.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 256];
+    for &b in data {
+        counts[b as usize] += 1;
+    }
+    let n = data.len() as f32;
+    let mut h = 0.0f32;
+    for &c in counts.iter() {
+        if c > 0 {
+            let p = c as f32 / n;
+            h -= p * p.log2();
+        }
+    }
+    h
+}
+
+const ENTROPY_SAMPLE_BYTES: usize = 4096;
+const ENTROPY_MIN_BYTES: usize = 256; // below this the estimate is meaningless
+const ENTROPY_BUDGET_PER_SEC: u64 = 300;
+static ENTROPY_WINDOW_START: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENTROPY_WINDOW_USED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+static ENT_OK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_NO_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_OPEN_FAIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_NOT_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_TOO_SMALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static ENT_LAST_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// One line a minute: how many rename samples worked and why the others did not (only when sampling was attempted).
+pub fn log_entropy_stats_if_due() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let last = ENT_LAST_LOG.load(Relaxed);
+    if now.saturating_sub(last) < 60 || ENT_LAST_LOG.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let (ok, nb, of, nf, ts) = (ENT_OK.swap(0, Relaxed), ENT_NO_BUDGET.swap(0, Relaxed), ENT_OPEN_FAIL.swap(0, Relaxed),
+        ENT_NOT_FILE.swap(0, Relaxed), ENT_TOO_SMALL.swap(0, Relaxed));
+    if ok + nb + of + nf + ts > 0 {
+        tracing::info!(sampled = ok, no_budget = nb, open_failed = of, not_regular = nf, too_small = ts, "rename entropy sampling, last minute");
+    }
+}
+
+/// True while the per-second sampling budget lasts. Sampling is best effort and must never slow the event path.
+fn entropy_budget_ok() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if ENTROPY_WINDOW_START.swap(now, Relaxed) != now {
+        ENTROPY_WINDOW_USED.store(0, Relaxed);
+    }
+    ENTROPY_WINDOW_USED.fetch_add(1, Relaxed) < ENTROPY_BUDGET_PER_SEC
+}
+
+/// Entropy of the first bytes of the regular file at the absolute `path`; None on any doubt. The open never blocks (a FIFO or
+/// device planted under a ransomware-looking name cannot stall the agent) and never follows a final symlink.
+#[cfg(unix)]
+pub fn sample_file_entropy(path: &str) -> Option<f32> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::Ordering::Relaxed;
+    if !path.starts_with('/') {
+        return None;
+    }
+    if !entropy_budget_ok() {
+        ENT_NO_BUDGET.fetch_add(1, Relaxed);
+        return None;
+    }
+    let mut f = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(_) => {
+            ENT_OPEN_FAIL.fetch_add(1, Relaxed);
+            return None;
+        }
+    };
+    if !f.metadata().ok()?.is_file() {
+        ENT_NOT_FILE.fetch_add(1, Relaxed);
+        return None;
+    }
+    let mut buf = vec![0u8; ENTROPY_SAMPLE_BYTES];
+    let mut got = 0;
+    while got < buf.len() {
+        match f.read(&mut buf[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(_) => return None,
+        }
+    }
+    if got < ENTROPY_MIN_BYTES {
+        ENT_TOO_SMALL.fetch_add(1, Relaxed);
+        return None;
+    }
+    ENT_OK.fetch_add(1, Relaxed);
+    Some(shannon_entropy(&buf[..got]))
+}
+#[cfg(not(unix))]
+pub fn sample_file_entropy(_path: &str) -> Option<f32> { None }
+#[cfg(not(unix))]
+pub fn log_entropy_stats_if_due() {}
+
+/// A relative rename path (an `mv a b` run from the file's folder, or ransomware walking a tree) is resolved against the caller's
+/// working directory, read from /proc at the time of the event. Any doubt (the process already exited, a `..` component, a
+/// non-UTF-8 cwd) means no sample, never a guessed path.
+#[cfg(unix)]
+pub fn sample_file_entropy_for(pid: u32, path: &str) -> Option<f32> {
+    if path.starts_with('/') {
+        return sample_file_entropy(path);
+    }
+    if path.is_empty() || path.split('/').any(|c| c == "..") {
+        return None;
+    }
+    let cwd = std::fs::read_link(format!("/proc/{}/cwd", pid)).ok()?;
+    let cwd = cwd.to_str()?;
+    if !cwd.starts_with('/') {
+        return None;
+    }
+    sample_file_entropy(&format!("{}/{}", cwd.trim_end_matches('/'), path.trim_start_matches("./")))
+}
+#[cfg(not(unix))]
+pub fn sample_file_entropy_for(_pid: u32, _path: &str) -> Option<f32> { None }
+
+
+
+/// The host-automation list (see automation.rs), reloaded with the cgroup list. None until a valid file has been read.
+static AUTOMATION: std::sync::OnceLock<std::sync::RwLock<crate::automation::Policy>> = std::sync::OnceLock::new();
+static AUTOMATION_WARNED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn refresh_automation() {
+    let file = std::env::var("GHOST_AUTOMATION_POLICY_FILE").unwrap_or_else(|_| "/etc/ghostit/automation_policy.json".to_string());
+    let lock = AUTOMATION.get_or_init(|| std::sync::RwLock::new(crate::automation::Policy::default()));
+    let path = std::path::Path::new(&file);
+    let result = if path.exists() { crate::automation::load(path, crate::automation::today_days()) } else { Ok(crate::automation::Policy::default()) };
+    match result {
+        Ok(p) => {
+            if let Ok(mut g) = lock.write() {
+                if g.entries.len() != p.entries.len() {
+                    info!(entries = p.entries.len(), "host automation list updated");
+                }
+                *g = p;
+            }
+            if let Ok(mut w) = AUTOMATION_WARNED.lock() { *w = None; }
+        }
+        Err(e) => {
+            // an unreadable or untrusted list means no exemptions at all
+            if let Ok(mut g) = lock.write() { *g = crate::automation::Policy::default(); }
+            if let Ok(mut w) = AUTOMATION_WARNED.lock() {
+                if w.as_deref() != Some(e.as_str()) {
+                    warn!("host automation list not applied: {}", e);
+                    *w = Some(e);
+                }
+            }
+        }
+    }
+}
+
+/// Entry id when this exec (caller `pid`, program `target`) is covered by the host-automation list. Reads the caller's executable
+/// and command line from /proc, which at the moment of the exec event still describe the caller; any failure means None.
+fn read_proc_identity(pid: u32) -> Option<(String, Vec<String>)> {
+    let exe = std::fs::read_link(format!("/proc/{}/exe", pid)).ok()?.to_str()?.to_string();
+    let raw = std::fs::read(format!("/proc/{}/cmdline", pid)).ok()?;
+    let cmdline = raw.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).to_string()).collect();
+    Some((exe, cmdline))
+}
+
+/// Which automation entry (if any) covers this exec. The caller is checked first. A shell started by a script is usually a
+/// short-lived child that has already become the NEW program by the time we read /proc (its exe and arguments are then the new
+/// program's, not the script's), so when the caller does not match, its parent (the script's own long-lived process) is checked
+/// the same way. Anything unreadable or unmatched yields None and the event alerts as before.
+fn host_automation_with(
+    read: &dyn Fn(u32) -> Option<(String, Vec<String>)>,
+    pid: u32,
+    ppid: u32,
+    target: &str,
+    policy: &crate::automation::Policy,
+    script_ok: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    for p in [pid, ppid] {
+        if p == 0 {
+            continue;
+        }
+        if let Some((exe, cmdline)) = read(p) {
+            if let Some(id) = policy.matching(&exe, &cmdline, target, script_ok) {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+static AUTO_MARKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_UNREADABLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_UNMATCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_RETRIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_RETRY_WINDOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static AUTO_RETRY_USED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// At most 100 re-reads a second, in total.
+fn automation_retry_budget_ok() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if AUTO_RETRY_WINDOW.swap(now, Relaxed) != now {
+        AUTO_RETRY_USED.store(0, Relaxed);
+    }
+    AUTO_RETRY_USED.fetch_add(1, Relaxed) < 100
+}
+static AUTO_LAST_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// What the last unmatched interpreter caller looked like: its exe path and, when argv[1] is an absolute path, that path.
+/// Never other arguments (they can hold secrets).
+static AUTO_SAMPLE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn automation_sample(exe: &str, cmdline: &[String], target: &str) -> String {
+    let script: String = cmdline.iter().skip(1).take(2).find(|a| a.starts_with('/')).map(|a| a.chars().take(100).collect()).unwrap_or_else(|| "-".to_string());
+    format!("caller_exe={} argc={} script_arg={} target={}", exe, cmdline.len(), script, target.chars().take(60).collect::<String>())
+}
+
+/// One line a minute when any exec was checked against the automation list: how many were marked, how many callers could not be
+/// read (already gone), and how many were readable but matched no entry, with one sample of the latter.
+pub fn log_automation_stats_if_due() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let last = AUTO_LAST_LOG.load(Relaxed);
+    if now.saturating_sub(last) < 60 || AUTO_LAST_LOG.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let (m, u, n) = (AUTO_MARKED.swap(0, Relaxed), AUTO_UNREADABLE.swap(0, Relaxed), AUTO_UNMATCHED.swap(0, Relaxed));
+    if m + u + n > 0 {
+        let sample = AUTO_SAMPLE.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+        let r = AUTO_RETRIED.swap(0, Relaxed);
+        tracing::info!(marked = m, caller_unreadable = u, unmatched = n, reread = r, sample = %sample, "host automation matching, last minute");
+    }
+}
+
+fn host_automation_for(pid: u32, ppid: u32, target: &str) -> Option<String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let guard = AUTOMATION.get()?.read().ok()?;
+    if guard.entries.is_empty() {
+        return None;
+    }
+    // Only starts of shells and python are sampled (the events the identity rule can alert on), and only when left unmarked.
+    let shell_start = ["bash", "sh", "dash", "python3"].contains(&target.rsplit('/').next().unwrap_or(""));
+    let seen: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let seen_exe: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+    let read = |p: u32| {
+        let r = read_proc_identity(p);
+        if p == pid {
+            match &r {
+                None => {
+                    AUTO_UNREADABLE.fetch_add(1, Relaxed);
+                    *seen.borrow_mut() = Some(format!("caller_gone target={}", target.chars().take(40).collect::<String>()));
+                }
+                Some((exe, cmdline)) => {
+                    *seen_exe.borrow_mut() = Some(exe.clone());
+                    *seen.borrow_mut() = Some(automation_sample(exe, cmdline, target));
+                }
+            }
+        }
+        r
+    };
+    // A caller in the middle of execve shows an empty or cut-off command line for a moment, so a covered-looking caller that did
+    // not match is read again a few times, briefly, within a small per-second budget so a burst of execs can never slow the path.
+    let mut res = host_automation_with(&read, pid, ppid, target, &guard, &crate::automation::script_trusted);
+    let mut tries = 0;
+    while res.is_none() && tries < 3 {
+        let worth = match seen_exe.take() {
+            Some(exe) => guard.could_match(&exe, target) && automation_retry_budget_ok(),
+            None => false,
+        };
+        if !worth {
+            break;
+        }
+        tries += 1;
+        AUTO_RETRIED.fetch_add(1, Relaxed);
+        std::thread::sleep(std::time::Duration::from_micros(150));
+        seen.borrow_mut().take();
+        res = host_automation_with(&read, pid, ppid, target, &guard, &crate::automation::script_trusted);
+    }
+    if res.is_some() {
+        AUTO_MARKED.fetch_add(1, Relaxed);
+    } else {
+        AUTO_UNMATCHED.fetch_add(1, Relaxed);
+        if shell_start {
+            if let (Some(text), Ok(mut g)) = (seen.take(), AUTO_SAMPLE.lock()) {
+                if g.len() < 600 && !g.contains(&text) {
+                    if !g.is_empty() { g.push_str(" | "); }
+                    g.push_str(&text);
+                }
+            }
+        }
+    }
+    res
 }
 
 static PLUMBING_DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -324,6 +673,9 @@ impl GhostEvent {
         let exe = if !comm.is_empty() && comm.bytes().all(|b| b.is_ascii_digit()) {
             std::fs::read_link(format!("/proc/{}/exe", exe_pid)).ok().and_then(|p| p.to_str().map(|s| s.to_string()))
         } else { None };
+        let exe_ppid = u32::try_from(raw.parent_pid).unwrap_or(0); // copy: packed struct; 0 = no parent to check
+        let host_automation = if matches!(et, EventType::Exec) { path.as_deref().and_then(|t| host_automation_for(exe_pid, exe_ppid, t)) } else { None };
+        let entropy = if matches!(et, EventType::Rename) { path.as_deref().and_then(|p| sample_file_entropy_for(exe_pid, p)) } else { None };
         Some(GhostEvent {
             ts: raw.timestamp_ns, pid: raw.pid, ppid: raw.parent_pid,
             uid: raw.uid, gid: raw.gid, comm,
@@ -331,6 +683,9 @@ impl GhostEvent {
             priority: raw.priority,
             path, flags: raw.flags, score,
             start_time_ns, parent_start_time_ns, exe, coalesced: None,
+            platform_container: matches!(et, EventType::Exec) && in_platform_container(exe_pid),
+            entropy,
+            host_automation,
         })
     }
 }
@@ -665,6 +1020,9 @@ pub async fn run_event_loop(
 // ---- cgroup exclusion + kernel drop counters (slice: self-noise fix) ----
 #[cfg(target_os = "linux")]
 fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) {
+    refresh_automation();
+    log_entropy_stats_if_due();
+    log_automation_stats_if_due();
     if let (Some(m), Ok(file)) = (cg, std::env::var("GHOST_IGNORE_CGROUPS_FILE")) {
         match cgx::desired(std::path::Path::new(&file)) {
             Ok(want) => {
@@ -685,6 +1043,7 @@ fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) 
                     }
                 }
                 if st.last_ids.as_ref() != Some(&want) {
+                    publish_platform_cgroups(&want);
                     info!(count = want.len(), added = add.len(), removed = del.len(), "ignored cgroups updated");
                     st.last_ids = Some(want);
                 }
@@ -992,5 +1351,139 @@ fn send_std(t: &mpsc::SyncSender<serde_json::Value>, v: serde_json::Value) {
             let prev = STD_CHAN_LOGGED.swap(n, Relaxed);
             warn!(total = n, since_last_report = n - prev, "standard channel full: events dropped inside the agent");
         }
+    }
+}
+
+#[cfg(test)]
+mod platform_container_tests {
+    use super::*;
+
+    #[test]
+    fn parses_cgroup_v2_path() {
+        assert_eq!(cgroup_v2_path("0::/system.slice/docker-abc.scope\n").as_deref(), Some("/system.slice/docker-abc.scope"));
+        assert_eq!(cgroup_v2_path("12:cpu:/x\n0::/a/b\n").as_deref(), Some("/a/b"));
+    }
+
+    #[test]
+    fn no_v2_line_or_relative_path_is_not_a_match() {
+        assert_eq!(cgroup_v2_path("12:cpu:/x\n"), None);
+        assert_eq!(cgroup_v2_path("0::relative\n"), None);
+        assert_eq!(cgroup_v2_path(""), None);
+    }
+
+    #[test]
+    fn unknown_or_missing_process_is_never_marked() {
+        publish_platform_cgroups(&std::collections::HashSet::from([1u64]));
+        assert!(!in_platform_container(u32::MAX));
+        publish_platform_cgroups(&std::collections::HashSet::new());
+        assert!(!in_platform_container(std::process::id()));
+    }
+}
+
+#[cfg(test)]
+mod entropy_tests {
+    use super::*;
+
+    #[test]
+    fn relative_path_is_resolved_against_the_callers_cwd() {
+        let name = format!("entropy_rel_probe_{}.bin", std::process::id());
+        let data: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+        std::fs::write(&name, &data).unwrap();
+        let me = std::process::id();
+        let got = sample_file_entropy_for(me, &name);
+        let got_dot = sample_file_entropy_for(me, &format!("./{}", name));
+        std::fs::remove_file(&name).unwrap();
+        assert!(got.unwrap() > 7.9);
+        assert!(got_dot.unwrap() > 7.9);
+        assert_eq!(sample_file_entropy_for(me, "../x"), None);      // no parent hops
+        assert_eq!(sample_file_entropy_for(me, ""), None);
+        assert_eq!(sample_file_entropy_for(u32::MAX, "x.bin"), None); // no such process
+    }
+
+    #[test]
+    fn entropy_of_known_inputs() {
+        assert_eq!(shannon_entropy(&[]), 0.0);
+        assert!(shannon_entropy(&[7u8; 1000]) < 0.001);
+        let all: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+        assert!((shannon_entropy(&all) - 8.0).abs() < 0.001);
+        let text = b"setting=1\n# edited\n".repeat(100);
+        assert!(shannon_entropy(&text) < 4.5);
+    }
+
+    #[test]
+    fn samples_only_what_it_can_trust() {
+        assert_eq!(sample_file_entropy("relative/file"), None);
+        assert_eq!(sample_file_entropy("/definitely/not/here"), None);
+        assert_eq!(sample_file_entropy("/dev/zero"), None);  // not a regular file
+        let dir = std::env::temp_dir().join(format!("ghost-ent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hi = dir.join("hi.bin");
+        let lo = dir.join("lo.txt");
+        let tiny = dir.join("tiny");
+        std::fs::write(&hi, (0..=255u8).cycle().take(8192).collect::<Vec<u8>>()).unwrap();
+        std::fs::write(&lo, b"key=value\n".repeat(500)).unwrap();
+        std::fs::write(&tiny, b"abc").unwrap();
+        assert!(sample_file_entropy(hi.to_str().unwrap()).unwrap() > 7.9);
+        assert!(sample_file_entropy(lo.to_str().unwrap()).unwrap() < 4.0);
+        assert_eq!(sample_file_entropy(tiny.to_str().unwrap()), None);
+        let link = dir.join("link");
+        let _ = std::os::unix::fs::symlink(&hi, &link);
+        assert_eq!(sample_file_entropy(link.to_str().unwrap()), None);   // final symlink is not followed
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod automation_parent_tests {
+    use super::*;
+    use crate::automation::Policy;
+
+    fn policy() -> Policy {
+        Policy::parse(r#"{"version":1,"entries":[{"id":"t","owner":"o","reason":"r","expires":"2027-06-01",
+            "caller_exe":["/usr/bin/bash","/usr/bin/env"],"script":"/opt/ghostit/scripts/a.sh","runs":["bash","python3"]}]}"#,
+            crate::automation::parse_date("2026-12-21").unwrap()).unwrap()
+    }
+    fn s(v: &[&str]) -> Vec<String> { v.iter().map(|x| x.to_string()).collect() }
+    fn ok(_: &str) -> bool { true }
+
+    #[test]
+    fn env_shebang_caller_matches() {
+        let r = |p: u32| if p == 10 { Some(("/usr/bin/env".to_string(), s(&["/usr/bin/env", "bash", "/opt/ghostit/scripts/a.sh"]))) } else { None };
+        assert_eq!(host_automation_with(&r, 10, 1, "/usr/bin/bash", &policy(), &ok), Some("t".to_string()));
+    }
+
+    #[test]
+    fn child_already_became_python_falls_back_to_the_script_parent() {
+        let r = |p: u32| match p {
+            20 => Some(("/usr/bin/python3.12".to_string(), s(&["python3", "-c", "print(1)"]))),
+            21 => Some(("/usr/bin/bash".to_string(), s(&["/bin/bash", "/opt/ghostit/scripts/a.sh"]))),
+            _ => None,
+        };
+        assert_eq!(host_automation_with(&r, 20, 21, "/usr/bin/python3", &policy(), &ok), Some("t".to_string()));
+    }
+
+    #[test]
+    fn unrelated_parent_or_gone_processes_stay_unmarked() {
+        let r = |p: u32| match p {
+            30 => Some(("/usr/bin/python3.12".to_string(), s(&["python3", "x.py"]))),
+            31 => Some(("/usr/bin/bash".to_string(), s(&["/bin/bash", "/home/u/evil.sh"]))),
+            _ => None,
+        };
+        assert_eq!(host_automation_with(&r, 30, 31, "/usr/bin/python3", &policy(), &ok), None);
+        assert_eq!(host_automation_with(&r, 99, 98, "/usr/bin/python3", &policy(), &ok), None);
+        assert_eq!(host_automation_with(&r, 30, 0, "/usr/bin/python3", &policy(), &ok), None);
+    }
+
+    #[test]
+    fn untrusted_script_is_never_exempt_even_via_the_parent() {
+        let r = |p: u32| if p == 41 { Some(("/usr/bin/bash".to_string(), s(&["/bin/bash", "/opt/ghostit/scripts/a.sh"]))) } else { None };
+        let writable = |_: &str| false;
+        assert_eq!(host_automation_with(&r, 40, 41, "/usr/bin/bash", &policy(), &writable), None);
+    }
+
+    #[test]
+    fn a_program_the_entry_does_not_list_is_not_exempt() {
+        let r = |p: u32| if p == 51 { Some(("/usr/bin/bash".to_string(), s(&["/bin/bash", "/opt/ghostit/scripts/a.sh"]))) } else { None };
+        assert_eq!(host_automation_with(&r, 50, 51, "/usr/bin/zsh", &policy(), &ok), None);
     }
 }

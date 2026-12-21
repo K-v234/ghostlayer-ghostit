@@ -62,6 +62,39 @@ class T(unittest.TestCase):
         rl.handle(ev("rename", "/h/a.txt", comm="editor"), det, out.append, now=1100.0)
         self.assertEqual(out, [])
 
+    def test_with_entropy_carries_only_a_sane_number(self):
+        good = rl.with_entropy({"a": 1}, None, lambda e, i: {"entropy": 7.9})
+        self.assertEqual(good["entropy"], 7.9)
+        for bad in (None, "7.9", True, float("nan"), -1.0, 9.0):
+            self.assertNotIn("entropy", rl.with_entropy({}, None, lambda e, i, b=bad: {"entropy": b}))
+        def boom(e, i): raise ValueError("x")
+        self.assertEqual(rl.with_entropy({"k": 1}, None, boom), {"k": 1})
+
+    def test_entropy_reaches_the_detector_end_to_end(self):
+        from ransomware_event_detector import EventRansomwareDetector
+        def run(entropy):
+            det, out, hit = EventRansomwareDetector(), [], None
+            for i in range(30):
+                base = "/h/u/f%d.dat" % i
+                rl.handle(ev("write", base), det, out.append, now=100.0 + i * 0.01)
+                r = ev("rename", base + ".bak")
+                rl.with_entropy(r, None, lambda e, _i: {"entropy": entropy})
+                hit = rl.handle(r, det, out.append, now=100.0 + i * 0.01) or hit
+            return hit
+        self.assertIsNotNone(run(7.95))   # encrypted-looking data under .bak: alert
+        self.assertIsNone(run(3.2))       # ordinary text backup: no alert
+
+    def test_imp_returns_every_name_main_unpacks(self):
+        import inspect
+        src = inspect.getsource(rl.main)
+        self.assertIn("event_to_legacy", src)
+        try:
+            got = rl._imp()
+        except ImportError:
+            self.skipTest("lane runtime dependencies not installed here")
+        self.assertEqual(len(got), 4)
+        self.assertTrue(callable(got[3]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,6 +25,8 @@ log = logging.getLogger(__name__)
 WINDOW_SEC = float(os.environ.get("GHOST_RANSOM_WINDOW_S", "30"))
 MIN_FILES = int(os.environ.get("GHOST_RANSOM_MIN_FILES", "25"))
 COOLDOWN_SEC = 60.0
+ENTROPY_APPENDED_MIN = float(os.environ.get("GHOST_RANSOM_ENTROPY_MIN", "6.5"))
+ENTROPY_BENIGN_SUFFIX_MIN = float(os.environ.get("GHOST_RANSOM_ENTROPY_BENIGN_MIN", "7.5"))
 MAX_KEYS = 2048
 MAX_PER_KEY = 4096
 
@@ -33,6 +35,14 @@ RANSOM_EXTENSIONS = {
     ".wncry", ".wnry", ".ryk", ".conti", ".lockbit", ".blackcat", ".akira", ".royal", ".hive", ".ragnar", ".babyk",
     ".djvu", ".zzzzz",
 }
+# Suffixes that ordinary software appends when it backs up or stages a file (editors, installers, config tools,
+# backup jobs). They never count as an "appended" ransomware hit; a KNOWN ransom extension still always counts.
+# Extend per site with GHOST_RANSOM_BENIGN_SUFFIXES (comma separated, e.g. ".keep,.prev").
+BENIGN_APPENDED_SUFFIXES = {
+    ".bak", ".old", ".orig", ".backup", ".save", ".sav", ".prev", ".previous", ".tmp", ".temp", ".swp", ".swo",
+    ".part", ".partial", ".crdownload", ".download", ".dpkg-old", ".dpkg-new", ".dpkg-dist", ".rpmsave", ".rpmnew",
+    ".ucf-old", ".ucf-dist", ".1", ".2", ".3", ".gz", ".xz", ".zst", ".bz2",
+} | {x.strip().lower() for x in os.environ.get("GHOST_RANSOM_BENIGN_SUFFIXES", "").split(",") if x.strip()}
 _WRITE = {"write", "file_write"}
 _RENAME = {"rename", "file_rename"}
 
@@ -89,6 +99,7 @@ class EventRansomwareDetector:
         path = event.get("file") or event.get("path") or ""
         if not path:
             return None
+        path = path.replace("\\", "/")   # Windows agents report backslash paths
         now = time.time() if now is None else now
         key = self._key(event)
         self._seen[key] = now
@@ -107,15 +118,26 @@ class EventRansomwareDetector:
             return None
 
         kind = None
+        ent = event.get("entropy")
+        ent = float(ent) if isinstance(ent, (int, float)) and not isinstance(ent, bool) else None
         if self._ext(path) in RANSOM_EXTENSIONS:
             kind = "known"
         else:
             i, slash = path.rfind("."), path.rfind("/")
             if i > slash + 1:
-                w = self._written.get(key)
-                ts = w.get(path[:i]) if w is not None else None
-                if ts is not None and now - ts <= self.window:
-                    kind = "appended"
+                # The agent measures the Shannon entropy (bits per byte, 0..8) of the renamed file's first bytes when it can.
+                # Encrypted data is close to 8; text, config files and ordinary backups are far lower. A suffix that ordinary
+                # software appends counts only if the file really looks encrypted; any other appended suffix counts unless the
+                # content is clearly not (entropy unknown keeps the earlier behaviour: counted).
+                if path[i:].lower() in BENIGN_APPENDED_SUFFIXES:
+                    plausible = ent is not None and ent >= ENTROPY_BENIGN_SUFFIX_MIN
+                else:
+                    plausible = ent is None or ent >= ENTROPY_APPENDED_MIN
+                if plausible:
+                    w = self._written.get(key)
+                    ts = w.get(path[:i]) if w is not None else None
+                    if ts is not None and now - ts <= self.window:
+                        kind = "appended"
         if kind is None:
             return None
         hits = self._hits.setdefault(key, {})

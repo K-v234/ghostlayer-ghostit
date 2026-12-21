@@ -60,9 +60,7 @@ impl Config {
             if anchor.is_some() {
                 enforce_serial_floor(&state_dir(), serial)?;
             }
-            let state_dir = env("GHOST_CONTROL_STATE_DIR")
-                .or_else(|| env("GHOST_OUTBOX_DIR").map(|d| format!("{d}/control")))
-                .unwrap_or_else(|| "/var/lib/ghostit/control".to_string());
+            let state_dir = state_dir().to_string_lossy().into_owned();
             Ok(Config {
                 domain: env("GHOST_CONTROL_DOMAIN").or_else(|| env("GHOST_GW_DOMAIN")).unwrap_or_else(|| "localhost".into()),
                 ca_pem: read("GHOST_GW_CA")?,
@@ -206,7 +204,11 @@ pub async fn process_clocked(
 /// Read the trust file; with an anchor it must carry a valid hybrid signature (<file>.trust.sig) from the anchored signer.
 /// The agent's state directory (same rule as Config::from_env).
 pub(crate) fn state_dir() -> PathBuf {
-    PathBuf::from(env("GHOST_CONTROL_STATE_DIR").or_else(|| env("GHOST_OUTBOX_DIR").map(|d| format!("{d}/control"))).unwrap_or_else(|| "/var/lib/ghostit/control".to_string()))
+    #[cfg(windows)]
+    const DEFAULT: &str = r"C:\ProgramData\GhostIT\control";
+    #[cfg(not(windows))]
+    const DEFAULT: &str = "/var/lib/ghostit/control";
+    PathBuf::from(env("GHOST_CONTROL_STATE_DIR").or_else(|| env("GHOST_OUTBOX_DIR").map(|d| format!("{d}/control"))).unwrap_or_else(|| DEFAULT.to_string()))
 }
 
 /// Split the signer map from the serial. "_serial" (a non-negative integer inside the signed bytes) is not a signer; a file
@@ -376,9 +378,9 @@ async fn connect(cfg: &Config) -> Result<Channel, String> {
 
 async fn session(cfg: &Config, me: &Identity, store: &mut Executed, started: Instant, backoff: &mut Duration) -> Result<(), String> {
     let mut client = ControlClient::new(connect(cfg).await?);
-    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string();
+    let hostname = crate::exec::hostname();
     let hello = client
-        .check_in(CheckInRequest { hostname, platform: "linux".into(), agent_version: cfg.agent_version.clone(), attributes: Default::default() })
+        .check_in(CheckInRequest { hostname, platform: crate::exec::platform().into(), agent_version: cfg.agent_version.clone(), attributes: Default::default() })
         .await
         .map_err(|s| format!("check-in: {s}"))?
         .into_inner();

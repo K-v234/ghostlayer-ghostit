@@ -40,6 +40,7 @@ extern "C" ULONG __stdcall TdhFormatProperty(
 #include <functional>
 #include <unordered_map>
 #include <queue>
+#include <deque>
 #include <condition_variable>
 
 #include "ghost_event.h"
@@ -95,6 +96,8 @@ public:
     bool        is_running()       const;
     std::string session_name()     const;
     uint64_t    events_captured()  const;
+    // True only if the ETW Threat-Intelligence provider was actually enabled in the session.
+    bool        ti_active()        const { return ti_enabled_; }
 
 private:
     bool open_session();
@@ -102,6 +105,8 @@ private:
     void close_session();
 
     static std::string generate_session_name();
+    // Stops GhostIT-ETW-* sessions left behind by a killed run (ETW sessions outlive their process).
+    static void stop_stale_sessions();
 
     static void WINAPI etw_event_callback(PEVENT_RECORD record);
     void dispatch_event(PEVENT_RECORD record);
@@ -126,6 +131,7 @@ private:
     // tools resolve file identity: cache on NameCreate, look up on
     // Write/Delete/Rename by the same FileKey.
     std::unordered_map<ULONGLONG, std::wstring> file_key_cache_;
+    std::deque<ULONGLONG> file_key_order_;   // insertion order, for first-in-first-out eviction (guarded by file_key_cache_mutex_)
     // Persistence for file_key_cache_ across agent restarts -- see
     // implementation in etw_provider.cpp for full rationale
     // (RENAME-DETECTION-CACHE-FRAGILITY-01).
@@ -154,7 +160,7 @@ private:
     // agents to retrieve a running process's command line.
     std::wstring read_process_cmdline(DWORD pid);
     std::mutex file_key_cache_mutex_;
-    static constexpr size_t FILE_KEY_CACHE_MAX = 10000;
+    static constexpr size_t FILE_KEY_CACHE_MAX = 50000;
 
     bool parse_file_event(PEVENT_RECORD record, ghost_event_t& out);
     bool parse_network_event (PEVENT_RECORD record, ghost_event_t& out);
@@ -181,6 +187,11 @@ private:
     std::atomic<bool>     running_;
     std::atomic<bool>     watchdog_running_;
     std::atomic<uint64_t> events_captured_;
+    // Diagnostics: raw callbacks per provider and parse outcome, printed by the watchdog every 5 s.
+    std::atomic<uint64_t> raw_ti_{0}, raw_process_{0}, raw_network_{0}, raw_file_{0}, raw_other_{0};
+    std::atomic<uint64_t> parsed_{0}, unparsed_{0}, queue_dropped_{0};
+    uint64_t              last_stats_total_ = 0;
+    bool                  ti_enabled_ = false;
 
     std::thread        processing_thread_;
     std::thread        watchdog_thread_;

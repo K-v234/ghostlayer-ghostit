@@ -16,7 +16,7 @@ import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 
-from archive_writer import write_parquet
+from archive_writer import write_parquet, SlotIdAllocator, SLOT_RAW
 
 log = logging.getLogger("raw-archive-writer")
 PARTITION_EOF = -191
@@ -61,13 +61,12 @@ class RawArchiveWriter:
         self._seen_cap = seen_cap
         self._pending, self._pending_ids = [], set()
         self._first = None
-        self._last_id = 0
+        self._ids = SlotIdAllocator(SLOT_RAW)
         self._files = 0
         self.stats = {"rows": 0, "files": 0, "duplicates": 0, "malformed": 0, "ship_errors": 0, "write_errors": 0}
 
     def _next_id(self, now):
-        self._last_id = max(self._last_id + 1, int(now * 1000) << 10)
-        return self._last_id
+        return self._ids.next(now)
 
     def _build(self, ev, now):
         e = dict(self.to_event(ev))

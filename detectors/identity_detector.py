@@ -30,6 +30,16 @@ class IdentityAlert:
 # shell. This mirrors real, published PtH detection heuristics
 # (unusual process spawning authentication activity).
 PTH_SUSPICIOUS_COMMS = {"bash", "sh", "powershell.exe", "cmd.exe", "python3"}
+# Program names that count as "a shell or scripting engine" when they are the PROGRAM BEING STARTED (Linux exec events).
+_SHELL_PROGRAMS = {"bash", "sh", "dash", "zsh", "ash", "ksh", "csh", "tcsh", "fish", "busybox"}
+
+
+def _is_shell_program(path: str) -> bool:
+    """True when the program an exec event is about to run is a shell or a python interpreter."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name.endswith(" (deleted)"):
+        name = name[: -len(" (deleted)")]
+    return name in _SHELL_PROGRAMS or name == "python" or (name.startswith("python") and name[6:].replace(".", "").isdigit())
 SERVICE_UID_THRESHOLD = 1000  # real, standard Linux convention: UIDs below this are system/service accounts
 
 # Real, simple impossible-travel check: minimum plausible time (sec)
@@ -43,6 +53,8 @@ class IdentityDetector:
     def __init__(self):
         # Real, per-uid state: last seen (timestamp, source_ip)
         self._last_login: dict[tuple, tuple[float, str]] = {}   # (machine_id, uid) -> (ts, ip)
+        self._recent_shell: dict[tuple, float] = {}              # (machine_id, pid, program) -> ts, see check_pass_the_hash
+        self.suppressed: dict[str, int] = {}                     # automation entry id -> alerts skipped (audit trail)
 
     def check_pass_the_hash(self, event: dict) -> Optional[IdentityAlert]:
         """
@@ -59,7 +71,49 @@ class IdentityDetector:
             return None
         if uid >= SERVICE_UID_THRESHOLD:
             return None
-        if comm not in PTH_SUSPICIOUS_COMMS:
+        if etype == "exec":
+            # Linux exec events are recorded as the process is about to run a program: "comm" is the CALLER's name and the
+            # program being started is in "file" (or "path"). Checking comm made every command a root shell script runs
+            # (pg_isready, docker, mv, chmod ...) look like "a service account spawned a shell". The question is whether the
+            # program being started is a shell. Only when the event names no program do we fall back to the caller's name.
+            target = event.get("file") or event.get("path") or ""
+            if target:
+                if not _is_shell_program(target):
+                    return None
+                comm = target.rsplit("/", 1)[-1]
+            elif comm not in PTH_SUSPICIOUS_COMMS:
+                return None
+        elif comm not in PTH_SUSPICIOUS_COMMS:
+            return None
+
+        # Container health checks and start-up run through Ghost IT's own containers. The agent marks an exec whose process sits
+        # in one of their cgroups (read from the root-owned list the kernel-side filter also uses, never by process name). The
+        # event is still stored and still reaches every other rule; only this identity rule skips it. An event the agent could
+        # not place (process already gone, no cgroup data) is not marked and alerts as before.
+        if event.get("platform_container") is True:
+            return None
+
+        # Root-owned scripts of the platform itself (timers, the agent), named in the signed-off host automation list the agent
+        # reads from /etc/ghostit/automation_policy.json. The agent marks an exec only when the caller's executable and script
+        # path match an unexpired entry and the script is root-owned and not writable by others (agent/rust/src/automation.rs).
+        # Skipped events are counted per entry and logged, so an exemption is never invisible.
+        ha = event.get("host_automation")
+        if isinstance(ha, str) and ha:
+            n = self.suppressed[ha] = self.suppressed.get(ha, 0) + 1
+            if n == 1 or n % 500 == 0:
+                log.info("C10 skipped by host automation entry %r (%d so far)", ha, n)
+            return None
+
+        # The agent records each exec ATTEMPT, so a program looked up along PATH produces one event per directory tried
+        # (/usr/local/sbin/bash, /usr/local/bin/bash, ... only one exists). One process starting one program is one finding.
+        now = time.time()
+        rkey = (event.get("machine_id") or "", event.get("pid"), comm)
+        prev = self._recent_shell.get(rkey)
+        self._recent_shell[rkey] = now
+        if len(self._recent_shell) > 4096:
+            cutoff = now - 10.0
+            self._recent_shell = {k: t for k, t in self._recent_shell.items() if t >= cutoff}
+        if prev is not None and now - prev < 5.0:
             return None
 
         return IdentityAlert(

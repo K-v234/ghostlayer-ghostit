@@ -65,3 +65,58 @@ class T(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _burst(det, ext_from, ext_to, n=40, sep="/"):
+    alert = None
+    for i in range(n):
+        base = f"C:{sep}Users{sep}u{sep}Downloads{sep}f{i}{ext_from}" if sep == "\\" else f"/home/u/f{i}{ext_from}"
+        ev = {"machine_id": "m", "pid": 7, "comm": "x"}
+        det.check_event({**ev, "type": "file_write", "file": base}, now=1000.0 + i * 0.01)
+        a = det.check_event({**ev, "type": "file_rename", "file": base + ext_to}, now=1000.0 + i * 0.01)
+        alert = alert or a
+    return alert
+
+
+def test_backup_suffix_is_not_ransomware_linux_and_windows():
+    from detectors.ransomware_event_detector import EventRansomwareDetector
+    for sep in ("/", "\\"):
+        assert _burst(EventRansomwareDetector(30, 25), ".cfg", ".bak", sep=sep) is None
+
+
+def test_unknown_suffix_and_known_extension_still_alert_both_separators():
+    from detectors.ransomware_event_detector import EventRansomwareDetector
+    for sep in ("/", "\\"):
+        assert _burst(EventRansomwareDetector(30, 25), ".txt", ".x7q2", sep=sep) is not None
+        assert _burst(EventRansomwareDetector(30, 25), ".txt", ".locked", sep=sep) is not None
+
+
+def _burst_ent(ext_to, ent, n=40):
+    from detectors.ransomware_event_detector import EventRansomwareDetector
+    det = EventRansomwareDetector(30, 25)
+    alert = None
+    for i in range(n):
+        base = f"/home/u/f{i}.cfg"
+        ev = {"machine_id": "m", "pid": 7, "comm": "x"}
+        det.check_event({**ev, "type": "file_write", "file": base}, now=1000.0 + i * 0.01)
+        rn = {**ev, "type": "file_rename", "file": base + ext_to}
+        if ent is not None:
+            rn["entropy"] = ent
+        alert = alert or det.check_event(rn, now=1000.0 + i * 0.01)
+    return alert
+
+
+def test_high_entropy_under_a_backup_suffix_is_ransomware():
+    assert _burst_ent(".bak", 7.95) is not None      # encrypted data hidden under .bak
+    assert _burst_ent(".bak", 4.2) is None            # a real text backup
+    assert _burst_ent(".bak", None) is None           # unknown content: benign suffix stays quiet
+
+
+def test_unknown_suffix_needs_encrypted_looking_content_when_entropy_is_known():
+    assert _burst_ent(".x7q2", 7.9) is not None
+    assert _burst_ent(".x7q2", None) is not None      # unknown: earlier behaviour
+    assert _burst_ent(".x7q2", 3.8) is None           # plain text renamed to an odd suffix
+
+
+def test_known_ransom_extension_ignores_entropy():
+    assert _burst_ent(".locked", 2.0) is not None

@@ -98,6 +98,46 @@ def write_parquet(events, path):
     os.replace(tmp, path)
 
 
+SLOT_PIPELINE, SLOT_RAW, SLOT_ALERT = 0, 1, 2   # one slot per process that issues ids into ghost_events; 3 is spare
+
+
+class SlotIdAllocator:
+    """Event ids that two processes can never issue twice.
+
+    Layout (same magnitude and time order as the earlier ``now_ms << 10``): ``(ms << 10) | (slot << 8) | seq`` with a 2-bit slot
+    and an 8-bit sequence, so one process may issue 256 ids per millisecond. The pipeline, the raw archive writer and the alert
+    archive writer all write into one table; they used to share one formula, so any two of them issuing in the same millisecond
+    produced identical ids. Per process the ids strictly increase, even if the clock steps back; when a millisecond is used up the
+    allocator borrows the next one. ``seed(last_id)`` makes the next id larger than anything already stored (restart safety)."""
+
+    SEQ_MAX = 255
+
+    def __init__(self, slot):
+        if not 0 <= slot <= 3:
+            raise ValueError("slot must be 0..3")
+        self.slot = slot
+        self._ms = 0
+        self._seq = self.SEQ_MAX
+
+    def seed(self, last_id):
+        ms = int(last_id) >> 10
+        if ms >= self._ms:
+            self._ms, self._seq = ms, self.SEQ_MAX   # the next call moves on to ms + 1
+
+    def next(self, now):
+        ms = int(now * 1000)
+        if ms <= self._ms:                 # same millisecond, or the clock went backwards: stay on our own timeline
+            ms = self._ms
+            if self._seq >= self.SEQ_MAX:
+                ms, self._seq = ms + 1, -1
+        else:
+            self._seq = -1
+        self._ms = ms
+        self._seq += 1
+        return (ms << 10) | (self.slot << 8) | self._seq
+
+
+
 class ArchiveWriter:
     def __init__(self, consumer, root, sink, fallback_tenant="", clock=time.time, max_batch=2000, seen_cap=50000, max_age=0.0):
         self.consumer, self.root, self.sink = consumer, root, sink
@@ -106,13 +146,12 @@ class ArchiveWriter:
         self._seen_cap = seen_cap
         self.max_age = float(max_age)          # 0 = write every batch at once; > 0 = hold alerts up to this many seconds per file
         self._pending, self._pending_ids, self._first = [], set(), None
-        self._last_id = 0
+        self._ids = SlotIdAllocator(SLOT_ALERT)
         self._files = 0
         self.stats = {"rows": 0, "files": 0, "duplicates": 0, "malformed": 0, "ship_errors": 0}
 
     def _next_id(self, now):
-        self._last_id = max(self._last_id + 1, int(now * 1000) << 10)
-        return self._last_id
+        return self._ids.next(now)
 
     def _event(self, a, now):
         e = dict(a)

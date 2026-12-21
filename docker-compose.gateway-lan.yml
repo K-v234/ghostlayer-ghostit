@@ -1,0 +1,11 @@
+# Gateway reachable from endpoints on the LAN (mTLS only; the client certificate names the tenant and endpoint).
+# The base file binds 9443 to 127.0.0.1. This overlay ADDS one more binding on a single address you choose:
+#   export GHOST_GW_LAN_BIND=192.168.154.130     # the VM's address on the endpoint network, never 0.0.0.0
+#   docker compose <your usual -f list> -f docker-compose.gateway-lan.yml up -d --no-deps gateway
+# Limit who may connect at the host firewall as well (allow only the endpoint networks), e.g. with ufw:
+#   sudo ufw allow from <endpoint address or subnet> to $GHOST_GW_LAN_BIND port 9443 proto tcp
+# The gateway server certificate must list this address in its SAN (scripts/pki.sh gateway <dir> ... <address>).
+services:
+  gateway:
+    ports:
+      - "${GHOST_GW_LAN_BIND:?set GHOST_GW_LAN_BIND to the address endpoints connect to}:9443:9443"

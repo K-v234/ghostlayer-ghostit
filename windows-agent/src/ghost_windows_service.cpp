@@ -62,6 +62,10 @@ bool GhostWindowsService::install_service()
         return false;
     }
 
+    // Quote the path: an unquoted service path containing a space (e.g. under
+    // "C:\Program Files") is resolved ambiguously by the SCM and can be hijacked.
+    const std::wstring quoted_path = L"\"" + std::wstring(exe_path) + L"\"";
+
     SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
     if (!scm) {
         std::cerr << "[GhostIT SVC] OpenSCManager failed: "
@@ -77,7 +81,7 @@ bool GhostWindowsService::install_service()
         SERVICE_WIN32_OWN_PROCESS,
         SERVICE_AUTO_START,          // Start on boot
         SERVICE_ERROR_NORMAL,
-        exe_path,
+        quoted_path.c_str(),
         nullptr,                     // No load order group
         nullptr,                     // No tag
         nullptr,                     // No dependencies
@@ -289,8 +293,8 @@ bool GhostWindowsService::initialize_components()
     pipeline_ = std::make_unique<PipelineForwarder>();
     pipeline_->start();
 
-    // Send initial coverage report to pipeline
-    pipeline_->send_event(coverage_->to_json());
+    // The coverage report is sent after the collectors have started (step 3),
+    // so it states what is actually running, not what this Windows version could run.
 
     // 3. Enable SeSecurityPrivilege — required for ETW-TI kernel events
     // LocalSystem has this privilege but it's disabled by default
@@ -333,6 +337,13 @@ bool GhostWindowsService::initialize_components()
         std::cerr << "[GhostIT SVC] ETW provider failed to start.\n";
         // Non-fatal on Win10 without TI provider — continue with what we have
     }
+
+    // Report the real state: eBPF-for-Windows is not deployed (no loader exists in
+    // this agent), and ETW-TI is active only if the session actually enabled it
+    // (it needs Microsoft PPL certification; normally NOT active).
+    coverage_->set_runtime(/*ebpf_active=*/false, /*etw_ti_active=*/etw_->ti_active());
+    coverage_->log_coverage();
+    pipeline_->send_event(coverage_->to_json());
 
     // 4. Divergence detector — only if eBPF is also active
     divergence_ = std::make_unique<DivergenceDetector>(

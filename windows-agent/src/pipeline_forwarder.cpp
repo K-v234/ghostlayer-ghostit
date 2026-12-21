@@ -4,6 +4,7 @@
 // GhostIT C9 — Windows Agent → Ubuntu Pipeline Forwarder
 // Ghost Layer Technologies · Chennai · June 2026
 
+#include <atomic>
 #include "pipeline_forwarder.h"
 
 #include <winsock2.h>
@@ -143,13 +144,9 @@ bool PipelineForwarder::send_event(const std::string& json_event)
         std::cerr << "[GhostIT C9] Send failed — buffering to disk.\n";
     }
 
-    if (connect_with_backoff()) {
-        flush_offline_buffer();
-        if (tcp_send(json_event + "\n")) {
-            return true;
-        }
-    }
-
+    // Never reconnect here. This runs on the single ETW worker thread; a reconnect with backoff blocked it for
+    // up to a minute per event while the sidecar was down (live test: 572 events parsed, 2 forwarded). The
+    // heartbeat thread owns reconnecting and flushing the offline buffer; here the event only goes to disk.
     buffer_to_disk(json_event);
     return false;
 }
@@ -253,6 +250,7 @@ bool PipelineForwarder::connect_with_backoff()
     // locked anywhere -- completing that fix here.
     std::lock_guard<std::mutex> reconnect_lk(reconnect_mutex_);
     if (is_connected()) return true;
+    backoff_ms_ = BACKOFF_BASE_MS;   // a fresh sequence starts short; the old value grew to 60 s and never reset
 
     // Bounded: callers (send_event on the ETW worker, the heartbeat) must get control back so the event
     // can be buffered to disk instead of blocking while the sidecar is down.
@@ -365,8 +363,11 @@ void PipelineForwarder::buffer_to_disk(const std::string& json_event)
         std::cerr << "[GhostIT C9] ERROR: write to offline buffer failed at "
                   << OFFLINE_BUFFER_PATH << "\n";
     } else {
-        std::cerr << "[GhostIT C9] Buffered 1 event to disk ("
-                  << OFFLINE_BUFFER_PATH << ")\n";
+        static std::atomic<uint64_t> buffered{0};
+        const uint64_t n = ++buffered;
+        if (n == 1 || n % 1000 == 0)
+            std::cerr << "[GhostIT C9] Buffered " << n << " event(s) to disk so far ("
+                      << OFFLINE_BUFFER_PATH << ")\n";
     }
 }
 

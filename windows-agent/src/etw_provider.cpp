@@ -22,6 +22,8 @@
 #include <chrono>
 #include <algorithm>
 #include <cstring>
+#include <cmath>
+#include <atomic>
 
 thread_local EtwProvider* EtwProvider::tl_instance_ = nullptr;
 
@@ -50,6 +52,65 @@ EtwProvider::~EtwProvider()
 // shutdown loses the cache same as before -- the extension-based
 // fallback (already shipped) still covers that narrower window.
 static const wchar_t* FILE_KEY_CACHE_PATH = L"C:\\ProgramData\\GhostIT\\file_key_cache.bin";
+
+// True for the names parse_file_event can report: user-data folders and the canary files. Keep in step with the
+// USER_DATA_MARKERS / is_canary_path tests there.
+static bool name_is_reportable(const std::wstring& name)
+{
+    static const wchar_t* MARKERS[] = {
+        L"\\Documents\\", L"\\Desktop\\", L"\\Downloads\\", L"\\Pictures\\",
+        L"\\Videos\\", L"\\Music\\", L"\\OneDrive\\", L"backup_creds", L"legacy_backup",
+    };
+    for (const wchar_t* m : MARKERS)
+        if (name.find(m) != std::wstring::npos) return true;
+    return false;
+}
+
+// Shannon entropy (bits per byte) of the first bytes of the file named by an ETW NT name ("\\Device\\HarddiskVolume3\\Users\\...").
+// Best effort and bounded, because it runs on the ETW worker: local volumes only (a network share or a missing volume could stall),
+// never a cloud placeholder (opening an online-only OneDrive file would download it), regular files only, at most 4 KB read, at
+// most ENTROPY_BUDGET_PER_SEC samples a second, and no sample under 256 bytes. Anything else leaves the field out and the server
+// keeps its earlier behaviour.
+static bool sample_file_entropy_nt(const std::wstring& nt_name, float& out_entropy)
+{
+    static const wchar_t* LOCAL_PREFIX = L"\\Device\\HarddiskVolume";
+    if (nt_name.compare(0, wcslen(LOCAL_PREFIX), LOCAL_PREFIX) != 0) return false;
+
+    static std::atomic<ULONGLONG> window_start{0};
+    static std::atomic<unsigned> used{0};
+    const unsigned ENTROPY_BUDGET_PER_SEC = 200;
+    ULONGLONG now_s = GetTickCount64() / 1000;
+    if (window_start.exchange(now_s) != now_s) used.store(0);
+    if (used.fetch_add(1) >= ENTROPY_BUDGET_PER_SEC) return false;
+
+    const std::wstring win32 = L"\\\\?\\GLOBALROOT" + nt_name;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(win32.c_str(), GetFileExInfoStandard, &fad)) return false;
+    const DWORD skip = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN |
+                       FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_REPARSE_POINT;
+    if (fad.dwFileAttributes & skip) return false;
+
+    HANDLE h = CreateFileW(win32.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    unsigned char buf[4096];
+    DWORD got = 0;
+    BOOL ok = (GetFileType(h) == FILE_TYPE_DISK) && ReadFile(h, buf, sizeof(buf), &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got < 256) return false;
+
+    unsigned counts[256] = {0};
+    for (DWORD i = 0; i < got; ++i) counts[buf[i]]++;
+    double h_bits = 0.0;
+    for (int b = 0; b < 256; ++b) {
+        if (!counts[b]) continue;
+        double p = static_cast<double>(counts[b]) / got;
+        h_bits -= p * std::log2(p);
+    }
+    out_entropy = static_cast<float>(h_bits);
+    return true;
+}
+
 void EtwProvider::save_file_key_cache()
 {
     std::lock_guard<std::mutex> lk(file_key_cache_mutex_);
@@ -76,7 +137,7 @@ void EtwProvider::load_file_key_cache()
         if (len > 4096) break;
         std::wstring name(len, L'\0');
         if (!ifs.read(reinterpret_cast<char*>(name.data()), len * sizeof(wchar_t))) break;
-        file_key_cache_[key] = name;
+        if (file_key_cache_.emplace(key, name).second) file_key_order_.push_back(key);
     }
     std::cout << "[GhostIT ETW] Loaded " << file_key_cache_.size()
               << " file_key_cache entries from disk (persisted across restart)\n";
@@ -87,6 +148,7 @@ bool EtwProvider::start()
     std::lock_guard<std::mutex> lk(session_mutex_);
     if (running_) return true;
 
+    stop_stale_sessions();
     session_name_ = generate_session_name();
     std::cout << "[GhostIT ETW] Starting session: " << session_name_ << "\n";
 
@@ -109,7 +171,10 @@ bool EtwProvider::start()
     processing_thread_ = std::thread(&EtwProvider::processing_loop, this);
     watchdog_thread_   = std::thread(&EtwProvider::watchdog_loop,   this);
 
-    std::cout << "[GhostIT ETW] Session active — consuming ETW-TI events.\n";
+    std::cout << "[GhostIT ETW] Session active — consuming "
+              << (ti_enabled_ ? "ETW-TI + " : "")
+              << "Kernel-Process/Network/File events"
+              << (ti_enabled_ ? "" : " (ETW-TI is NOT active)") << ".\n";
     return true;
 }
 
@@ -198,6 +263,7 @@ bool EtwProvider::enable_providers()
         session_handle_, &GHOST_ETW_TI_PROVIDER,
         EVENT_CONTROL_CODE_ENABLE_PROVIDER,
         TRACE_LEVEL_VERBOSE, 0x141F, 0, 0, nullptr);
+    ti_enabled_ = (status == ERROR_SUCCESS);
     if (status != ERROR_SUCCESS)
         std::cerr << "[GhostIT ETW] ETW-TI enable failed: " << status
                   << " (expected -- requires Microsoft ELAM/PPL certification, "
@@ -233,7 +299,9 @@ bool EtwProvider::enable_providers()
         std::cerr << "[GhostIT ETW] Kernel-File enable failed: " << status
                   << " (non-fatal)\n";
 
-    std::cout << "[GhostIT ETW] Providers enabled: TI + Kernel-Process + Kernel-Network + Kernel-File\n";
+    std::cout << "[GhostIT ETW] Providers enabled: "
+              << (ti_enabled_ ? "TI + " : "(TI not enabled) ")
+              << "Kernel-Process + Kernel-Network + Kernel-File\n";
     return true;
 }
 
@@ -253,6 +321,33 @@ void EtwProvider::close_session()
         std::wstring wname(session_name_.begin(), session_name_.end());
         StopTraceW(session_handle_, wname.c_str(), props);
         session_handle_ = INVALID_PROCESSTRACE_HANDLE;
+    }
+}
+
+void EtwProvider::stop_stale_sessions()
+{
+    // ETW sessions outlive the process that started them; a killed run leaves GhostIT-ETW-* behind and several
+    // leaked sessions degrade delivery. Stop any that exist before starting ours.
+    constexpr ULONG kMax = 64;
+    const ULONG one = sizeof(EVENT_TRACE_PROPERTIES) + 2 * 1024;
+    std::vector<BYTE> buf(static_cast<size_t>(one) * kMax, 0);
+    PEVENT_TRACE_PROPERTIES ptrs[kMax];
+    for (ULONG i = 0; i < kMax; ++i) {
+        auto* p = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data() + static_cast<size_t>(i) * one);
+        p->Wnode.BufferSize = one;
+        p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+        ptrs[i] = p;
+    }
+    ULONG found = 0;
+    if (QueryAllTracesW(ptrs, kMax, &found) != ERROR_SUCCESS) return;
+    for (ULONG i = 0; i < found && i < kMax; ++i) {
+        const wchar_t* name = reinterpret_cast<const wchar_t*>(
+            reinterpret_cast<const BYTE*>(ptrs[i]) + ptrs[i]->LoggerNameOffset);
+        if (wcsncmp(name, L"GhostIT-ETW-", 12) != 0) continue;
+        std::wstring w(name);
+        StopTraceW(0, w.c_str(), ptrs[i]);
+        std::cout << "[GhostIT ETW] Stopped stale session from an earlier run: "
+                  << std::string(w.begin(), w.end()) << "\n";
     }
 }
 
@@ -282,6 +377,11 @@ void EtwProvider::dispatch_event(PEVENT_RECORD record)
 
     const GUID& prov = record->EventHeader.ProviderId;
 
+    if      (IsEqualGUID(prov, GHOST_ETW_TI_PROVIDER))      ++raw_ti_;
+    else if (IsEqualGUID(prov, GHOST_ETW_KERNEL_PROCESS))   ++raw_process_;
+    else if (IsEqualGUID(prov, GHOST_ETW_KERNEL_NETWORK))   ++raw_network_;
+    else if (IsEqualGUID(prov, GHOST_ETW_KERNEL_FILE))      ++raw_file_;
+    else                                                    ++raw_other_;
 
     if (IsEqualGUID(prov, GHOST_ETW_TI_PROVIDER))
         parsed = parse_ti_event(record, evt);
@@ -303,6 +403,7 @@ void EtwProvider::dispatch_event(PEVENT_RECORD record)
     else if (IsEqualGUID(prov, GHOST_ETW_KERNEL_FILE))
         parsed = parse_file_event(record, evt);
 
+    if (parsed) ++parsed_; else ++unparsed_;
     if (parsed) {
         // ALL parsed events go through the single queue -- the ETW
         // callback thread never calls on_event_() directly, and never
@@ -377,6 +478,16 @@ bool EtwProvider::is_sane_process_name(const std::string& s)
 // zero contact between the two threads' hot paths.
 static std::mutex snapshot_map_mutex_;
 static std::unordered_map<uint32_t, uint32_t> snapshot_map_;
+// pid -> executable name, filled from the same process snapshot. Only ProcessStart events used to carry a name;
+// file, network and exit events arrived with an empty comm, so rules that match on the process name never saw them.
+static std::unordered_map<uint32_t, std::string> name_map_;
+
+static std::string narrow_ascii(const wchar_t* w)
+{
+    std::string s;
+    for (; *w; ++w) s += (*w > 0 && *w < 128) ? static_cast<char>(*w) : '?';
+    return s;
+}
 
 static void refresh_snapshot_map()
 {
@@ -385,14 +496,20 @@ static void refresh_snapshot_map()
     PROCESSENTRY32W pe{};
     pe.dwSize = sizeof(PROCESSENTRY32W);
     std::unordered_map<uint32_t, uint32_t> fresh;
+    std::unordered_map<uint32_t, std::string> fresh_names;
     if (Process32FirstW(hSnap, &pe)) {
         do {
             fresh[pe.th32ProcessID] = pe.th32ParentProcessID;
+            fresh_names[pe.th32ProcessID] = narrow_ascii(pe.szExeFile);
         } while (Process32NextW(hSnap, &pe));
     }
     CloseHandle(hSnap);
     std::lock_guard<std::mutex> lk(snapshot_map_mutex_);
     snapshot_map_ = std::move(fresh);
+    // Keep names of processes that already exited since the last snapshot (their late file/exit events still
+    // arrive); the cache is bounded.
+    for (auto& kv : fresh_names) name_map_[kv.first] = std::move(kv.second);
+    if (name_map_.size() > 20000) name_map_.clear();
 }
 
 // Called ONLY from dispatch_event() on the ETW thread. Does the absolute
@@ -404,6 +521,9 @@ void EtwProvider::enqueue_for_ppid_enrichment(ghost_event_t evt)
 {
     {
         std::lock_guard<std::mutex> lk(ppid_queue_mutex_);
+        // Bounded: if the sender stalls, drop the oldest queued event instead of growing without limit.
+        constexpr size_t kMaxQueue = 20000;
+        if (ppid_queue_.size() >= kMaxQueue) { ppid_queue_.pop(); ++queue_dropped_; }
         ppid_queue_.push(evt);
     }
     ppid_queue_cv_.notify_one();
@@ -449,6 +569,29 @@ void EtwProvider::ppid_worker_loop()
             }
             // Keep a CRITICAL priority set by the detectors (canary, ETW-TI, temp image loads); everything
             // else stays "high" as before. GHOST_LAYER_ETW (0x02) belongs in the layer field, not priority.
+            // Name every event by its process, not just ProcessStart: use the cache, then the Win32 lookup.
+            if (evt.comm[0] == 0) {
+                std::string nm;
+                {
+                    std::lock_guard<std::mutex> mlk(snapshot_map_mutex_);
+                    auto it = name_map_.find(evt.pid);
+                    if (it != name_map_.end()) nm = it->second;
+                }
+                if (nm.empty() && evt.pid > 4) {
+                    std::string base = wstr_to_utf8(resolve_process_name(evt.pid));
+                    if (is_sane_process_name(base)) nm = base;
+                }
+                if (!nm.empty()) {
+                    strncpy(evt.comm, nm.c_str(), sizeof(evt.comm) - 1);
+                    evt.comm[sizeof(evt.comm) - 1] = 0;
+                    std::lock_guard<std::mutex> mlk(snapshot_map_mutex_);
+                    name_map_[evt.pid] = nm;
+                } else if (evt.pid == 4) {
+                    snprintf(evt.comm, sizeof(evt.comm), "System");
+                } else {
+                    snprintf(evt.comm, sizeof(evt.comm), "pid_%u", evt.pid);
+                }
+            }
             if (evt.priority != GHOST_PRI_CRITICAL) evt.priority = GHOST_PRI_HIGH;
             if (evt.layer == 0) evt.layer = GHOST_LAYER_ETW;
             ++events_captured_;
@@ -746,15 +889,27 @@ bool EtwProvider::parse_file_event(PEVENT_RECORD record, ghost_event_t& out)
         // more robust than depending on eid==17/19 event ordering.
         bool is_rename = false;
         {
+            // Only names this agent can ever report (user-data folders, canary files) are cached. The machine
+            // produces tens of thousands of NameCreate events an hour for system paths that are dropped later
+            // anyway; caching them filled the cache, and the old eviction (erase(begin()) on an unordered_map,
+            // i.e. an arbitrary entry, in practice the entry inserted a moment before) meant a user file's
+            // name rarely survived until its rename. Measured: 1 of 300 renames to ".cfg.bak" was reported.
+            // Eviction is now first-in-first-out, so the oldest names go first.
+            const bool relevant = name_is_reportable(name);
             std::lock_guard<std::mutex> lk(file_key_cache_mutex_);
             auto it = file_key_cache_.find(file_key);
-            if (it != file_key_cache_.end() && it->second != name) {
-                is_rename = true;
+            if (it != file_key_cache_.end()) {
+                if (it->second != name) is_rename = true;
+                if (relevant) it->second = name;
+                else file_key_cache_.erase(it);   // renamed out of scope: nothing more to track
+            } else if (relevant) {
+                while (file_key_cache_.size() >= FILE_KEY_CACHE_MAX && !file_key_order_.empty()) {
+                    file_key_cache_.erase(file_key_order_.front());
+                    file_key_order_.pop_front();
+                }
+                file_key_cache_[file_key] = name;
+                file_key_order_.push_back(file_key);
             }
-            if (file_key_cache_.size() >= FILE_KEY_CACHE_MAX) {
-                file_key_cache_.erase(file_key_cache_.begin());
-            }
-            file_key_cache_[file_key] = name;
         }
 
         // Extension-based fallback: even if the cache never observed
@@ -807,6 +962,14 @@ bool EtwProvider::parse_file_event(PEVENT_RECORD record, ghost_event_t& out)
 
         strncpy(out.path, new_path_utf8.c_str(), sizeof(out.path)-1);
         out.path[sizeof(out.path)-1] = 0;
+        out.reserved[12] = 0;
+        {
+            float ent = 0.0f;
+            if (sample_file_entropy_nt(name, ent)) {
+                std::memcpy(&out.reserved[8], &ent, sizeof(ent));   // see event_serializer.cpp
+                out.reserved[12] = 1;
+            }
+        }
         out.event_type = GHOST_EVT_FILE_RENAME;
         out.integrity = check_process_trust(out.pid);
         return true;
@@ -1128,6 +1291,15 @@ void EtwProvider::watchdog_loop()
         for (int i = 0; i < 5 && watchdog_running_; ++i)
             std::this_thread::sleep_for(std::chrono::seconds(1));
         if (!watchdog_running_) break;
+
+        const uint64_t raw_total = raw_ti_ + raw_process_ + raw_network_ + raw_file_ + raw_other_;
+        if (raw_total != last_stats_total_ || last_stats_total_ == 0) {
+            std::cout << "[GhostIT ETW] stats: raw ti=" << raw_ti_ << " process=" << raw_process_
+                      << " network=" << raw_network_ << " file=" << raw_file_ << " other=" << raw_other_
+                      << " | parsed=" << parsed_ << " dropped=" << unparsed_
+                      << " | forwarded=" << events_captured_ << " queue_dropped=" << queue_dropped_ << "\n";
+            last_stats_total_ = raw_total ? raw_total : 1;
+        }
 
         std::wstring wname(session_name_.begin(), session_name_.end());
         const size_t props_sz = sizeof(EVENT_TRACE_PROPERTIES) +

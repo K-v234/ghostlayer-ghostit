@@ -12,7 +12,9 @@ services:
     user: "${CONTROL_USER:?set CONTROL_USER in .env (uid:gid that owns /etc/ghostit/secrets/pki)}"
     mem_limit: 192m
     ports:
-      - "9444:9444"
+      # GHOST_CTL_BIND: the one address the endpoints connect to (for example 192.168.154.130). Unset = all addresses, the old behaviour.
+      # With an address set, Docker publishes on that address only (no IPv6 binding). See docs/runbooks/service-state.md.
+      - "${GHOST_CTL_BIND:-0.0.0.0}:9444:9444"
     environment:
       GHOST_PG_HOST: postgres
       GHOST_PG_PASSWORD: ${GHOST_PG_PASSWORD:?set GHOST_PG_PASSWORD in .env}
