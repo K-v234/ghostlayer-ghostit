@@ -306,6 +306,29 @@ pub fn sample_file_entropy(path: &str) -> Option<f32> {
 #[cfg(not(unix))]
 pub fn sample_file_entropy(_path: &str) -> Option<f32> { None }
 
+/// A relative rename path (an `mv a b` run from the file's folder, or ransomware walking a tree) is resolved against the caller's
+/// working directory, read from /proc at the time of the event. Any doubt (the process already exited, a `..` component, a
+/// non-UTF-8 cwd) means no sample, never a guessed path.
+#[cfg(unix)]
+pub fn sample_file_entropy_for(pid: u32, path: &str) -> Option<f32> {
+    if path.starts_with('/') {
+        return sample_file_entropy(path);
+    }
+    if path.is_empty() || path.split('/').any(|c| c == "..") {
+        return None;
+    }
+    let cwd = std::fs::read_link(format!("/proc/{}/cwd", pid)).ok()?;
+    let cwd = cwd.to_str()?;
+    if !cwd.starts_with('/') {
+        return None;
+    }
+    sample_file_entropy(&format!("{}/{}", cwd.trim_end_matches('/'), path.trim_start_matches("./")))
+}
+#[cfg(not(unix))]
+pub fn sample_file_entropy_for(_pid: u32, _path: &str) -> Option<f32> { None }
+
+
+
 /// The host-automation list (see automation.rs), reloaded with the cgroup list. None until a valid file has been read.
 static AUTOMATION: std::sync::OnceLock<std::sync::RwLock<crate::automation::Policy>> = std::sync::OnceLock::new();
 static AUTOMATION_WARNED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -490,7 +513,7 @@ impl GhostEvent {
             std::fs::read_link(format!("/proc/{}/exe", exe_pid)).ok().and_then(|p| p.to_str().map(|s| s.to_string()))
         } else { None };
         let host_automation = if matches!(et, EventType::Exec) { path.as_deref().and_then(|t| host_automation_for(exe_pid, t)) } else { None };
-        let entropy = if matches!(et, EventType::Rename) { path.as_deref().and_then(sample_file_entropy) } else { None };
+        let entropy = if matches!(et, EventType::Rename) { path.as_deref().and_then(|p| sample_file_entropy_for(exe_pid, p)) } else { None };
         Some(GhostEvent {
             ts: raw.timestamp_ns, pid: raw.pid, ppid: raw.parent_pid,
             uid: raw.uid, gid: raw.gid, comm,
@@ -1196,6 +1219,22 @@ mod platform_container_tests {
 #[cfg(test)]
 mod entropy_tests {
     use super::*;
+
+    #[test]
+    fn relative_path_is_resolved_against_the_callers_cwd() {
+        let name = format!("entropy_rel_probe_{}.bin", std::process::id());
+        let data: Vec<u8> = (0..=255u8).cycle().take(4096).collect();
+        std::fs::write(&name, &data).unwrap();
+        let me = std::process::id();
+        let got = sample_file_entropy_for(me, &name);
+        let got_dot = sample_file_entropy_for(me, &format!("./{}", name));
+        std::fs::remove_file(&name).unwrap();
+        assert!(got.unwrap() > 7.9);
+        assert!(got_dot.unwrap() > 7.9);
+        assert_eq!(sample_file_entropy_for(me, "../x"), None);      // no parent hops
+        assert_eq!(sample_file_entropy_for(me, ""), None);
+        assert_eq!(sample_file_entropy_for(u32::MAX, "x.bin"), None); // no such process
+    }
 
     #[test]
     fn entropy_of_known_inputs() {
