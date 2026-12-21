@@ -22,6 +22,8 @@
 #include <chrono>
 #include <algorithm>
 #include <cstring>
+#include <cmath>
+#include <atomic>
 
 thread_local EtwProvider* EtwProvider::tl_instance_ = nullptr;
 
@@ -63,6 +65,52 @@ static bool name_is_reportable(const std::wstring& name)
         if (name.find(m) != std::wstring::npos) return true;
     return false;
 }
+
+// Shannon entropy (bits per byte) of the first bytes of the file named by an ETW NT name ("\\Device\\HarddiskVolume3\\Users\\...").
+// Best effort and bounded, because it runs on the ETW worker: local volumes only (a network share or a missing volume could stall),
+// never a cloud placeholder (opening an online-only OneDrive file would download it), regular files only, at most 4 KB read, at
+// most ENTROPY_BUDGET_PER_SEC samples a second, and no sample under 256 bytes. Anything else leaves the field out and the server
+// keeps its earlier behaviour.
+static bool sample_file_entropy_nt(const std::wstring& nt_name, float& out_entropy)
+{
+    static const wchar_t* LOCAL_PREFIX = L"\\Device\\HarddiskVolume";
+    if (nt_name.compare(0, wcslen(LOCAL_PREFIX), LOCAL_PREFIX) != 0) return false;
+
+    static std::atomic<ULONGLONG> window_start{0};
+    static std::atomic<unsigned> used{0};
+    const unsigned ENTROPY_BUDGET_PER_SEC = 200;
+    ULONGLONG now_s = GetTickCount64() / 1000;
+    if (window_start.exchange(now_s) != now_s) used.store(0);
+    if (used.fetch_add(1) >= ENTROPY_BUDGET_PER_SEC) return false;
+
+    const std::wstring win32 = L"\\\\?\\GLOBALROOT" + nt_name;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(win32.c_str(), GetFileExInfoStandard, &fad)) return false;
+    const DWORD skip = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN |
+                       FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_REPARSE_POINT;
+    if (fad.dwFileAttributes & skip) return false;
+
+    HANDLE h = CreateFileW(win32.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    unsigned char buf[4096];
+    DWORD got = 0;
+    BOOL ok = (GetFileType(h) == FILE_TYPE_DISK) && ReadFile(h, buf, sizeof(buf), &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got < 256) return false;
+
+    unsigned counts[256] = {0};
+    for (DWORD i = 0; i < got; ++i) counts[buf[i]]++;
+    double h_bits = 0.0;
+    for (int b = 0; b < 256; ++b) {
+        if (!counts[b]) continue;
+        double p = static_cast<double>(counts[b]) / got;
+        h_bits -= p * std::log2(p);
+    }
+    out_entropy = static_cast<float>(h_bits);
+    return true;
+}
+
 void EtwProvider::save_file_key_cache()
 {
     std::lock_guard<std::mutex> lk(file_key_cache_mutex_);
@@ -914,6 +962,14 @@ bool EtwProvider::parse_file_event(PEVENT_RECORD record, ghost_event_t& out)
 
         strncpy(out.path, new_path_utf8.c_str(), sizeof(out.path)-1);
         out.path[sizeof(out.path)-1] = 0;
+        out.reserved[12] = 0;
+        {
+            float ent = 0.0f;
+            if (sample_file_entropy_nt(name, ent)) {
+                std::memcpy(&out.reserved[8], &ent, sizeof(ent));   // see event_serializer.cpp
+                out.reserved[12] = 1;
+            }
+        }
         out.event_type = GHOST_EVT_FILE_RENAME;
         out.integrity = check_process_trust(out.pid);
         return true;
