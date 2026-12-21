@@ -9,6 +9,8 @@ COPY playbooks/ ./playbooks/
 COPY pipeline/ ./pipeline/
 COPY db/ ./db/
 COPY compliance/ ./compliance/
+COPY gcrf/ ./gcrf/
+COPY control/ ./control/
 RUN pip install --no-cache-dir -c /tmp/constraints.txt \
     fastapi uvicorn duckdb bcrypt cryptography numpy pandas pyarrow pytz "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4"
 # cryptography: gcrf.isolation_desk (the Response Desk routes) imports control.signing.
