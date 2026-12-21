@@ -33,6 +33,14 @@ RANSOM_EXTENSIONS = {
     ".wncry", ".wnry", ".ryk", ".conti", ".lockbit", ".blackcat", ".akira", ".royal", ".hive", ".ragnar", ".babyk",
     ".djvu", ".zzzzz",
 }
+# Suffixes that ordinary software appends when it backs up or stages a file (editors, installers, config tools,
+# backup jobs). They never count as an "appended" ransomware hit; a KNOWN ransom extension still always counts.
+# Extend per site with GHOST_RANSOM_BENIGN_SUFFIXES (comma separated, e.g. ".keep,.prev").
+BENIGN_APPENDED_SUFFIXES = {
+    ".bak", ".old", ".orig", ".backup", ".save", ".sav", ".prev", ".previous", ".tmp", ".temp", ".swp", ".swo",
+    ".part", ".partial", ".crdownload", ".download", ".dpkg-old", ".dpkg-new", ".dpkg-dist", ".rpmsave", ".rpmnew",
+    ".ucf-old", ".ucf-dist", ".1", ".2", ".3", ".gz", ".xz", ".zst", ".bz2",
+} | {x.strip().lower() for x in os.environ.get("GHOST_RANSOM_BENIGN_SUFFIXES", "").split(",") if x.strip()}
 _WRITE = {"write", "file_write"}
 _RENAME = {"rename", "file_rename"}
 
@@ -89,6 +97,7 @@ class EventRansomwareDetector:
         path = event.get("file") or event.get("path") or ""
         if not path:
             return None
+        path = path.replace("\\", "/")   # Windows agents report backslash paths
         now = time.time() if now is None else now
         key = self._key(event)
         self._seen[key] = now
@@ -111,7 +120,7 @@ class EventRansomwareDetector:
             kind = "known"
         else:
             i, slash = path.rfind("."), path.rfind("/")
-            if i > slash + 1:
+            if i > slash + 1 and path[i:].lower() not in BENIGN_APPENDED_SUFFIXES:
                 w = self._written.get(key)
                 ts = w.get(path[:i]) if w is not None else None
                 if ts is not None and now - ts <= self.window:

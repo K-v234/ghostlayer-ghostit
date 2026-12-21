@@ -65,3 +65,27 @@ class T(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _burst(det, ext_from, ext_to, n=40, sep="/"):
+    alert = None
+    for i in range(n):
+        base = f"C:{sep}Users{sep}u{sep}Downloads{sep}f{i}{ext_from}" if sep == "\\" else f"/home/u/f{i}{ext_from}"
+        ev = {"machine_id": "m", "pid": 7, "comm": "x"}
+        det.check_event({**ev, "type": "file_write", "file": base}, now=1000.0 + i * 0.01)
+        a = det.check_event({**ev, "type": "file_rename", "file": base + ext_to}, now=1000.0 + i * 0.01)
+        alert = alert or a
+    return alert
+
+
+def test_backup_suffix_is_not_ransomware_linux_and_windows():
+    from detectors.ransomware_event_detector import EventRansomwareDetector
+    for sep in ("/", "\\"):
+        assert _burst(EventRansomwareDetector(30, 25), ".cfg", ".bak", sep=sep) is None
+
+
+def test_unknown_suffix_and_known_extension_still_alert_both_separators():
+    from detectors.ransomware_event_detector import EventRansomwareDetector
+    for sep in ("/", "\\"):
+        assert _burst(EventRansomwareDetector(30, 25), ".txt", ".x7q2", sep=sep) is not None
+        assert _burst(EventRansomwareDetector(30, 25), ".txt", ".locked", sep=sep) is not None
