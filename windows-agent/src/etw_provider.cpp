@@ -444,6 +444,9 @@ void EtwProvider::enqueue_for_ppid_enrichment(ghost_event_t evt)
 {
     {
         std::lock_guard<std::mutex> lk(ppid_queue_mutex_);
+        // Bounded: if the sender stalls, drop the oldest queued event instead of growing without limit.
+        constexpr size_t kMaxQueue = 20000;
+        if (ppid_queue_.size() >= kMaxQueue) { ppid_queue_.pop(); ++queue_dropped_; }
         ppid_queue_.push(evt);
     }
     ppid_queue_cv_.notify_one();
@@ -1174,7 +1177,7 @@ void EtwProvider::watchdog_loop()
             std::cout << "[GhostIT ETW] stats: raw ti=" << raw_ti_ << " process=" << raw_process_
                       << " network=" << raw_network_ << " file=" << raw_file_ << " other=" << raw_other_
                       << " | parsed=" << parsed_ << " dropped=" << unparsed_
-                      << " | forwarded=" << events_captured_ << "\n";
+                      << " | forwarded=" << events_captured_ << " queue_dropped=" << queue_dropped_ << "\n";
             last_stats_total_ = raw_total ? raw_total : 1;
         }
 
