@@ -9,6 +9,8 @@ from collections import OrderedDict
 import ingest_pb2 as pb
 
 NUMERIC_ATTRS = ("coalesced", "pid", "ppid", "uid", "gid", "dport", "sport")
+# Fields the gateway derives from the mTLS certificate; agent-supplied attributes with these names are ignored.
+IDENTITY_KEYS = ("customer_id", "machine_id")
 PIPELINE_KEYS = ("pid", "ppid", "uid", "gid", "comm", "args", "path", "type", "ts",
                  "score", "coalesced", "daddr", "dport", "source_ip", "file", "host", "machine_id")
 
@@ -82,6 +84,13 @@ def event_to_legacy(ev, event_id):
     bools = set(filter(None, ev.attributes.get("_bool", "").split(",")))
     for k, v in ev.attributes.items():
         if k in ("_num", "_bool"):
+            continue
+        if k in IDENTITY_KEYS:
+            # Who an event belongs to comes from the client certificate (the gateway stamps tenant_id/endpoint_id on the message).
+            # An agent-supplied attribute must never replace it: a Windows collector reports its own hostname as machine_id, and a
+            # hostile or buggy agent could otherwise name another tenant's customer_id. Keep the claim for forensics only.
+            if str(d.get(k, "")) != v:
+                d["reported_" + k] = v
             continue
         if k == "score":
             try:
