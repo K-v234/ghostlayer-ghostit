@@ -50,6 +50,19 @@ EtwProvider::~EtwProvider()
 // shutdown loses the cache same as before -- the extension-based
 // fallback (already shipped) still covers that narrower window.
 static const wchar_t* FILE_KEY_CACHE_PATH = L"C:\\ProgramData\\GhostIT\\file_key_cache.bin";
+
+// True for the names parse_file_event can report: user-data folders and the canary files. Keep in step with the
+// USER_DATA_MARKERS / is_canary_path tests there.
+static bool name_is_reportable(const std::wstring& name)
+{
+    static const wchar_t* MARKERS[] = {
+        L"\\Documents\\", L"\\Desktop\\", L"\\Downloads\\", L"\\Pictures\\",
+        L"\\Videos\\", L"\\Music\\", L"\\OneDrive\\", L"backup_creds", L"legacy_backup",
+    };
+    for (const wchar_t* m : MARKERS)
+        if (name.find(m) != std::wstring::npos) return true;
+    return false;
+}
 void EtwProvider::save_file_key_cache()
 {
     std::lock_guard<std::mutex> lk(file_key_cache_mutex_);
@@ -76,7 +89,7 @@ void EtwProvider::load_file_key_cache()
         if (len > 4096) break;
         std::wstring name(len, L'\0');
         if (!ifs.read(reinterpret_cast<char*>(name.data()), len * sizeof(wchar_t))) break;
-        file_key_cache_[key] = name;
+        if (file_key_cache_.emplace(key, name).second) file_key_order_.push_back(key);
     }
     std::cout << "[GhostIT ETW] Loaded " << file_key_cache_.size()
               << " file_key_cache entries from disk (persisted across restart)\n";
@@ -828,15 +841,27 @@ bool EtwProvider::parse_file_event(PEVENT_RECORD record, ghost_event_t& out)
         // more robust than depending on eid==17/19 event ordering.
         bool is_rename = false;
         {
+            // Only names this agent can ever report (user-data folders, canary files) are cached. The machine
+            // produces tens of thousands of NameCreate events an hour for system paths that are dropped later
+            // anyway; caching them filled the cache, and the old eviction (erase(begin()) on an unordered_map,
+            // i.e. an arbitrary entry, in practice the entry inserted a moment before) meant a user file's
+            // name rarely survived until its rename. Measured: 1 of 300 renames to ".cfg.bak" was reported.
+            // Eviction is now first-in-first-out, so the oldest names go first.
+            const bool relevant = name_is_reportable(name);
             std::lock_guard<std::mutex> lk(file_key_cache_mutex_);
             auto it = file_key_cache_.find(file_key);
-            if (it != file_key_cache_.end() && it->second != name) {
-                is_rename = true;
+            if (it != file_key_cache_.end()) {
+                if (it->second != name) is_rename = true;
+                if (relevant) it->second = name;
+                else file_key_cache_.erase(it);   // renamed out of scope: nothing more to track
+            } else if (relevant) {
+                while (file_key_cache_.size() >= FILE_KEY_CACHE_MAX && !file_key_order_.empty()) {
+                    file_key_cache_.erase(file_key_order_.front());
+                    file_key_order_.pop_front();
+                }
+                file_key_cache_[file_key] = name;
+                file_key_order_.push_back(file_key);
             }
-            if (file_key_cache_.size() >= FILE_KEY_CACHE_MAX) {
-                file_key_cache_.erase(file_key_cache_.begin());
-            }
-            file_key_cache_[file_key] = name;
         }
 
         // Extension-based fallback: even if the cache never observed

@@ -40,6 +40,7 @@ extern "C" ULONG __stdcall TdhFormatProperty(
 #include <functional>
 #include <unordered_map>
 #include <queue>
+#include <deque>
 #include <condition_variable>
 
 #include "ghost_event.h"
@@ -130,6 +131,7 @@ private:
     // tools resolve file identity: cache on NameCreate, look up on
     // Write/Delete/Rename by the same FileKey.
     std::unordered_map<ULONGLONG, std::wstring> file_key_cache_;
+    std::deque<ULONGLONG> file_key_order_;   // insertion order, for first-in-first-out eviction (guarded by file_key_cache_mutex_)
     // Persistence for file_key_cache_ across agent restarts -- see
     // implementation in etw_provider.cpp for full rationale
     // (RENAME-DETECTION-CACHE-FRAGILITY-01).
@@ -158,7 +160,7 @@ private:
     // agents to retrieve a running process's command line.
     std::wstring read_process_cmdline(DWORD pid);
     std::mutex file_key_cache_mutex_;
-    static constexpr size_t FILE_KEY_CACHE_MAX = 10000;
+    static constexpr size_t FILE_KEY_CACHE_MAX = 50000;
 
     bool parse_file_event(PEVENT_RECORD record, ghost_event_t& out);
     bool parse_network_event (PEVENT_RECORD record, ghost_event_t& out);
