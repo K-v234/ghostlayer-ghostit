@@ -102,6 +102,8 @@ private:
     void close_session();
 
     static std::string generate_session_name();
+    // Stops GhostIT-ETW-* sessions left behind by a killed run (ETW sessions outlive their process).
+    static void stop_stale_sessions();
 
     static void WINAPI etw_event_callback(PEVENT_RECORD record);
     void dispatch_event(PEVENT_RECORD record);
@@ -181,6 +183,11 @@ private:
     std::atomic<bool>     running_;
     std::atomic<bool>     watchdog_running_;
     std::atomic<uint64_t> events_captured_;
+    // Diagnostics: raw callbacks per provider and parse outcome, printed by the watchdog every 5 s.
+    std::atomic<uint64_t> raw_ti_{0}, raw_process_{0}, raw_network_{0}, raw_file_{0}, raw_other_{0};
+    std::atomic<uint64_t> parsed_{0}, unparsed_{0};
+    uint64_t              last_stats_total_ = 0;
+    bool                  ti_enabled_ = false;
 
     std::thread        processing_thread_;
     std::thread        watchdog_thread_;

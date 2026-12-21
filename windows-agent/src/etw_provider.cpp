@@ -87,6 +87,7 @@ bool EtwProvider::start()
     std::lock_guard<std::mutex> lk(session_mutex_);
     if (running_) return true;
 
+    stop_stale_sessions();
     session_name_ = generate_session_name();
     std::cout << "[GhostIT ETW] Starting session: " << session_name_ << "\n";
 
@@ -109,7 +110,10 @@ bool EtwProvider::start()
     processing_thread_ = std::thread(&EtwProvider::processing_loop, this);
     watchdog_thread_   = std::thread(&EtwProvider::watchdog_loop,   this);
 
-    std::cout << "[GhostIT ETW] Session active — consuming ETW-TI events.\n";
+    std::cout << "[GhostIT ETW] Session active — consuming "
+              << (ti_enabled_ ? "ETW-TI + " : "")
+              << "Kernel-Process/Network/File events"
+              << (ti_enabled_ ? "" : " (ETW-TI is NOT active)") << ".\n";
     return true;
 }
 
@@ -198,6 +202,7 @@ bool EtwProvider::enable_providers()
         session_handle_, &GHOST_ETW_TI_PROVIDER,
         EVENT_CONTROL_CODE_ENABLE_PROVIDER,
         TRACE_LEVEL_VERBOSE, 0x141F, 0, 0, nullptr);
+    ti_enabled_ = (status == ERROR_SUCCESS);
     if (status != ERROR_SUCCESS)
         std::cerr << "[GhostIT ETW] ETW-TI enable failed: " << status
                   << " (expected -- requires Microsoft ELAM/PPL certification, "
@@ -233,7 +238,9 @@ bool EtwProvider::enable_providers()
         std::cerr << "[GhostIT ETW] Kernel-File enable failed: " << status
                   << " (non-fatal)\n";
 
-    std::cout << "[GhostIT ETW] Providers enabled: TI + Kernel-Process + Kernel-Network + Kernel-File\n";
+    std::cout << "[GhostIT ETW] Providers enabled: "
+              << (ti_enabled_ ? "TI + " : "(TI not enabled) ")
+              << "Kernel-Process + Kernel-Network + Kernel-File\n";
     return true;
 }
 
@@ -253,6 +260,33 @@ void EtwProvider::close_session()
         std::wstring wname(session_name_.begin(), session_name_.end());
         StopTraceW(session_handle_, wname.c_str(), props);
         session_handle_ = INVALID_PROCESSTRACE_HANDLE;
+    }
+}
+
+void EtwProvider::stop_stale_sessions()
+{
+    // ETW sessions outlive the process that started them; a killed run leaves GhostIT-ETW-* behind and several
+    // leaked sessions degrade delivery. Stop any that exist before starting ours.
+    constexpr ULONG kMax = 64;
+    const ULONG one = sizeof(EVENT_TRACE_PROPERTIES) + 2 * 1024;
+    std::vector<BYTE> buf(static_cast<size_t>(one) * kMax, 0);
+    PEVENT_TRACE_PROPERTIES ptrs[kMax];
+    for (ULONG i = 0; i < kMax; ++i) {
+        auto* p = reinterpret_cast<EVENT_TRACE_PROPERTIES*>(buf.data() + static_cast<size_t>(i) * one);
+        p->Wnode.BufferSize = one;
+        p->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
+        ptrs[i] = p;
+    }
+    ULONG found = 0;
+    if (QueryAllTracesW(ptrs, kMax, &found) != ERROR_SUCCESS) return;
+    for (ULONG i = 0; i < found && i < kMax; ++i) {
+        const wchar_t* name = reinterpret_cast<const wchar_t*>(
+            reinterpret_cast<const BYTE*>(ptrs[i]) + ptrs[i]->LoggerNameOffset);
+        if (wcsncmp(name, L"GhostIT-ETW-", 12) != 0) continue;
+        std::wstring w(name);
+        StopTraceW(0, w.c_str(), ptrs[i]);
+        std::cout << "[GhostIT ETW] Stopped stale session from an earlier run: "
+                  << std::string(w.begin(), w.end()) << "\n";
     }
 }
 
@@ -282,6 +316,11 @@ void EtwProvider::dispatch_event(PEVENT_RECORD record)
 
     const GUID& prov = record->EventHeader.ProviderId;
 
+    if      (IsEqualGUID(prov, GHOST_ETW_TI_PROVIDER))      ++raw_ti_;
+    else if (IsEqualGUID(prov, GHOST_ETW_KERNEL_PROCESS))   ++raw_process_;
+    else if (IsEqualGUID(prov, GHOST_ETW_KERNEL_NETWORK))   ++raw_network_;
+    else if (IsEqualGUID(prov, GHOST_ETW_KERNEL_FILE))      ++raw_file_;
+    else                                                    ++raw_other_;
 
     if (IsEqualGUID(prov, GHOST_ETW_TI_PROVIDER))
         parsed = parse_ti_event(record, evt);
@@ -303,6 +342,7 @@ void EtwProvider::dispatch_event(PEVENT_RECORD record)
     else if (IsEqualGUID(prov, GHOST_ETW_KERNEL_FILE))
         parsed = parse_file_event(record, evt);
 
+    if (parsed) ++parsed_; else ++unparsed_;
     if (parsed) {
         // ALL parsed events go through the single queue -- the ETW
         // callback thread never calls on_event_() directly, and never
@@ -1128,6 +1168,15 @@ void EtwProvider::watchdog_loop()
         for (int i = 0; i < 5 && watchdog_running_; ++i)
             std::this_thread::sleep_for(std::chrono::seconds(1));
         if (!watchdog_running_) break;
+
+        const uint64_t raw_total = raw_ti_ + raw_process_ + raw_network_ + raw_file_ + raw_other_;
+        if (raw_total != last_stats_total_ || last_stats_total_ == 0) {
+            std::cout << "[GhostIT ETW] stats: raw ti=" << raw_ti_ << " process=" << raw_process_
+                      << " network=" << raw_network_ << " file=" << raw_file_ << " other=" << raw_other_
+                      << " | parsed=" << parsed_ << " dropped=" << unparsed_
+                      << " | forwarded=" << events_captured_ << "\n";
+            last_stats_total_ = raw_total ? raw_total : 1;
+        }
 
         std::wstring wname(session_name_.begin(), session_name_.end());
         const size_t props_sz = sizeof(EVENT_TRACE_PROPERTIES) +
