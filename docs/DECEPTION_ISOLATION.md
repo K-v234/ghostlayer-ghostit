@@ -23,4 +23,4 @@ Operating rules:
 
 What is not covered: a compromised canary can still send false alerts for its own tenant, and the relay trusts the fields it passes on (type, score, text).
 
-Monitoring: the relay is listed in /etc/ghostit/expected-containers.list, so the generic container down and unhealthy alerts cover it. Proven live on 20 Dec 2026: stopping it fired "Container is not running" and starting it resolved the alert. A stopped relay only delays deception alerts; they wait in ghost.alerts.deception.v1 for seven days. Note: the expected-containers list lives only on the machine (not in the repo); a new install must add the relay to it.
+Monitoring: the relay is listed in /etc/ghostit/expected-containers.list, so the generic container down and unhealthy alerts cover it. Proven live on 20 Dec 2026: stopping it fired "Container is not running" and starting it resolved the alert. A stopped relay only delays deception alerts; they wait in ghost.alerts.deception.v1 for seven days. The list is kept in the repo as scripts/expected-containers.list (it already includes the relay); a new install copies it to /etc/ghostit/.

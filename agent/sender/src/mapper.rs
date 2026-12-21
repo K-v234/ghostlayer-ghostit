@@ -5,7 +5,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 /// Event types that take the critical lane (separate topic, drained first).
-/// Adjust to the agent's real type names.
+/// Name-based fallback only: the Linux agent does not emit most of these names; it routes by the
+/// `lane=critical` tag (its critical ring buffer) or `severity=critical` (Windows), checked in `is_critical`.
 pub const CRITICAL_TYPES: &[&str] = &[
     "ransomware", "privilege_escalation", "credential_dump", "auth_failure",
     "process_injection", "kernel_module_load", "log_tampering",

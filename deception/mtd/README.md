@@ -1,7 +1,7 @@
 # C3: Moving Target Deception
 Owner: Keerthivahanan
 
-# STATUS: 100% — code complete, verified July 13, 2026
+# STATUS: rotator and decoy logic code-complete (July 13, 2026); WireGuard announcer tested offline only — live tunnel proof and rotator wiring not done
 ## Files:
 - rotator.py — DeceptionAsset rotation scheduling (HMAC-jittered), confirmed working
 - topology_decoys.py — TopologyDecoyManager (ARP/mDNS flooding), confirmed logic works, needs `subprocess`-level network testing

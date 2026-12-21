@@ -10,11 +10,11 @@ from .rules import Detection
 
 # Thresholds per 60-second window
 THRESHOLDS = {
-    "sensitive_reads":  15,    # >5 sensitive file reads = suspicious
-    "exec_count":       25,   # >10 exec calls = suspicious
-    "connect_count":    8,    # >8 outbound connections = suspicious
-    "unique_ips":       5,    # >5 unique IPs = scanning
-    "unlink_count":     3,    # >3 deletions = suspicious
+    "sensitive_reads":  15,    # >=15 sensitive file reads = suspicious
+    "exec_count":       25,   # >=25 exec calls = suspicious
+    "connect_count":    8,    # >=8 outbound connections = suspicious
+    "unique_ips":       5,    # >=5 unique IPs = scanning
+    "unlink_count":     3,    # >=3 deletions = suspicious
 }
 
 

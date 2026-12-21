@@ -1,4 +1,4 @@
-// STATUS: 100% — header complete
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 // process_hook.h
 // GhostIT C9 — eBPF-for-Windows Kernel Process Monitor
 // Ghost Layer Technologies · Chennai · June 2026

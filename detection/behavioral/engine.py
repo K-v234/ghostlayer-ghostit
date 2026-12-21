@@ -34,6 +34,9 @@ ANOMALY_SCORE_ALERT    = 0.65  # Alert
 ANOMALY_SCORE_CRITICAL = 0.85  # Critical
 
 
+_MAX_ENTITIES = int(__import__("os").environ.get("GHOST_BEHAVIORAL_MAX_ENTITIES", "5000"))
+
+
 @dataclass
 class BehavioralAlert:
     entity_id:      str
@@ -84,7 +87,7 @@ class BehavioralAIEngine:
         self.pipeline_port = pipeline_port
         import os as _os
         # The raw-TCP copy of every alert to the legacy pipeline is OFF by default: detection/engine.py already
-        # publishes B001 alerts on the durable alert path, and 127.0.0.1:9000 does not exist in the detection container.
+        # publishes BAI001 alerts on the durable alert path, and 127.0.0.1:9000 does not exist in the detection container.
         self._tcp_forward = _os.environ.get("GHOST_B001_TCP_FORWARD", "0") == "1"
         self.alert_sink = None   # callable(dict) for alerts with no other durable path (cross-entity audit)
         self.window_sec    = window_sec
@@ -112,11 +115,19 @@ class BehavioralAIEngine:
         Process a single event.
         Returns BehavioralAlert if anomaly detected, None otherwise.
         """
+        # Alert pseudo-events (comm "detection:<rule>") are our own output, not host behaviour: never learn them as entities.
+        if event.get("type") == "detection" or str(event.get("comm", "")).startswith("detection:"):
+            return None
         entity_id = self._entity_id(event)
 
         with self._lock:
             # Ensure entity state exists
             if entity_id not in self._windows:
+                # Bound per-entity state: evict the oldest entity (dicts keep insertion order) once the cap is reached.
+                while len(self._windows) >= _MAX_ENTITIES:
+                    old = next(iter(self._windows))
+                    for d in (self._windows, self._baselines, self._checkers, self._cade):
+                        d.pop(old, None)
                 self._windows[entity_id]   = FeatureWindow(
                     entity_id=entity_id,
                     window_sec=self.window_sec,
@@ -209,7 +220,7 @@ class BehavioralAIEngine:
         cross_entity_auditor.record(entity_id, final_score)
 
         # C2: PSI drift — record feature vector sample
-        psi_detector.add_sample(fv)
+        psi_detector.add_sample([float(fv.get(n, 0.0) or 0.0) for n in BEHAVIORAL_FEATURES])
 
         # Update baseline
         z_scores = baseline.update(fv)
@@ -262,10 +273,14 @@ class BehavioralAIEngine:
             log.error(f"Pipeline unavailable (cross-entity): {ex}")
 
     def _entity_id(self, event: dict) -> str:
-        """Entity ID = comm:uid for now. Will be enriched in V1."""
+        """Entity ID = [customer:machine:]comm:uid. Tenant/machine are included when the event carries them,
+        so endpoints of different customers no longer share one baseline per program name."""
         comm = event.get("comm", "unknown")
         uid  = event.get("uid", 0)
-        return f"{comm}:{uid}"
+        cust = str(event.get("customer_id") or "")
+        mach = str(event.get("machine_id") or "")
+        prefix = f"{cust}:{mach}:" if (cust or mach) else ""
+        return f"{prefix}{comm}:{uid}"
 
     def _forward(self, alert: BehavioralAlert):
         """Queue the alert for a background sender. Never blocks the detection loop:

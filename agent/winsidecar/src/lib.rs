@@ -87,7 +87,17 @@ pub async fn handle_conn<R: AsyncRead + Unpin>(r: R, outbox: &Outbox) -> Stats {
         match normalize(line) {
             Ok(ev) => {
                 let critical = mapper::is_critical(&ev);
-                match outbox.push_with(ev, critical) {
+                // push_with can fsync: keep it off the async worker threads where the runtime allows it.
+                let multi = matches!(
+                    tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()),
+                    Ok(tokio::runtime::RuntimeFlavor::MultiThread)
+                );
+                let res = if multi {
+                    tokio::task::block_in_place(|| outbox.push_with(ev, critical))
+                } else {
+                    outbox.push_with(ev, critical)
+                };
+                match res {
                     Ok(_) => st.accepted += 1,
                     Err(e) => {
                         eprintln!("ghostit-winsidecar: outbox write failed: {e}");

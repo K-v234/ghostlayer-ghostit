@@ -102,6 +102,9 @@ def get_recovery(rid):
 
 
 def approve(rid, who):
+    who = (who or "").strip()
+    if not who:
+        return False                                  # an approval must name its approver
     with _c() as c:
         return c.execute("UPDATE gcrf_recoveries SET state = 'approved', approved_by = %s "
                          "WHERE recovery_id = %s AND state = 'awaiting_approval'", (who, rid)).rowcount == 1

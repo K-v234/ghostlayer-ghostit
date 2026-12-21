@@ -1,7 +1,7 @@
 # Kafka broker certificate rotation
 
 The Redpanda broker (kafka API, port 9094, SASL over TLS) serves `/etc/ghostit/kafka/tls/broker.crt`, signed by the Ghost IT Root CA
-(`/etc/ghostit/secrets/pki/ca.crt`, valid to 2036). The broker certificate is valid for one year from issue; the one issued on 3 Dec 2026 ends on 3 Dec 2027.
+(`/etc/ghostit/secrets/pki/ca.crt`, valid to 2036). `scripts/pki.sh broker` issues a certificate valid for one year; `scripts/kafka_tls_rotate.sh` issues 730 days by default (`GHOST_BROKER_CERT_DAYS`). The one issued on 3 Dec 2026 ends on 3 Dec 2027.
 Twelve containers trust the CA (`ca.crt`) and connect to `redpanda:9094`. Because the CA does not change, renewing the broker certificate needs no client restart.
 
 ## When

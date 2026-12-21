@@ -5,7 +5,7 @@ What comes back by itself: all containers except GCRF, the `ghostit-agent` servi
 What does not: **GCRF**. Its command keys live on tmpfs (`/run/user/1000/ghostit/`) and are gone after every reboot, so GCRF stays down until a human unseals them with the HSM PIN. Expect the alert "Container is not running" for `ghostit-gcrf` about 3 minutes after Prometheus comes up. That is correct behaviour.
 
 ## Steps
-1. Check the basics: `docker ps | wc -l` should be 21 before GCRF and 22 after. `systemctl is-active ghostit-agent` should say active.
+1. Check the basics: `docker ps | wc -l` should be 22 before GCRF and 23 after (plus the header line). `systemctl is-active ghostit-agent` should say active.
 2. Unseal and start GCRF. Run it directly in the terminal, with NO pipe (`| cut`, `| tee`), because a pipe holds back the PIN prompt:
 
         bash ~/tr/gcrf_up.sh

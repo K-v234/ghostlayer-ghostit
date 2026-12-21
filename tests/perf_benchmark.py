@@ -20,7 +20,7 @@ SAMPLE_COUNT = 30  # real, genuine 60-second sampling window
 
 
 def get_agent_pid() -> int | None:
-    result = subprocess.run(["pgrep", "-f", "ghostit-agent-linux-amd64"],
+    result = subprocess.run(["pgrep", "-f", "ghost-agent"],
                              capture_output=True, text=True)
     pids = result.stdout.strip().split("\n")
     return int(pids[0]) if pids and pids[0] else None

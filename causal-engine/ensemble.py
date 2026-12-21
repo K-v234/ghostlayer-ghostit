@@ -5,7 +5,7 @@ runs GNN ensemble, checks semantic invariants,
 forwards CRITICAL alerts to pipeline.
 
 Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
-# STATUS: 100% — complete
+# STATUS: implemented; see README (weights random unless a trained .pt exists; not validated)
 """
 from __future__ import annotations
 import os

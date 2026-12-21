@@ -77,8 +77,8 @@ class RawArchiveWriter:
         if e.get("score") is None:
             e["score"] = 10
         e["alert"] = bool(e.get("alert", False))
-        e["host"] = "linux"
-        e["agent"] = ""
+        e["host"] = e.get("host") or "linux"
+        e["agent"] = e.get("agent") or ""
         path = e.get("file") or e.get("path") or ""
         e["dpdp_pii_flag"] = any(p in path for p in PII_MARKERS)
         e["customer_id"] = getattr(ev, "tenant_id", "") or ""

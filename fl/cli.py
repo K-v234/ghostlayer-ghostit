@@ -33,7 +33,7 @@ def make_reference(a):
     if a.exclude_labels:
         keep &= ~features.label_windows(ids, features.load_labels(a.exclude_labels))[0]
     if a.until is not None:
-        keep &= (ids + 1) * 2 <= a.until
+        keep &= (ids + 1) * features.WINDOW_S <= a.until
     X = X[keep]
     if len(X) < 20:
         sys.exit("only %d benign windows in that period; a reference needs at least 20" % len(X))

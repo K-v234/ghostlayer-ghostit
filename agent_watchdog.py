@@ -14,6 +14,7 @@ import subprocess
 
 PID_FILE = "/var/run/ghost-agent.pid"
 CHECK_INTERVAL_SEC = 15
+REALERT_SEC = 600  # keep alerting this often while the agent stays down
 TELEGRAM_BOT_TOKEN = os.environ.get("GHOSTIT_TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.environ.get("GHOSTIT_TELEGRAM_CHAT_ID", "")
 
@@ -53,18 +54,18 @@ def pid_alive(pid):
 def main():
     print("[agent-watch] Starting -- watching " + PID_FILE)
     last_known_pid = None
-    already_alerted = False
+    last_alert_ts = None
     while True:
         time.sleep(CHECK_INTERVAL_SEC)
         pid = read_pid()
         if pid is None:
             continue
         if last_known_pid is None:
-            last_known_pid = pid
-            continue
-        if pid != last_known_pid:
-            already_alerted = False
-        if not already_alerted and not pid_alive(last_known_pid):
+            last_known_pid = pid  # also check it below: the agent may already be dead when we start
+        if pid_alive(pid):
+            last_alert_ts = None  # healthy again, re-arm
+        due = last_alert_ts is None or (time.time() - last_alert_ts) >= REALERT_SEC
+        if due and not pid_alive(last_known_pid):
             # Real, deliberate distinction: check if systemd shows the
             # service as genuinely, cleanly stopped (an intentional
             # admin action) versus unexpectedly gone (a real tamper
@@ -81,7 +82,7 @@ def main():
             if status == "active":
                 print("[agent-watch] Agent PID changed but service is active -- normal restart")
             else:
-                already_alerted = True
+                last_alert_ts = time.time()
                 send_telegram(
                     "[ALERT] GHOST IT AGENT SELF-WATCH TRIGGERED\n"
                     "Agent process " + str(last_known_pid) + " disappeared and "

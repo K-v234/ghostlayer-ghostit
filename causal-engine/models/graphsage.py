@@ -5,7 +5,7 @@ Adversarially robust GNN for attack subgraph classification.
 PGD adversarial training with 5% edge perturbation.
 
 Copyright (c) 2026 Ghost Layer Technologies. All rights reserved.
-# STATUS: 100% — complete
+# STATUS: implemented; see README (weights random unless a trained .pt exists; not validated)
 """
 from __future__ import annotations
 import torch

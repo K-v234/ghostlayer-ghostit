@@ -129,15 +129,18 @@ class Breach(Base):
         self.assertEqual(b.pending_count(), 1)
         self.assertAlmostEqual((r.notification_due - r.detected_at).total_seconds(), 72 * 3600, delta=1)
         b._check_pending()
-        self.assertEqual((sent, b.pending_count()), ([], 1))                  # 72h away: not yet
-        self.c.execute("UPDATE breach_records SET notification_due = now() + interval '1 hour'")
-        self.c.commit()
-        b._check_pending()
-        self.assertEqual((sent, b.pending_count()), ([r.breach_id], 0))       # inside the last 6h: sent and marked
+        self.assertEqual((sent, b.pending_count()), ([r.breach_id], 0))       # sent as soon as seen, and marked
         b._check_pending()
         self.assertEqual(len(sent), 1)                                        # never sent twice
         row = self.c.execute("SELECT notified, notified_at FROM breach_records").fetchone()
         self.assertTrue(row["notified"] and row["notified_at"] is not None)
+
+    def test_failed_send_stays_pending(self):
+        b = breach_notifier.BreachNotifier(dsn=DSN)
+        b._send_notification = lambda r: False
+        b.register_breach("i1", "c1", "dpo@example.com", "high", "x")
+        b._check_pending()
+        self.assertEqual(b.pending_count(), 1)                                # not marked notified when email failed
 
     def test_notification_failure_still_logs_record(self):
         b = breach_notifier.BreachNotifier(dsn=DSN, smtp_host="127.0.0.1", smtp_port=1)

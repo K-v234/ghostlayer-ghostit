@@ -1,8 +1,8 @@
 //! Ghost IT — C6: Agent Self-Protection
 //!
 //! Layer 1: systemd watchdog notification
-//! Layer 2: eBPF self-watch (monitors own PID)
-//! Layer 3: SHA-256 hash watchdog
+//! Layer 2: separate-process watcher (agent_watchdog.py, not installed by install.sh; the in-kernel self_watch.bpf.c is not built or loaded)
+//! Layer 3: SHA-256 hash watchdog (advisory: Rekor lookup only when GHOST_REKOR_LOG_INDEX is set; mismatch logs a warning)
 //! Layer 4: liveness is reported by the control service from the agent's command channel (control/liveness.py);
 //!          the old signed heartbeat to the legacy pipeline (port 9001) was removed
 //!
@@ -18,14 +18,15 @@ pub async fn start_watchdog(_config: &AgentConfig) -> Result<()> {
 
     notify_systemd_ready();
     write_pid_file()?;
-    verify_binary_hash();
+    // The hash check reads the whole binary and runs curl: keep it off the async worker threads.
+    let _ = tokio::task::spawn_blocking(verify_binary_hash);
 
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(tokio::time::Duration::from_secs(60));
         loop {
             ticker.tick().await;
             notify_systemd_watchdog();
-            verify_binary_hash();
+            let _ = tokio::task::spawn_blocking(verify_binary_hash);
         }
     });
 
@@ -65,9 +66,19 @@ fn verify_binary_hash() {
 }
 
 fn fetch_rekor_hash(local_hash: &str) {
-    // Rekor log index from cosign bundle
-    let log_index = std::env::var("GHOST_REKOR_LOG_INDEX")
-        .unwrap_or_else(|_| "1866997618".to_string());
+    // Rekor log index from the release's cosign bundle. Advisory check only: with no index configured it is skipped
+    // (a fixed default would fail for every new release, whose hash differs).
+    let log_index = match std::env::var("GHOST_REKOR_LOG_INDEX") {
+        Ok(v) if !v.trim().is_empty() && v.trim().chars().all(|c| c.is_ascii_digit()) => v.trim().to_string(),
+        Ok(v) if !v.trim().is_empty() => {
+            warn!("GHOST_REKOR_LOG_INDEX is not a number - Rekor check skipped");
+            return;
+        }
+        _ => {
+            info!("GHOST_REKOR_LOG_INDEX not set - Rekor check skipped (advisory only)");
+            return;
+        }
+    };
 
     let url = format!(
         "https://rekor.sigstore.dev/api/v1/log/entries?logIndex={}",
@@ -98,14 +109,8 @@ fn fetch_rekor_hash(local_hash: &str) {
                     let b64_start = start + 8;
                     if let Some(end) = body[b64_start..].find('"') {
                         let b64 = &body[b64_start..b64_start+end];
-                        // base64 decode via python subprocess
-                        let decoded = std::process::Command::new("python3")
-                            .args(["-c", &format!(
-                                "import base64; print(base64.b64decode('{}').decode())", b64
-                            )])
-                            .output()
-                            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-                            .unwrap_or_default();
+                        // Decode in-process; never build code from network data.
+                        let decoded = decode_base64(b64);
                         if decoded.contains(local_hash) {
                             info!(
                                 log_index = %log_index,
@@ -129,6 +134,43 @@ fn fetch_rekor_hash(local_hash: &str) {
         Err(e) => {
             warn!("Cannot reach Rekor (C6 Layer 3): {} — continuing offline", e);
         }
+    }
+}
+
+/// Minimal standard-alphabet base64 decoder (padding and whitespace tolerated); invalid input yields "".
+fn decode_base64(input: &str) -> String {
+    let mut buf: u32 = 0;
+    let mut bits = 0u32;
+    let mut out: Vec<u8> = Vec::new();
+    for c in input.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return String::new(),
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_base64;
+    #[test]
+    fn decodes_base64() {
+        assert_eq!(decode_base64("aGVsbG8="), "hello");
+        assert_eq!(decode_base64("aGVsbG8gd29ybGQ="), "hello world");
+        assert_eq!(decode_base64("a$b"), "");
     }
 }
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Credentials come from the environment (or ./.env): GHOST_API_KEY. Nothing secret is stored in this file.
-# §15 healing-abuse BUDGET drill (live): a second real fault inside the capsule cooldown must NOT be repaired until the cooldown has passed.
+# §15 healing-abuse BUDGET drill (live): a second real fault after the 300 s cooldown must still be refused because the tenant hourly repair budget (1) is spent.
 set -u
 mkdir -p /tmp/dr; REPO=$HOME/ghostlayer-ghostit; cd "$REPO" || exit 1
 PASS=0; FAIL=0

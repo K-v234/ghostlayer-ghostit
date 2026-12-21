@@ -1,6 +1,6 @@
 # C9: Windows Monitoring Layer
 Owner: Dakshin
-# STATUS: 0% — folder created
+# STATUS: implemented, not production-validated (see src/ for the current files; process_hook.c is not built)
 
 ## Files to create:
 - src/process_hook.c

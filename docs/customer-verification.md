@@ -48,8 +48,8 @@ sudo chmod +x /usr/local/bin/slsa-verifier
 ```bash
 cosign verify-blob \
   --bundle ghostit-agent-linux-amd64.cosign.bundle \
-  --certificate-identity \
-    "https://github.com/K-v234/ghostlayer-ghostit/.github/workflows/release.yml" \
+  --certificate-identity-regexp \
+    '^https://github\.com/K-v234/ghostlayer-ghostit/\.github/workflows/release\.yml@refs/tags/.+$' \
   --certificate-oidc-issuer \
     "https://token.actions.githubusercontent.com" \
   ghostit-agent-linux-amd64

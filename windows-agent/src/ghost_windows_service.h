@@ -1,4 +1,4 @@
-// STATUS: 100% — header complete
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 // ghost_windows_service.h
 // GhostIT C9 — Windows Service Wrapper + Watchdog Auto-Restart
 // Runs as LOCAL SYSTEM — survives reboots, cannot be killed from userspace

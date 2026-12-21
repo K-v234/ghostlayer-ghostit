@@ -146,7 +146,7 @@ class FeatureWindow:
 
         lolbin_ct = sum(
             1 for e in self._exec_events
-            if (e.get("path") or "") in LOLBIN_PATHS
+            if (e.get("path") or e.get("file") or "") in LOLBIN_PATHS
         )
 
         entropy_reads = sum(

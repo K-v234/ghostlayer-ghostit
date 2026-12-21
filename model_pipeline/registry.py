@@ -76,7 +76,8 @@ class ModelRegistry:
         return max(versions, key=lambda e: e["registered"])
 
     def rollback(self, model_name: str) -> Optional[dict]:
-        """Roll back to previous verified version."""
+        """Return the previous verified version entry. Selection only: this does NOT reload or
+        swap the running model; the caller must load the returned entry itself."""
         versions = sorted(
             [e for e in self.models.get(model_name, []) if e["verified"]],
             key=lambda e: e["registered"],

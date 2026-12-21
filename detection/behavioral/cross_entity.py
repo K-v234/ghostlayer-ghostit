@@ -218,7 +218,9 @@ class PSIDriftDetector:
 
     def add_sample(self, feature_vector: List[float]):
         """Add a feature vector to the current window."""
-        if len(feature_vector) != self.n_features:
+        if isinstance(feature_vector, dict) or len(feature_vector) != self.n_features:
+            return   # a dict (feature names) must be converted to an ordered numeric vector by the caller
+        if not all(isinstance(v, (int, float)) for v in feature_vector):
             return
         with self._lock:
             for i, v in enumerate(feature_vector):

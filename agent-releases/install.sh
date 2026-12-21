@@ -11,6 +11,7 @@
 #                           command_trust.json, command_trust.anchor.json (+ command_trust.json.trust.sig)
 # Required: GHOST_CUSTOMER_ID GHOST_ENDPOINT_ID GHOST_GW_URL GHOST_CONTROL_URL
 # Optional: GHOST_GW_DOMAIN (default: host of GHOST_GW_URL)
+#           GHOST_CONTROL_DOMAIN (certificate name of the control service; default: the agent falls back to GHOST_GW_DOMAIN)
 #           GHOST_ISOLATION_ALLOW=ip[/prefix],...  extra addresses that stay reachable while the machine is network-isolated
 #                           (for example the admin's SSH jump host). The control service and gateway are always kept open.
 #           GHOST_COSIGN_IDENTITY_REGEXP (default: this repository's workflows)
@@ -58,6 +59,10 @@ done
 GW_HOST="${GHOST_GW_URL#https://}"; GW_HOST="${GW_HOST%%[:/]*}"
 GW_DOMAIN="${GHOST_GW_DOMAIN:-$GW_HOST}"
 [[ "$GW_DOMAIN" =~ $NAME_RE ]] || die "GHOST_GW_DOMAIN has characters that are not allowed"
+CTL_DOMAIN="${GHOST_CONTROL_DOMAIN:-}"
+if [ -n "$CTL_DOMAIN" ]; then
+  [[ "$CTL_DOMAIN" =~ $NAME_RE ]] || die "GHOST_CONTROL_DOMAIN has characters that are not allowed"
+fi
 ALLOW="${GHOST_ISOLATION_ALLOW:-}"; ALLOW="${ALLOW// /}"
 ALLOW_LINE=""
 if [ -n "$ALLOW" ]; then
@@ -151,6 +156,7 @@ TimeoutStartSec=90
 Restart=always
 RestartSec=1
 LimitMEMLOCK=infinity
+NoNewPrivileges=yes
 StateDirectory=ghostit
 Environment=GHOST_TRANSPORT=grpc
 Environment=GHOST_BPF_OBJ=$APP/$BPF_NAME
@@ -161,7 +167,8 @@ Environment=GHOST_GW_CERT=$CONF/agent.crt
 Environment=GHOST_GW_KEY=$CONF/agent.key
 Environment=GHOST_OUTBOX_DIR=/var/lib/ghostit/agent-outbox
 Environment=GHOST_CONTROL_URL=$GHOST_CONTROL_URL
-Environment=GHOST_COMMAND_TRUST=$CONF/command_trust.json
+${CTL_DOMAIN:+Environment=GHOST_CONTROL_DOMAIN=$CTL_DOMAIN
+}Environment=GHOST_COMMAND_TRUST=$CONF/command_trust.json
 Environment=GHOST_COMMAND_TRUST_ANCHOR=$CONF/command_trust.anchor.json
 Environment=GHOST_CONTROL_STATE_DIR=/var/lib/ghostit/agent-control-state
 ${ALLOW_LINE:+$ALLOW_LINE

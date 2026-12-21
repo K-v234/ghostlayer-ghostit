@@ -1,6 +1,6 @@
 # C4: Causal Reasoning Engine
 Owner: Keerthivahanan
-# STATUS: 0% — folder created
+# STATUS: partial -- graph, store, invariants, ensemble and GraphSAGE code exist but are not validated end to end (see issues in the architecture review)
 
 ## Files to create:
 - graph.py

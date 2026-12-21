@@ -59,9 +59,11 @@ def _obs_worker():
                 data=_json.dumps({"observations": batch}).encode(), method="POST",
                 headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=10).read()
-            _BG["obs_sent"] += len(batch)
+            with _BG_LOCK:
+                _BG["obs_sent"] += len(batch)
         except Exception as ex:
-            _BG["batches_failed"] += 1
+            with _BG_LOCK:
+                _BG["batches_failed"] += 1
             log.debug(f"Adaptive threshold batch error: {ex}")
         _tm.sleep(0.5)
 
@@ -92,7 +94,8 @@ def _post_async(url: str):
     try:
         _POST_Q.put_nowait(url)
     except _queue.Full:
-        _BG["post_dropped"] += 1
+        with _BG_LOCK:
+            _BG["post_dropped"] += 1
 
 
 def _cortex_entity_q(pid) -> str:
@@ -161,7 +164,8 @@ def _observe_threshold(pillar: str, score: float):
     try:
         _OBS_Q.put_nowait((str(pillar), float(score)))
     except _queue.Full:
-        _BG["obs_dropped"] += 1
+        with _BG_LOCK:
+            _BG["obs_dropped"] += 1
     except (TypeError, ValueError):
         pass
 def _feed_temporal_memory(host: str, comm: str, resource: str, pillar: str, reason: str):
@@ -208,7 +212,8 @@ def _dna_worker():
                 method="POST", headers={"Content-Type": "application/json"})
             urllib.request.urlopen(req, timeout=15).read()
         except Exception as ex:
-            _BG["batches_failed"] += 1
+            with _BG_LOCK:
+                _BG["batches_failed"] += 1
             log.debug(f"Behavioral DNA batch error: {ex}")
         now = _tm.monotonic()
         if len(_DNA_CHECKED) > 20000:
@@ -249,7 +254,8 @@ def _check_and_observe_dna(comm: str, parent_comm: str, event_type: str, path: s
     try:
         _DNA_Q.put_nowait((comm, parent_comm, event_type, (path or "")[:200]))
     except _queue.Full:
-        _BG["dna_dropped"] = _BG.get("dna_dropped", 0) + 1
+        with _BG_LOCK:
+            _BG["dna_dropped"] = _BG.get("dna_dropped", 0) + 1
 from detection.chain_tracker import ChainTracker
 from detection.lineage    import LineageTracer
 from detection.checkpoint import Checkpointer
@@ -292,7 +298,10 @@ log = logging.getLogger(__name__)
 
 
 _GHOST_INTERNAL_SECRET = os.environ.get("GHOST_INTERNAL_SECRET", "")
-_GHOST_TCP_API_KEY = os.environ.get("GHOST_API_KEY", "e5fc9ef08eb9a71509e7420ea42cf8577f10da26b43d8a71")
+# No built-in default: the key must come from the environment (the variable is currently unused in this module).
+_GHOST_TCP_API_KEY = os.environ.get("GHOST_API_KEY", "")
+if not _GHOST_INTERNAL_SECRET:
+    logging.getLogger(__name__).error("GHOST_INTERNAL_SECRET is not set; internal API calls will be unauthenticated")
 
 # Global default opener: attaches X-Internal-Auth to every request made
 
@@ -311,21 +320,7 @@ _opener.addheaders = [("X-Internal-Auth", _GHOST_INTERNAL_SECRET)]
 urllib.request.install_opener(_opener)
 
 
-# Global default opener: attaches X-Internal-Auth to every request made
 
-# via urllib.request.urlopen() anywhere in this file, including the many
-
-# scattered inline Request(...) calls above and below -- one fix instead
-
-# of eleven individually risky edits across call sites with different
-
-# shapes (bare url strings, POST Requests, GET Requests).
-
-_opener = urllib.request.build_opener()
-
-_opener.addheaders = [("X-Internal-Auth", _GHOST_INTERNAL_SECRET)]
-
-urllib.request.install_opener(_opener)
 
 
 
@@ -439,6 +434,8 @@ def send_to_pipeline(detections: list, host: str, port: int):
         if has_playbook:
             reasons.append("playbook:available")
         reasons.append(f"detection_method:{getattr(d, 'detection_method', 'deterministic_rule')}")
+        if getattr(d, "severity", None):
+            reasons.append(f"severity:{str(d.severity).lower()}")
         if tag:
             reasons += [
                 f"tactic:{tag.tactic}",
@@ -670,7 +667,7 @@ class DetectionEngine:
             pass
         data = api_get(f"{self.api}/events/since?since_id={self._max_seen_id}&limit=500")
         events = data.get("events", [])
-        log.info(f"DEBUG_FETCH_NEW since_id={self._max_seen_id} got={len(events)} max_id_in_response={data.get('max_id')} raw_keys={list(data.keys())}")
+        log.debug(f"DEBUG_FETCH_NEW since_id={self._max_seen_id} got={len(events)} max_id_in_response={data.get('max_id')} raw_keys={list(data.keys())}")
         if events:
             self._max_seen_id = data.get("max_id", self._max_seen_id)
         # Supplemental fetch: shell opens of /tmp and /dev/shm — high-value
@@ -768,7 +765,7 @@ class DetectionEngine:
                 b = self._behavioral.process_event(e)
                 if b:
                     detections.append(Detection(
-                        rule_id     = "B001",
+                        rule_id     = "BAI001",
                         severity    = b.severity,
                         title       = f"Behavioral anomaly: {b.rationale}",
                         description = f"Behavioral AI detected anomaly — score={b.score:.2f}",

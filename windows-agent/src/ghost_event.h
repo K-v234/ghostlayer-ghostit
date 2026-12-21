@@ -2,11 +2,12 @@
  * ghost_event.h — GhostIT Windows Agent
  * Shared 128-byte event struct for C9 Windows Monitoring Layer
  *
- * CRITICAL: This struct must remain binary-compatible with V0 Linux
- * ghost_agent.h. Any change here breaks pipeline deserialization.
+ * NOTE: This struct is NOT binary-compatible with the Linux ghost_agent.h
+ * (different fields; path[56] here vs path[64] there). The Windows agent sends
+ * JSON (event_serializer.cpp), so the layouts do not need to match.
  *
  * Owner  : Dakshin
- * STATUS : 100% — production ready
+ * STATUS: implemented, not production-validated (not built or tested in CI)
  * Target : Windows 11 22H2+ (Build 22621+) / Windows 10 RS3+ (ETW-only)
  */
 

@@ -77,4 +77,13 @@ class ConsentStore:
             rows = cs.consents_for(con, customer_id)
         return [ConsentRecord(**r) for r in rows]
 
-consent_store = ConsentStore()
+_singleton = None
+
+def __getattr__(name):
+    """Lazy singleton: no DB connection/migration at import time."""
+    global _singleton
+    if name == "consent_store":
+        if _singleton is None:
+            _singleton = ConsentStore()
+        return _singleton
+    raise AttributeError(name)

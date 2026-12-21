@@ -41,7 +41,7 @@ class CommandChannel:
                 return None
             with open(pq_path) as f:
                 pq = f.read().strip()
-        return cls(commands.Signer(os.environ.get("GCRF_COMMAND_SIGNER", "ghost-command-key-1"), priv, pq))
+        return cls(commands.Signer(os.environ.get("GCRF_COMMAND_SIGNER", "ghost-command-key-2"), priv, pq))
 
     def send(self, tenant, endpoint, action, parameters=None, key=None, wait_s=30, ttl_s=None, verification=None):
         """Result dict of a command that the agent completed successfully. Raises ActionFailed / ChannelError."""

@@ -1,17 +1,19 @@
 /*
  * ghost_agent.bpf.c — Ghost IT Kernel eBPF Program v2
  *
- * Probe points implemented (21 of 47 target):
+ * Probe points (see the SEC() sections below for the authoritative list; roughly 49 programs):
  *
- * CRITICAL ring (never-drop, 4MB):
- *   sys_setuid, sys_setgid, sys_ptrace, sys_capset
- *   sys_mmap (exec bit), sys_mprotect (exec bit)
+ * CRITICAL ring (4MB, reserved for high-value events; the userspace
+ * reader never drops them, but a full ring still drops in the kernel):
+ *   sys_setuid, sys_setgid, sys_ptrace, sys_capset and other
+ *   PRIORITY_CRITICAL handlers
  *
- * STANDARD ring (16MB, drops oldest on overflow):
+ * STANDARD ring (16MB, new events are dropped when the ring is full):
+ *   sys_mmap / sys_mprotect (exec bit; PRIORITY_STANDARD)
  *   sys_execve, sys_execveat, sys_clone
  *   sys_openat, sys_openat2, sys_rename, sys_unlink, sys_chmod, sys_chown
  *   sys_connect, sys_bind, sys_listen, sys_sendto
- *   sys_exit_group, sys_prctl
+ *   sys_exit_group, sys_prctl and the rest
  *
  * Kernel: 5.8+ (ring buffer), BTF + CO-RE required
  *
@@ -202,6 +204,7 @@ struct {
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
+/* Currently unused (kept for a future fd->path resolver). */
 static __always_inline void resolve_fd_path(int fd, char *out, __u32 out_size)
 {
     struct task_struct *task = (struct task_struct *)bpf_get_current_task();
@@ -225,6 +228,8 @@ static __always_inline void fill_common(
         (struct task_struct *)bpf_get_current_task();
 
     e->timestamp_ns = bpf_ktime_get_ns();
+    /* NOTE: naming is inverted vs the kernel: "pid" is the process id (kernel tgid, high 32 bits) and
+     * "tgid" holds the thread id (low 32 bits). Userspace relies on this; do not swap without updating it. */
     e->pid          = bpf_get_current_pid_tgid() >> 32;
     e->tgid         = bpf_get_current_pid_tgid() & 0xFFFFFFFF;
     e->uid          = bpf_get_current_uid_gid() & 0xFFFFFFFF;
@@ -948,10 +953,13 @@ int handle_sendto(struct trace_event_raw_sys_enter *ctx)
     if (addr) {
         struct sockaddr_in sa = {};
         bpf_probe_read_user(&sa, sizeof(sa), addr);
-        e->path[0] = sa.sin_addr.s_addr & 0xFF;
-        e->path[1] = (sa.sin_addr.s_addr >> 8) & 0xFF;
-        e->path[2] = (sa.sin_addr.s_addr >> 16) & 0xFF;
-        e->path[3] = (sa.sin_addr.s_addr >> 24) & 0xFF;
+        /* Only AF_INET (2) carries an IPv4 address; for IPv6/UNIX leave path empty (decoded as "no address"). */
+        if (sa.sin_family == 2) {
+            e->path[0] = sa.sin_addr.s_addr & 0xFF;
+            e->path[1] = (sa.sin_addr.s_addr >> 8) & 0xFF;
+            e->path[2] = (sa.sin_addr.s_addr >> 16) & 0xFF;
+            e->path[3] = (sa.sin_addr.s_addr >> 24) & 0xFF;
+        }
     }
 
     bpf_ringbuf_submit(e, 0);
@@ -1010,6 +1018,7 @@ int handle_sendto(struct trace_event_raw_sys_enter *ctx)
                     te2->pid = bpf_get_current_pid_tgid() >> 32;
                     te2->uid = bpf_get_current_uid_gid();
                     bpf_get_current_comm(&te2->comm, sizeof(te2->comm));
+                    __builtin_memset(te2->dst_ip, 0, sizeof(te2->dst_ip)); /* destination unknown here */
                     te2->dst_port = 443;
                     te2->hello_len = cap_len2;
                     if (bpf_probe_read_user(te2->hello, cap_len2, sendto_buf) != 0) {
@@ -1179,6 +1188,8 @@ int handle_sendmsg(struct trace_event_raw_sys_enter *ctx)
 
                         bpf_get_current_comm(&te->comm, sizeof(te->comm));
 
+                        __builtin_memset(te->dst_ip, 0, sizeof(te->dst_ip)); /* destination unknown here */
+
                         te->dst_port = 443;
 
                         te->hello_len = cap_len;
@@ -1318,9 +1329,8 @@ int BPF_PROG(ghost_lsm_file_open, struct file *file)
 {
     if (should_drop()) return 0;
 
-    /* Only track opens on sensitive paths */
+    /* NOTE: reports every file open (no path filter yet); only the file name component is captured. */
     struct dentry *dentry = BPF_CORE_READ(file, f_path.dentry);
-    struct dentry *parent = BPF_CORE_READ(dentry, d_parent);
 
     struct ghost_event *e = RESERVE(PRIORITY_STANDARD);
     if (!e) return 0;

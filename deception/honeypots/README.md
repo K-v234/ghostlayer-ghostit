@@ -1,8 +1,8 @@
 # C3: Firecracker Honeypots
 Owner: Keerthivahanan
-# STATUS: 0% — folder created
+# STATUS: partial — gVisor path implemented; Firecracker path is a stub (cannot start VMs yet)
 
-## Files to create:
+## Files:
 - orchestrator.py
 - traffic_camouflage.py
 - network_isolation.py

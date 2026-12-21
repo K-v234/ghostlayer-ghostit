@@ -12,7 +12,7 @@ Automatic renewal failed or does not cover that certificate (label `name` says w
 4. Re-check with `cert_expiry_check.sh`; the alert resolves within a few minutes.
 
 ## Certificate that is not renewed automatically expires within 21 days (`ghostit-cert-expiry-21d-manual`)
-Currently the federated-learning server certificate (`secrets/fl/server.crt`) and the broker certificate. There is no rotation script for these yet: plan a manual renewal with `scripts/pki.sh` and a restart of the affected container, and write the procedure down the first time you do it.
+The federated-learning server certificate (`secrets/fl/server.crt`) is renewed by `scripts/rotate_fl_cert.sh` (the daily renewal job calls it for the `fl` line); if that job failed, run it by hand (`DRY_RUN=1` first). The broker certificate has no timer: rotate it by hand with `scripts/kafka_tls_rotate.sh` (see docs/KAFKA_TLS_ROTATION.md).
 
 ## Certificate check has not run for 36 hours (`ghostit-cert-check-stale`)
 `systemctl status ghostit-cert-renew.timer ghostit-cert-renew.service`; `systemctl --failed`. If the timer is active but the exporter does not show the metrics, check `ls -l /etc/ghostit/metrics/` and that `ghostit-exporter` is running. Run the job by hand: `sudo systemctl start ghostit-cert-renew.service`.

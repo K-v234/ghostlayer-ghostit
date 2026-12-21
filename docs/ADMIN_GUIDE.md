@@ -28,20 +28,20 @@ Five wrong passwords lock an account for 15 minutes. Every change is written to 
 Dashboard API: request `POST /api/compliance/erasure/{customer_id}`; a second operator approves or rejects (`/api/compliance/erasure/approvals/{id}/approve|reject|cancel`); status and audit under `/api/compliance/`. The scope of an erasure is listed in DATA_INVENTORY.md. A run that ends `failed` may be partly done (for example Parquet and PostgreSQL done, ClickHouse not): request it again and check the status until it says `complete`. Never run a real erasure for the test tenant.
 
 ## Certificates
-Daily timer `ghostit-cert-renew` renews the gateway, agent and FL certificates before expiry; FL has `scripts/rotate_fl_cert.sh`, the gateway has `rotate_gateway_cert.sh`, agents have `rotate_agent_cert.sh`. The Kafka broker certificate (expires 3 Dec 2027) has no rotation procedure yet.
+Daily timer `ghostit-cert-renew` renews the gateway, agent and FL certificates before expiry; FL has `scripts/rotate_fl_cert.sh`, the gateway has `rotate_gateway_cert.sh`, agents have `rotate_agent_cert.sh`. The Kafka broker certificate (expires 3 Dec 2027) is rotated by hand with `scripts/kafka_tls_rotate.sh`; see KAFKA_TLS_ROTATION.md.
 
 ## Alerts and runbooks
-35 alert rules, each with a row in `docs/runbooks/README.md` and a section in `docs/runbooks/`. `python3 scripts/check_runbooks.py` checks they match (also a CI step).
+40 alert rules, each with a row in `docs/runbooks/README.md` and a section in `docs/runbooks/`. `python3 scripts/check_runbooks.py` checks they match (also a CI step).
 
 ## Retention
 PostgreSQL: `scripts/pg_retention.sh` (daily timer `ghostit-pg-retention`) deletes `alerts`, closed `incidents`, `commands`, `command_audit` and deleted `event_files` rows after 365 days, in batches; dry run by default, `--apply` deletes, `--selftest` proves the batching on a scratch table. `auth_audit` is never deleted by it. ClickHouse and the Parquet archive keep raw events 90 days and alerts 365 days. Details: DATA_INVENTORY.md.
 
 ## Backups
-Not set up on the test VM (parked on purpose). See `docs/backup-restore.md` and `docs/DISASTER_RECOVERY.md` for the intended procedure. Upgrading database images waits for a proven backup.
+PostgreSQL is backed up every 6 hours by `scripts/backup_postgres.sh` (encrypted, restore-tested on every run); see `docs/backup-restore.md`. ClickHouse has no separate backup (rebuilt from the Parquet archive), and backups are on the same disk as the data; see `docs/DISASTER_RECOVERY.md`. Upgrading database images waits for a proven backup.
 
 ## Not yet proven
 - Role list and what each role may do, written out for customers.
-- Removing or deactivating a tenant (no command exists; revoke endpoints with `control.cli revoke`).
+- Removing or deactivating a tenant on a customer system: `scripts/tenant_deactivate.sh` exists (see "Deactivating a tenant" below) but has not been proven end to end there.
 - Operating the server on a second machine.
 
 ## User roles

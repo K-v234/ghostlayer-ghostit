@@ -37,7 +37,8 @@ def _cef_escape(value: str) -> str:
 def _cef_escape_ext(value: str) -> str:
     if value is None:
         return ""
-    return str(value).replace("\\", "\\\\").replace("=", "\\=")
+    return (str(value).replace("\\", "\\\\").replace("=", "\\=")
+            .replace("\r\n", "\\n").replace("\n", "\\n").replace("\r", "\\n"))
 
 def to_cef(alert: dict) -> str:
     """
@@ -45,7 +46,7 @@ def to_cef(alert: dict) -> str:
     log line, ready to be sent to any CEF-compatible SIEM (Sentinel,
     ArcSight, etc.) via syslog or file forwarding.
     """
-    rule_id  = alert.get("comm", "").replace("detection:", "") or alert.get("reasons", ["UNKNOWN"])[0]
+    rule_id  = (alert.get("comm") or "").replace("detection:", "") or alert.get("reasons", ["UNKNOWN"])[0]
     title    = alert.get("reasons", ["Ghost IT Detection"])
     title    = title[1] if len(title) > 1 else (title[0] if title else "Ghost IT Detection")
     severity_str = "critical" if alert.get("score", 0) >= 90 else \
@@ -80,7 +81,7 @@ def to_cef(alert: dict) -> str:
         "dpt": alert.get("dport", ""),
         "dst": alert.get("daddr", ""),
         "spid": alert.get("pid", ""),
-        "cs1": alert.get("file", "")[:500],
+        "cs1": (alert.get("file") or "")[:500],
         "cs1Label": "GhostITEvidence",
         "cs2": ",".join(alert.get("reasons", []))[:500],
         "cs2Label": "GhostITReasons",

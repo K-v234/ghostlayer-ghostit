@@ -70,11 +70,11 @@ class WorldModel:
                     "INSERT INTO entities VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0)",
                     [entity_id, host, comm, parent_id, now, now]
                 )
-            if parent_id:
-                self.conn.execute(
-                    "UPDATE entities SET child_count = child_count + 1 WHERE entity_id = ?",
-                    [parent_id]
-                )
+                if parent_id:   # only a newly seen child increments its parent's child_count
+                    self.conn.execute(
+                        "UPDATE entities SET child_count = child_count + 1 WHERE entity_id = ?",
+                        [parent_id]
+                    )
 
     def compute_criticality(self, entity_id: str) -> dict:
         with self._lock:

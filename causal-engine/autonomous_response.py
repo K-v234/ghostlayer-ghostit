@@ -116,7 +116,7 @@ class AutonomousResponseEngine:
         cutoff = time.time() - RATE_LIMIT_WINDOW_SEC
         with self._lock:
             return self.conn.execute(
-                "SELECT COUNT(*) FROM decisions WHERE entity_id = ? AND ts > ?",
+                "SELECT COUNT(*) FROM decisions WHERE entity_id = ? AND ts > ? AND executed",
                 [entity_id, cutoff]
             ).fetchone()[0]
 

@@ -1,5 +1,5 @@
 //! Ghost IT C1 — eBPF Ring Buffer Reader
-//! Loads BPF, attaches 47 programs, reads ring buffers,
+//! Loads BPF, attaches the programs found in the object, reads ring buffers,
 //! forwards events to pipeline via channel.
 
 use anyhow::Result;
@@ -294,7 +294,8 @@ impl GhostEvent {
             }
         };
 
-        let path = if path.is_none() && matches!(et, EventType::Read | EventType::Write | EventType::Open) {
+        let path = if path.is_none() && matches!(et, EventType::Read | EventType::Write) {
+            // flags holds the fd for read/write only (for open it holds the open flags, not an fd)
             let fd = raw.flags;
             let real_pid = raw.pid;
             std::fs::read_link(format!("/proc/{}/fd/{}", real_pid, fd))
@@ -337,8 +338,11 @@ impl GhostEvent {
 #[cfg(target_os = "linux")]
 fn bpf_obj_path() -> String {
     std::env::var("GHOST_BPF_OBJ").unwrap_or_else(|_|
-        format!("{}/ghostlayer/agent/ebpf/ghost_agent.bpf.o",
-            std::env::var("HOME").unwrap_or_else(|_| "/home/keerthivahanan".to_string()))
+        // Installed agents get GHOST_BPF_OBJ from the unit; manual runs default to the installer's location.
+        match std::env::var("HOME") {
+            Ok(h) if !h.is_empty() => format!("{}/ghostlayer/agent/ebpf/ghost_agent.bpf.o", h),
+            _ => "/opt/ghostit/ghost_agent.bpf.o".to_string(),
+        }
     )
 }
 
@@ -434,6 +438,13 @@ pub async fn run_event_loop(
         let mut rb_builder = RingBufferBuilder::new();
         // Kernel-side filters: the agent's own pid, the ignored-cgroup refresh, and the ring overflow counters.
         if let Some(m) = all_maps.iter().find(|m| m.name().to_string_lossy() == "ghost_config") {
+            // Key 0 = minimum uid for noisy read/write/open events. Set only when GHOST_MIN_UID is given explicitly;
+            // the default stays 0 (no uid filter), so unset deployments behave as before.
+            if let Some(min_uid) = std::env::var("GHOST_MIN_UID").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
+                if let Err(e) = m.update(&0u32.to_ne_bytes(), &min_uid.to_ne_bytes(), MapFlags::ANY) {
+                    warn!("min uid not set in the kernel filter: {}", e);
+                }
+            }
             if let Err(e) = m.update(&1u32.to_ne_bytes(), &std::process::id().to_ne_bytes(), MapFlags::ANY) {
                 warn!("agent pid not set in the kernel filter: {}", e);
             }
@@ -505,7 +516,10 @@ pub async fn run_event_loop(
                         let comm = cstr_lossy(&raw.comm);
                         let hello_len = (raw.hello_len as usize).min(2048);
                         let hello_hex = hex_encode(&raw.hello[..hello_len]);
-                        let dst_ip = format!("{}.{}.{}.{}", raw.dst_ip[0], raw.dst_ip[1], raw.dst_ip[2], raw.dst_ip[3]);
+                        // The kernel side does not know the destination (the hello is captured at sendto/sendmsg entry), so dst_ip is
+                        // zero-filled; report "" rather than a made-up 0.0.0.0 address.
+                        let dst_ip = if raw.dst_ip == [0u8; 4] { String::new() }
+                            else { format!("{}.{}.{}.{}", raw.dst_ip[0], raw.dst_ip[1], raw.dst_ip[2], raw.dst_ip[3]) };
                         let raw_ts = raw.timestamp_ns;
                         let raw_pid = raw.pid;
                         let raw_uid = raw.uid;

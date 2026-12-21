@@ -21,7 +21,8 @@ from dataclasses import dataclass
 log = logging.getLogger(__name__)
 
 # Known C2 JA4+ hash database path
-C2_DB_PATH = os.path.expanduser("~/ghostlayer/data/ja4_hashes/known_c2.json")
+# GHOST_JA4_DB lets a container point at a mounted/copied hash DB (the detection image does not bundle data/).
+C2_DB_PATH = os.environ.get("GHOST_JA4_DB") or os.path.expanduser("~/ghostlayer/data/ja4_hashes/known_c2.json")
 
 @dataclass
 class TLSFlow:

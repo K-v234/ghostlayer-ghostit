@@ -1,4 +1,4 @@
-// STATUS: 100% — 50ms match window, expiry sweep, alert cooldown,
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 //                eBPF-silent and ETW-silent detection, content mismatch detection
 // divergence_detector.cpp
 // GhostIT C9 — eBPF vs ETW Cross-Layer Divergence Detector
@@ -106,6 +106,10 @@ void DivergenceDetector::process_event(const ghost_event_t& evt, bool from_ebpf)
             return;
         }
     }
+
+    // Bound memory: nothing trims pending_ unless the expiry thread runs, so cap it (drop the oldest).
+    static constexpr size_t MAX_PENDING = 4096;
+    while (pending_.size() >= MAX_PENDING) pending_.pop_front();
 
     PendingEvent pending{};
     pending.evt        = evt;

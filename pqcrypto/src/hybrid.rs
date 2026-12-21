@@ -1,4 +1,4 @@
-// STATUS: 100% — X25519 + ML-KEM-768 hybrid KEM, HKDF-SHA-256 key derivation,
+// STATUS: implemented, not production-validated (built in CI only; prototype, see README)
 //                AES-256-GCM session key, encrypt/decrypt helpers
 // pqcrypto/src/hybrid.rs
 // GhostIT C11 — Hybrid Post-Quantum KEM
@@ -196,7 +196,8 @@ impl HybridKem {
         x25519_ss: &[u8],
         mlkem_ss:  &[u8],
     ) -> Result<[u8; 32], HybridError> {
-        // Concatenate both shared secrets as IKM
+        // Concatenate both shared secrets as IKM. NOTE (prototype): the ciphertexts and public keys are not bound
+        // into the KDF input; a production design should include them (transcript binding).
         let mut ikm = Vec::with_capacity(x25519_ss.len() + mlkem_ss.len());
         ikm.extend_from_slice(x25519_ss);
         ikm.extend_from_slice(mlkem_ss);

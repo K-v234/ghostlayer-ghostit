@@ -92,6 +92,9 @@ class EWMAFeatureTracker:
         return self.n >= 20  # 20 windows = 5 minutes of data
 
 
+_SAVE_INTERVAL_S = float(os.environ.get("GHOST_BASELINE_SAVE_INTERVAL_S", "30"))
+
+
 class EntityBaseline:
     """
     Per-entity EWMA baseline for all 17 features.
@@ -102,9 +105,10 @@ class EntityBaseline:
                  state_dir: str = None):
         self.entity_id      = entity_id
         self.role_archetype = role_archetype
-        self.state_dir      = state_dir or os.path.expanduser(
+        self.state_dir      = state_dir or os.environ.get("GHOST_BASELINE_DIR") or os.path.expanduser(
             "~/ghostlayer/data/baselines"
         )
+        self._last_save     = 0.0
         self.trackers = {
             f: EWMAFeatureTracker() for f in BEHAVIORAL_FEATURES
         }
@@ -121,7 +125,11 @@ class EntityBaseline:
             if feature in self.trackers:
                 z, _ = self.trackers[feature].update(value)
                 z_scores[feature] = z
-        self._save()
+        # Persist at most every _SAVE_INTERVAL_S per entity (was: every window for every entity).
+        now = time.monotonic()
+        if now - self._last_save >= _SAVE_INTERVAL_S:
+            self._last_save = now
+            self._save()
         return z_scores
 
     def anomaly_score(self, feature_vector: dict[str, float]) -> float:

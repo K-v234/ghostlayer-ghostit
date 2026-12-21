@@ -1,4 +1,4 @@
-// STATUS: 100% — ETW-TI session, process/network/TI events, randomised session
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 //                name, watchdog auto-restart, V0-compatible ghost_event_t output
 // etw_provider.cpp
 // GhostIT C9 — ETW Threat Intelligence Provider (Second Kernel Layer)
@@ -125,6 +125,12 @@ void EtwProvider::stop()
 
     if (processing_thread_.joinable()) processing_thread_.join();
     if (watchdog_thread_.joinable())   watchdog_thread_.join();
+
+    // Stop and join the ppid worker too: a joinable std::thread that is destroyed or re-assigned
+    // (restart via stop()+start()) calls std::terminate.
+    ppid_worker_running_ = false;
+    ppid_queue_cv_.notify_all();
+    if (ppid_worker_thread_.joinable()) ppid_worker_thread_.join();
 
 }
 
@@ -441,7 +447,10 @@ void EtwProvider::ppid_worker_loop()
                 auto it = snapshot_map_.find(evt.pid);
                 evt.ppid = (it != snapshot_map_.end()) ? it->second : 0;
             }
-            evt.priority = GHOST_LAYER_ETW;
+            // Keep a CRITICAL priority set by the detectors (canary, ETW-TI, temp image loads); everything
+            // else stays "high" as before. GHOST_LAYER_ETW (0x02) belongs in the layer field, not priority.
+            if (evt.priority != GHOST_PRI_CRITICAL) evt.priority = GHOST_PRI_HIGH;
+            if (evt.layer == 0) evt.layer = GHOST_LAYER_ETW;
             ++events_captured_;
             if (on_event_) on_event_(evt);
 
@@ -1077,7 +1086,7 @@ ULONGLONG EtwProvider::read_property_ulong64(PEVENT_RECORD record,
     // the same cache key — wrong, not crashing, which is worse.
     PROPERTY_DATA_DESCRIPTOR desc{};
     desc.PropertyName = reinterpret_cast<ULONGLONG>(prop_name);
-    desc.ArrayIndex   = ULONG_MAX;
+    desc.ArrayIndex   = 0;  // 0 = documented value for non-array properties (ULONG_MAX returned wrong values on this schema, see read_property_ulong)
 
     ULONGLONG value = 0;
     ULONG buf_size  = sizeof(ULONGLONG);
@@ -1137,11 +1146,13 @@ void EtwProvider::watchdog_loop()
             {
                 std::lock_guard<std::mutex> lk(session_mutex_);
                 close_session();
+                // The old ProcessTrace() returns once its session is closed; join it BEFORE open_session()
+                // overwrites consumer_handle_.
+                if (processing_thread_.joinable())
+                    processing_thread_.join();
                 session_name_ = generate_session_name();
                 std::cout << "[GhostIT ETW] New session: " << session_name_ << "\n";
                 if (open_session() && enable_providers()) {
-                    if (processing_thread_.joinable())
-                        processing_thread_.join();
                     processing_thread_ = std::thread(
                         &EtwProvider::processing_loop, this);
                     std::cout << "[GhostIT ETW] Session restarted.\n";

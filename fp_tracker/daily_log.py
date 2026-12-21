@@ -43,13 +43,17 @@ type=="detection"; the actual rule identifier lives in comm as
 
 """
 
-import json, os, subprocess, urllib.request, datetime
+import json, os, sys, subprocess, urllib.request, datetime
 
 
 
 LOG_FILE = os.path.expanduser("~/ghostlayer/fp_tracker/fp_log.json")
 
-PIPELINE_URL = "http://localhost:8000/alerts?limit=500"
+ALERT_LIMIT = int(os.environ.get("GHOST_FP_ALERT_LIMIT", "500"))
+
+# Endpoint is configurable: the old localhost:8000 pipeline is retired on the current stack.
+# Point GHOST_FP_ALERTS_URL at an endpoint that accepts X-Internal-Auth.
+PIPELINE_URL = os.environ.get("GHOST_FP_ALERTS_URL", f"http://localhost:8000/alerts?limit={ALERT_LIMIT}")
 
 START_DATE = "2026-08-15"  # real restart date -- see docs/TECHNICAL_DEBT.md for why
 
@@ -58,6 +62,12 @@ START_DATE = "2026-08-15"  # real restart date -- see docs/TECHNICAL_DEBT.md for
 
 
 def _get_internal_secret() -> str:
+
+    env = os.environ.get("GHOST_INTERNAL_SECRET")
+
+    if env:
+
+        return env.strip()
 
     try:
 
@@ -149,6 +159,8 @@ def main():
 
             "total_alerts": len(alerts),
 
+            "capped": len(alerts) >= ALERT_LIMIT,  # True = count is the fetch limit, not a real daily total
+
             "by_type": by_type,
 
             "false_positives_today": 0,  # updated manually via mark_fp.py
@@ -161,9 +173,15 @@ def main():
 
         print(f"Day {day_num} logged -- {len(alerts)} real alerts: {by_type}")
 
+        if entry["capped"]:
+
+            print(f"WARNING: alert count hit the fetch limit ({ALERT_LIMIT}); true daily total is unknown", file=sys.stderr)
+
     except Exception as e:
 
-        print(f"Error: {e}")
+        print(f"Error: {e}", file=sys.stderr)
+
+        sys.exit(1)
 
 
 

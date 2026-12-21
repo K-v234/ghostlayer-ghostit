@@ -1,4 +1,4 @@
-// STATUS: 100% — header complete
+// STATUS: implemented, not production-validated (not built or tested in CI; see the code review notes)
 // etw_provider.h
 // GhostIT C9 — ETW Threat Intelligence Provider (Second Kernel Layer)
 // Captures process/network/file events via ETW-TI before userspace can interfere

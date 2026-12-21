@@ -6,7 +6,8 @@ Requires=docker.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/home/keerthivahanan/ghostlayer-ghostit/deception/egress.sh apply
+# Set to the install path of this repo on the host (e.g. via `systemctl edit`).
+ExecStart=/opt/ghostlayer-ghostit/deception/egress.sh apply
 
 [Install]
 WantedBy=multi-user.target

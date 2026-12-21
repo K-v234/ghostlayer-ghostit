@@ -24,10 +24,10 @@ SEVERITY_MAP = {
 def _leef_escape(value) -> str:
     if value is None:
         return ""
-    return str(value).replace("\t", " ").replace("=", "\\=")
+    return str(value).replace("\t", " ").replace("\r", " ").replace("\n", " ").replace("=", "\\=")
 
 def to_leef(alert: dict) -> str:
-    rule_id = alert.get("comm", "").replace("detection:", "") or \
+    rule_id = (alert.get("comm") or "").replace("detection:", "") or \
               (alert.get("reasons", ["UNKNOWN"])[0] if alert.get("reasons") else "UNKNOWN")
 
     severity_str = "critical" if alert.get("score", 0) >= 90 else \
@@ -62,8 +62,8 @@ def to_leef(alert: dict) -> str:
         "dstPort": alert.get("dport", ""),
         "identHostName": alert.get("host", "unknown"),
         "cat": rule_id,
-        "usrName": str(alert.get("pid", "")),
-        "ghostit_evidence": alert.get("file", "")[:500],
+        "pid": str(alert.get("pid", "")),  # PID is not a user name
+        "ghostit_evidence": (alert.get("file") or "")[:500],
         "ghostit_reasons": ",".join(alert.get("reasons", []))[:500],
         "ghostit_score": alert.get("score", 0),
     }

@@ -95,7 +95,8 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
     @r.get("/alerts")
     def alerts(cursor: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200), s=Depends(verify_session)):
         """Newest first. cursor = the smallest alert id already shown; the reply's next_cursor continues from there."""
-        rows = scope_alerts(fetch_alerts(500), authz.require_tenant(s, "alerts:read"))
+        tn = authz.require_tenant(s, "alerts:read")
+        rows = scope_alerts(fetch_alerts(500, tn), tn)
         rows = sorted(rows, key=lambda a: a.get("id", 0), reverse=True)
         if cursor:
             rows = [a for a in rows if a.get("id", 0) < cursor]
@@ -108,7 +109,7 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
         t = authz.require_tenant(s, "alerts:read")
         def _stream_fetch():
             try:
-                return scope_alerts(fetch_alerts(50), t)
+                return scope_alerts(fetch_alerts(50, t), t)
             except Exception as ex:
                 __import__("logging").getLogger("ghostcore").warning("alert stream: source unavailable (%s); no new alerts this poll", ex)
                 return []
@@ -212,6 +213,10 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
                             " ORDER BY started_at DESC LIMIT 100", args).fetchall()
             breakers = c.execute("SELECT capsule_id, state, failures, opened_at FROM gcrf_breakers ORDER BY capsule_id").fetchall()
             capsules = c.execute("SELECT capsule_id, version, signer, published_at, revoked FROM gcrf_capsules ORDER BY capsule_id, published_at DESC").fetchall()
+        if scope:                                      # a tenant sees breaker/capsule state only for capsules used in its own recoveries
+            mine = {x["capsule_id"] for x in rec}
+            breakers = [b for b in breakers if b["capsule_id"] in mine]
+            capsules = [b for b in capsules if b["capsule_id"] in mine]
         return {"recoveries": rec, "breakers": breakers, "capsules": capsules,
                 "awaiting_approval": [x for x in rec if x["state"] == "awaiting_approval"]}
 

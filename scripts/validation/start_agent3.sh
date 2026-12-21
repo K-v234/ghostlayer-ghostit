@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Restarts the Ghost IT agent WITH the self-noise cgroup exclusion (the fixed launcher), then records when quiet evaluation data may start.
-# Run:  bash ~/start_agent2.sh 2>&1 | tee ~/start_agent2_out.txt
+# Run:  bash ~/start_agent3.sh 2>&1 | tee ~/start_agent3_out.txt
 set -u
 REPO=$HOME/ghostlayer-ghostit; cd "$REPO" || exit 1
 set -a; . ./.env; set +a

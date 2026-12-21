@@ -76,7 +76,12 @@ def fltrust_aggregate(client_gradients: list[np.ndarray],
             "attempt, or the reference gradient needs review."
         )
     weights = [s / total for s in scores]
-    aggregated = sum(w * g for w, g in zip(weights, client_gradients))
+    # FLTrust: rescale every update to the reference norm so a large, aligned attacker cannot dominate
+    ref_norm = np.linalg.norm(reference_gradient)
+    def _rescale(g):
+        n = np.linalg.norm(g)
+        return g * (ref_norm / n) if n > 0 else g
+    aggregated = sum(w * _rescale(g) for w, g in zip(weights, client_gradients))
     log.info(f"FLTrust aggregated {len(client_gradients)} client gradients, "
               f"weights: {[round(w, 3) for w in weights]}")
     return aggregated
