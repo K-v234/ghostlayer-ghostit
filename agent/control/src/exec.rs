@@ -15,7 +15,12 @@ use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
 pub const SUPPORTED: &[&str] = &["ping", "report_status", "probe_collector", "restart_collector", "isolate_network", "release_isolation"];
-#[cfg(not(target_os = "linux"))]
+// Windows: check-in and status only. There is no collector link (restart/probe) and no isolation backend in this build, so
+// every other action is refused before it reaches the executor (see execute_with). Isolating a Windows host needs its own
+// firewall implementation behind the same two-person approval; it is deliberately not done here.
+#[cfg(windows)]
+pub const SUPPORTED: &[&str] = &["ping", "report_status"];
+#[cfg(not(any(target_os = "linux", windows)))]
 pub const SUPPORTED: &[&str] = &["ping", "report_status", "probe_collector", "restart_collector"];
 
 const COMEBACK_WAIT: Duration = Duration::from_secs(15);
@@ -23,14 +28,33 @@ const PROBE_WAIT: Duration = Duration::from_secs(5);
 
 fn binary_sha256() -> &'static str {
     static H: OnceLock<String> = OnceLock::new();
-    H.get_or_init(|| match std::fs::read("/proc/self/exe") {
-        Ok(b) => hex::encode(Sha256::digest(&b)),
-        Err(_) => String::new(),
+    H.get_or_init(|| {
+        #[cfg(target_os = "linux")]
+        let read = std::fs::read("/proc/self/exe");
+        #[cfg(not(target_os = "linux"))]
+        let read = std::env::current_exe().and_then(std::fs::read);
+        match read {
+            Ok(b) => hex::encode(Sha256::digest(&b)),
+            Err(_) => String::new(),
+        }
     })
 }
 
-fn hostname() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string()
+/// The machine's name: the kernel hostname on Linux, the COMPUTERNAME environment variable on Windows (always set for services).
+pub fn hostname() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default().trim().to_string()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default().trim().to_string()
+    }
+}
+
+/// "linux" or "windows" (what the dashboard shows and what the server stores).
+pub fn platform() -> &'static str {
+    std::env::consts::OS
 }
 
 fn collector_json(v: &Vitals) -> Value {
@@ -62,6 +86,10 @@ pub async fn execute(env: &Envelope, agent_version: &str, started: Instant) -> (
 
 pub async fn execute_with(env: &Envelope, agent_version: &str, started: Instant, v: &Vitals) -> (i32, String) {
     let ok = Outcome::Succeeded as i32;
+    // Defence in depth: whatever the envelope check let through, never run an action this platform does not list.
+    if !SUPPORTED.contains(&env.action_class.as_str()) {
+        return (Outcome::Rejected as i32, json!({ "reason": "unsupported_action", "action": env.action_class }).to_string());
+    }
     match env.action_class.as_str() {
         "ping" => {
             let echo = match env.parameters.get("echo") {
@@ -72,7 +100,10 @@ pub async fn execute_with(env: &Envelope, agent_version: &str, started: Instant,
             (ok, json!({ "pong": echo }).to_string())
         }
         "report_status" => {
+            #[cfg(target_os = "linux")]
             let isolation = tokio::task::spawn_blocking(|| crate::isolation::Isolation::from_env().status()).await.unwrap_or(Value::Null);
+            #[cfg(not(target_os = "linux"))]
+            let isolation = json!({ "supported": false });
             (
             ok,
             json!({
@@ -80,7 +111,7 @@ pub async fn execute_with(env: &Envelope, agent_version: &str, started: Instant,
                 "pid": std::process::id(),
                 "uptime_s": started.elapsed().as_secs(),
                 "hostname": hostname(),
-                "platform": "linux",
+                "platform": platform(),
                 "collector": collector_json(v),
                 "binary_sha256": binary_sha256(),
                 "isolation": isolation,
