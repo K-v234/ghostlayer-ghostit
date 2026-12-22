@@ -157,7 +157,10 @@ switch ($Mode) {
         $uri = "spiffe://ghostit.local/tenant/$Tenant/endpoint/$Endpoint"
         $res = Invoke-Pki @('check-cert', '--cert', $NewCert, '--key', $newKey, '--ca', $CaPath, '--uri', $uri, '--min-days', '7')
         Write-Output "new certificate accepted: $res"
-        Write-Output ("sha256: " + (Get-FileHash -LiteralPath $NewCert -Algorithm SHA256).Hash + "  (must equal the one the CA host printed)")
+        # the CA host prints the fingerprint of the certificate itself (DER), not of the PEM file, so compute that one
+        $x = New-Object Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $NewCert
+        $fp = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($x.RawData))
+        Write-Output ("sha256: " + $fp + "  (must equal the one the CA host printed; there it is written with colons)")
 
         Protect-Work
         $bk = Join-Path $Work ('backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
