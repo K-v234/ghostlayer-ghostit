@@ -5,5 +5,7 @@ RUN pip install --no-cache-dir opentelemetry-sdk opentelemetry-exporter-otlp-pro
 COPY gcrf/ ./gcrf/
 COPY control/ ./control/
 COPY db/ ./db/
+# learn-report reads the suppression rules (never-suppressible families); this one stdlib-only file is all it needs from detection/
+COPY detection/suppression.py ./detection/suppression.py
 ENV PYTHONPATH=/app:/app/db
 CMD ["python3", "-m", "gcrf.service"]
