@@ -36,6 +36,13 @@ def _min_severity():
     return s if s in SEV_ORDER else "critical"
 
 
+def _incident_rules(c, incident_id):
+    """The detection rules behind an incident's alerts (alerts.comm is 'detection:<RULE>'), most frequent first, at most 8."""
+    rows = c.execute("SELECT comm, count(*) n FROM alerts WHERE incident_id = %s AND comm LIKE 'detection:%%' GROUP BY comm ORDER BY n DESC, comm LIMIT 8",
+                     (incident_id,)).fetchall()
+    return [r["comm"].split(":", 1)[1] for r in rows if r["comm"].split(":", 1)[1]]
+
+
 def propose(tenant, endpoint, requested_by, reason, source, evidence=None, incident_id=None, severity="", ttl_s=None):
     """(proposal_id, created). An endpoint with an open proposal, or an incident that already has one, returns that one with created False."""
     if not requested_by:
@@ -155,6 +162,15 @@ def propose_from_incidents(limit=20):
         r = rs[0]
         ev = {"tactic": r["tactic_id"], "technique": r["technique_id"], "alert_count": r["alert_count"], "confidence": r["confidence"],
               "sources": r["sources"], "summary": (r["summary"] or "")[:500], "host": r["host"]}
+        try:
+            with G.connect() as c:
+                rules = _incident_rules(c, iid)
+            if rules:
+                ev["rules"] = rules
+                if len(rules) == 1:       # the learning loop only learns from cases that one rule explains
+                    ev["rule"] = rules[0]
+        except Exception as e:
+            log.warning("incident %s: could not read its rules (%s)", iid[:8], e)
         try:
             with G.connect() as c:
                 h = history.advise(c, r["tenant_id"], r["endpoint_id"], r["technique_id"])
