@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
@@ -23,6 +23,9 @@ export function Investigation() {
   const [params, setParams] = useSearchParams();
   const alertId = Number(params.get("alert")) || 0;
   const [storyId, setStoryId] = useState<string | null>(null);
+  const panelTop = useRef<HTMLDivElement>(null);
+  // The graph and story panels open above the incident list; bring them into view so a click never looks like "nothing happened".
+  useEffect(() => { if (storyId || alertId > 0) panelTop.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }); }, [storyId, alertId]);
   const open = (id: number | string) => setParams({ alert: String(id) });
   const investigate = async (incidentId: string) => { const r = await api<IncidentAlerts>(`/api/v2/incidents/${encodeURIComponent(incidentId)}/alerts`); if (r.alerts[0]) open(r.alerts[0].alert_id); };
   const incidents = useQuery({ queryKey: ["incidents"], queryFn: () => api<{ total: number; incidents: Incident[] }>("/api/incidents?limit=50"), staleTime: 15_000 });
@@ -37,6 +40,7 @@ export function Investigation() {
   const rows = alerts.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <div className="grid">
+      <div ref={panelTop} />
       {alertId > 0 && <GraphPanel alertId={alertId} onClose={() => setParams({})} />}
       {storyId && <IncidentStory incidentId={storyId} onClose={() => setStoryId(null)} />}
       <Panel title="Incidents" aside={<span className="muted">{incidents.data?.total ?? 0}</span>}>
