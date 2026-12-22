@@ -55,6 +55,7 @@ set(GHOST_AGENT_SOURCES
     src/coverage_mode.cpp           # Win10/Win11 detection + badge
     src/pipeline_forwarder.cpp      # TCP send (JSON lines) to the sidecar
     src/event_serializer.cpp        # ghost_event_t → JSON
+    src/account_cache.cpp           # which account a process runs as
 )
 
 set(GHOST_AGENT_HEADERS
@@ -65,6 +66,7 @@ set(GHOST_AGENT_HEADERS
     src/coverage_mode.h
     src/pipeline_forwarder.h
     src/event_serializer.h
+    src/account_cache.h
     src/process_hook.h
 )
 

@@ -64,3 +64,12 @@ def test_unknown_account_is_not_root():
     assert IdentityDetector().check_pass_the_hash(ev) is None
     for bad in (True, None, "false", 0):                       # only the real boolean False means "unknown account"
         assert IdentityDetector().check_pass_the_hash({**ev, "uid_known": bad}) is not None
+
+
+def test_windows_accounts_service_alerts_person_does_not():
+    # windows-agent/src/account_cache.cpp: services keep small numbers, every person (built-in Administrator too) is above 100000
+    base = {"type": "process_exec", "comm": "powershell.exe", "pid": 7, "machine_id": "w"}
+    assert IdentityDetector().check_pass_the_hash({**base, "uid": 18, "user": "NT AUTHORITY\\SYSTEM"}) is not None
+    assert IdentityDetector().check_pass_the_hash({**base, "uid": 80, "user": "NT SERVICE\\Spooler"}) is not None
+    assert IdentityDetector().check_pass_the_hash({**base, "uid": 100500, "user": "PC\\Administrator"}) is None
+    assert IdentityDetector().check_pass_the_hash({**base, "uid": 101001, "user": "PC\\keert"}) is None

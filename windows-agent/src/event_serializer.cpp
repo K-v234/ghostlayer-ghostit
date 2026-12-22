@@ -1,4 +1,5 @@
 #include "event_serializer.h"
+#include "account_cache.h"
 #include <nlohmann/json.hpp>
 #include <cstring>
 #include <windows.h>
@@ -67,6 +68,10 @@ std::string serialize_event(const ghost_event_t& evt) {
     j["ppid"]       = evt.ppid;
     j["tid"]        = evt.tid;
     j["uid"]        = evt.uid;
+    if (evt.uid != 0) {
+        AccountInfo acct;   // filled when the event was collected; never looked up here
+        if (global_account_cache().peek(evt.pid, acct)) j["user"] = acct.name;
+    }
     j["type"]       = event_type_str(evt.event_type);
     j["priority"]   = priority_str(evt.priority);
     j["integrity"]  = evt.integrity;

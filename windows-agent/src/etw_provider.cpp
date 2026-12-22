@@ -8,6 +8,7 @@
 // Privilege: needs SeSecurityPrivilege — run as LOCAL SYSTEM via Windows service
 
 #include "etw_provider.h"
+#include "account_cache.h"
 #include <fstream>
 #include <vector>
 #include "event_serializer.h"
@@ -629,6 +630,11 @@ void EtwProvider::ppid_worker_loop()
                 } else {
                     snprintf(evt.comm, sizeof(evt.comm), "pid_%u", evt.pid);
                 }
+            }
+            // Which account the process runs as (see account_cache.h). Unknown stays uid 0 and is marked unknown downstream.
+            if (evt.uid == 0 && evt.pid > 4) {
+                AccountInfo acct;
+                if (global_account_cache().get(evt.pid, evt.reserved[0] == 1, acct)) evt.uid = acct.uid;
             }
             if (evt.priority != GHOST_PRI_CRITICAL) evt.priority = GHOST_PRI_HIGH;
             if (evt.layer == 0) evt.layer = GHOST_LAYER_ETW;
