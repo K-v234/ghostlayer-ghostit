@@ -3,6 +3,9 @@ RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/
 WORKDIR /app
 RUN pip install --no-cache-dir "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" cryptography "grpcio>=1.62,<2" "grpcio-tools>=1.62,<2"
 RUN pip install --no-cache-dir opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
+# ML-DSA-65 (same pinned version as the GCRF image): the operator CLI (`python -m control.cli enqueue`) runs from this image and must be able to
+# produce hybrid signatures; the service itself holds no signing key and never signs.
+RUN pip install --no-cache-dir "dilithium-py==1.5.1"
 COPY control/ ./control/
 COPY db/ ./db/
 RUN mkdir -p control/gen && python -m grpc_tools.protoc -I control/proto --python_out=control/gen --grpc_python_out=control/gen control/proto/control.proto \

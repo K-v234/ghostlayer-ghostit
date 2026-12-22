@@ -12,7 +12,7 @@ class OutcomeError(Exception):
 
 def _features(source, severity, evidence):
     ev, f = evidence or {}, {"source": source, "severity": severity}
-    for k in ("tactic", "technique", "alert_count", "confidence", "sources", "host", "history"):
+    for k in ("rule", "tactic", "technique", "alert_count", "confidence", "sources", "host", "history"):
         if k in ev:
             f[k] = ev[k]
     d = ev.get("diagnosis")

@@ -40,6 +40,7 @@ class AlertPublisher:
         self._factory, self._topic, self._spool = producer_factory, topic, spool_path
         self._cap, self._retry_every, self._clock = spool_cap_bytes, retry_every_s, clock
         self._producer = None
+        self._suppression = None
         self._lock = threading.Lock()
         self._last_retry = -1e9
         self.stats = {"published": 0, "delivered": 0, "delivery_errors": 0, "spooled": 0,
@@ -58,8 +59,14 @@ class AlertPublisher:
                    os.environ.get("GHOST_ALERT_SPOOL", "/data/ghost_alert_spool.jsonl"),
                    int(os.environ.get("GHOST_ALERT_SPOOL_MAX", str(50 * 1024 * 1024))))
 
+    def set_suppression(self, policy):
+        """Optional signed tenant suppression policy (detection/suppression.py). It only marks alerts; nothing is dropped."""
+        self._suppression = policy
+
     def publish(self, alert):
         alert = dict(alert)
+        if self._suppression is not None:
+            alert = self._suppression.apply(alert)
         alert.setdefault("alert_id", alert_id(alert))
         value = json.dumps(alert, separators=(",", ":"), default=str)
         self._produce(alert.get("customer_id") or "", value)
