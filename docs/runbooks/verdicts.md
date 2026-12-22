@@ -22,4 +22,4 @@ It prints the number of labelled cases and the DRAFT suppression entries. It cha
 ## Rule of thumb for the people giving verdicts
 Judge **real attack** only when you know it was malicious. "My own shell" or "our own admin script" is a false alarm. If you are not sure, choose Not sure: it is not counted either way.
 
-Migration 0016 is applied by the control/gcrf start-up like the others (`db/ghostit_db.py`); nothing to run by hand.
+Migration 0016 (`incident_verdicts`) is applied by `python db/ghostit_db.py migrate` (needs `GHOST_PG_DSN`); services that already call `migrate()` at start (for example the alert engine) also apply it on their next restart. It only adds a table.
