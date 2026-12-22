@@ -111,6 +111,10 @@ class IncidentBridge:
         except (ValueError, TypeError):
             self.stats["malformed"] += 1
             return None
+        if isinstance(a, dict) and a.get("suppressed") is True:
+            # signed tenant suppression policy: the alert stays stored on the topic, but opens no incident
+            self.stats["policy_suppressed"] = self.stats.get("policy_suppressed", 0) + 1
+            return None
         f = fields_from_alert(a)
         if f is None:
             return None

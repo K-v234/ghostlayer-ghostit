@@ -380,6 +380,11 @@ def _alert_publisher():
     if _ALERT_PUB is None:
         from alert_publisher import AlertPublisher
         _ALERT_PUB = AlertPublisher.from_env()
+        try:
+            from suppression import SuppressionPolicy
+            _ALERT_PUB.set_suppression(SuppressionPolicy.from_env())
+        except Exception as e:  # never stop alerts because the optional policy cannot load
+            log.error("suppression policy unavailable: %s", e)
     return _ALERT_PUB
 
 
