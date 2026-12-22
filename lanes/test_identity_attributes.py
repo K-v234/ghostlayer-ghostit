@@ -37,3 +37,8 @@ if __name__ == "__main__":
         if name.startswith("test_") and callable(fn):
             fn()
     print("identity attributes: OK")
+
+
+def test_unknown_account_marker_reaches_the_detectors_as_a_real_boolean():
+    d = g.event_to_legacy(ev(uid_known="false", _bool="uid_known"), 1)
+    assert d["uid_known"] is False, d
