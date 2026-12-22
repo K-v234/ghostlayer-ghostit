@@ -17,7 +17,7 @@ function IncidentVerdict({ incidentId, current }: { incidentId: string; current:
     <div className="actions" aria-label="Incident verdict">
       {current && <p><Tag tone={current.verdict === "true_positive" ? "bad" : "ok"}>{current.verdict.replace("_", " ")}</Tag> <span className="muted">judged by {current.verdict_by}</span></p>}
       <span className="muted">{current ? "Change the verdict:" : "Was this a real attack?"}</span>{" "}
-      {VERDICTS.map(([v, label]) => <button key={v} disabled={m.isPending} onClick={() => m.mutate(v)}>{label}</button>)}
+      {VERDICTS.map(([v, label]) => <button key={v} data-verdict={v} disabled={m.isPending} onClick={() => m.mutate(v)}>{label}</button>)}
       {m.error && <p className="empty error" role="alert">{(m.error as Error).message}</p>}
     </div>
   );

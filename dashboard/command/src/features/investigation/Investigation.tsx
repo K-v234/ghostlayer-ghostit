@@ -48,7 +48,7 @@ export function Investigation() {
           {incidents.data?.incidents.length ? (
             <ul className="list">
               {incidents.data.incidents.map((i) => (
-                <li key={i.incident_id}>
+                <li key={i.incident_id} data-sev={i.severity}>
                   <div><Sev s={i.severity} /> <strong>{i.tactic_name ?? "Unclassified"}</strong> {i.technique_id && <Tag>{i.technique_id} {i.technique_name}</Tag>} {i.closed && <Tag tone="ok">closed</Tag>}</div>
                   <div className="muted">{i.alert_count} alerts · confidence {(i.confidence * 100).toFixed(0)}% · {i.host} · updated {ago(i.updated_at)}</div>
                   <div className="clip">{i.summary}</div>
