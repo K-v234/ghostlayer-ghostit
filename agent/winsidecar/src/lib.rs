@@ -166,6 +166,12 @@ pub fn normalize(line: &str) -> Result<Value, Skip> {
             m.insert("exe".into(), p);
         }
     }
+    // The Windows collector reports no account for a process. The sender maps a missing uid to 0, which the identity rule reads as
+    // "root", so every shell on Windows looked like a service account starting a shell. Say plainly that the account is unknown.
+    let has_account = ["uid", "user", "username"].iter().any(|k| m.get(*k).map_or(false, |v| !v.is_null() && v.as_str() != Some("")));
+    if !has_account {
+        m.insert("uid_known".into(), Value::Bool(false));
+    }
     m.insert("event_type".into(), Value::String(ty));
     Ok(Value::Object(m))
 }
@@ -251,6 +257,16 @@ mod tests {
         assert_eq!(normalize("not json"), Err(Skip::Invalid));
         assert_eq!(normalize("[1,2]"), Err(Skip::Invalid));
         assert_eq!(normalize(r#"{"pid":4}"#), Err(Skip::Invalid));
+    }
+
+    #[test]
+    fn events_without_an_account_say_so_and_events_with_one_do_not() {
+        let a = normalize(r#"{"ts":1,"type":"process_exec","pid":4,"comm":"cmd.exe"}"#).unwrap();
+        assert_eq!(a["uid_known"], serde_json::json!(false));
+        let b = normalize(r#"{"ts":1,"type":"process_exec","pid":4,"comm":"cmd.exe","user":"CORP\\alice"}"#).unwrap();
+        assert!(b.get("uid_known").is_none());
+        let c = normalize(r#"{"ts":1,"type":"process_exec","pid":4,"uid":1001}"#).unwrap();
+        assert!(c.get("uid_known").is_none());
     }
 
     #[test]

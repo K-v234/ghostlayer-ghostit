@@ -56,3 +56,11 @@ def test_host_automation_marker_skips_and_is_counted():
     assert d.suppressed == {"agent-drops": 1}
     for i, bad in enumerate(("", None, True, 7)):
         assert d.check_pass_the_hash({**ev, "pid": 100 + i, "host_automation": bad}) is not None   # only a non-empty string counts
+
+
+def test_unknown_account_is_not_root():
+    # the Windows collector sends no account; the sender fills uid 0. That must not read as "a service account started a shell"
+    ev = {"type": "process_exec", "uid": 0, "comm": "powershell.exe", "pid": 5, "machine_id": "w", "uid_known": False}
+    assert IdentityDetector().check_pass_the_hash(ev) is None
+    for bad in (True, None, "false", 0):                       # only the real boolean False means "unknown account"
+        assert IdentityDetector().check_pass_the_hash({**ev, "uid_known": bad}) is not None

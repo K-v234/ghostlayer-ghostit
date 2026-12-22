@@ -69,6 +69,10 @@ class IdentityDetector:
 
         if uid is None or etype not in ("process_exec", "exec"):
             return None
+        if event.get("uid_known") is False:
+            # The collector did not report an account (the Windows collector today). The sender fills a missing uid with 0, which
+            # is NOT evidence of a service account: skip, rather than alert on every shell a person opens.
+            return None
         if uid >= SERVICE_UID_THRESHOLD:
             return None
         if etype == "exec":
