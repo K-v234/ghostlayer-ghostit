@@ -9,6 +9,7 @@
 
 #include "etw_provider.h"
 #include <fstream>
+#include <vector>
 #include "event_serializer.h"
 
 #include <sddl.h>
@@ -53,6 +54,41 @@ EtwProvider::~EtwProvider()
 // fallback (already shipped) still covers that narrower window.
 static const wchar_t* FILE_KEY_CACHE_PATH = L"C:\\ProgramData\\GhostIT\\file_key_cache.bin";
 
+// Extra folders to watch, one marker per line in C:\ProgramData\GhostIT\watch_extra.txt (a folder only SYSTEM and Administrators can
+// write). Each marker is matched exactly like the built-in ones: as a substring of the file's path. Rules: ASCII only, starts and ends
+// with a backslash, 6 to 128 characters, no wildcards, no "..", at most 32 markers; anything else is skipped. Missing file: no change.
+// Read once at start. Example lines: \Shares\  \Projects\  \Data\  - one per line.
+struct ExtraMarkers { std::vector<std::string> narrow; std::vector<std::wstring> wide; };
+static const ExtraMarkers& extra_markers()
+{
+    static const ExtraMarkers m = []() {
+        ExtraMarkers r;
+        std::ifstream f("C:\\ProgramData\\GhostIT\\watch_extra.txt");
+        std::string line;
+        while (f && std::getline(f, line) && r.narrow.size() < 32) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ' || line.back() == '\t')) line.pop_back();
+            size_t a = line.find_first_not_of(" \t");
+            if (a == std::string::npos || line[a] == '#') continue;
+            line = line.substr(a);
+            bool ok = line.size() >= 6 && line.size() <= 128 && line.front() == '\\' && line.back() == '\\' && line.find("..") == std::string::npos;
+            for (unsigned char c : line) if (c < 0x21 || c > 0x7e || c == '*' || c == '?' || c == '/') ok = false;
+            if (!ok) continue;
+            r.narrow.push_back(line);
+            r.wide.push_back(std::wstring(line.begin(), line.end()));
+        }
+        return r;
+    }();
+    return m;
+}
+
+// Drop the "\\Device\\HarddiskVolumeN" part of an NT name so a path outside \\Users\\ is not cut before its extension (out.path is short).
+static void strip_device_prefix(std::string& p)
+{
+    if (p.compare(0, 8, "\\Device\\") != 0) return;
+    size_t third = p.find('\\', 8);
+    if (third != std::string::npos) p = p.substr(third);
+}
+
 // True for the names parse_file_event can report: user-data folders and the canary files. Keep in step with the
 // USER_DATA_MARKERS / is_canary_path tests there.
 static bool name_is_reportable(const std::wstring& name)
@@ -62,6 +98,8 @@ static bool name_is_reportable(const std::wstring& name)
         L"\\Videos\\", L"\\Music\\", L"\\OneDrive\\", L"backup_creds", L"legacy_backup",
     };
     for (const wchar_t* m : MARKERS)
+        if (name.find(m) != std::wstring::npos) return true;
+    for (const std::wstring& m : extra_markers().wide)
         if (name.find(m) != std::wstring::npos) return true;
     return false;
 }
@@ -948,6 +986,8 @@ bool EtwProvider::parse_file_event(PEVENT_RECORD record, ghost_event_t& out)
         size_t pos = new_path_utf8.find("\\Users\\");
         if (pos != std::string::npos) {
             new_path_utf8 = new_path_utf8.substr(pos + 1);
+        } else {
+            strip_device_prefix(new_path_utf8);
         }
 
         static const char* USER_DATA_MARKERS_RENAME[] = {
@@ -957,6 +997,10 @@ bool EtwProvider::parse_file_event(PEVENT_RECORD record, ghost_event_t& out)
         bool rename_in_user_data = false;
         for (const char* marker : USER_DATA_MARKERS_RENAME) {
             if (new_path_utf8.find(marker) != std::string::npos) { rename_in_user_data = true; break; }
+        }
+        for (const std::string& marker : extra_markers().narrow) {
+            if (rename_in_user_data) break;
+            if (new_path_utf8.find(marker) != std::string::npos) rename_in_user_data = true;
         }
         if (!rename_in_user_data) return false;
 
@@ -1009,6 +1053,10 @@ bool EtwProvider::parse_file_event(PEVENT_RECORD record, ghost_event_t& out)
     for (const char* marker : USER_DATA_MARKERS) {
         if (path_utf8.find(marker) != std::string::npos) { in_user_data = true; break; }
     }
+    for (const std::string& marker : extra_markers().narrow) {
+        if (in_user_data) break;
+        if (path_utf8.find(marker) != std::string::npos) in_user_data = true;
+    }
     bool is_canary_path = (path_utf8.find("backup_creds") != std::string::npos ||
                             path_utf8.find("legacy_backup") != std::string::npos);
     if (!in_user_data && !is_canary_path) return false;
@@ -1024,6 +1072,8 @@ bool EtwProvider::parse_file_event(PEVENT_RECORD record, ghost_event_t& out)
         size_t pos = path_utf8.find("\\Users\\");
         if (pos != std::string::npos) {
             path_utf8 = path_utf8.substr(pos + 1); // keep leading backslash off "Users\..."
+        } else {
+            strip_device_prefix(path_utf8);
         }
     }
     strncpy(out.path, path_utf8.c_str(), sizeof(out.path)-1);
