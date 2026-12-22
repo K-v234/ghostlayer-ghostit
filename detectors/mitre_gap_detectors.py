@@ -126,12 +126,26 @@ def check_t1110_brute_force(failure_count: int, window_sec: int) -> MitreDetecti
     return None
 
 
-def check_t1003_credential_dumping(command_line: str) -> MitreDetection | None:
+def _is_lsass_itself(comm: str) -> bool:
+    base = (comm or "").replace("\\", "/").rsplit("/", 1)[-1].strip().lower()
+    return base in ("lsass", "lsass.exe")
+
+
+def check_t1003_credential_dumping(command_line: str, comm: str = "") -> MitreDetection | None:
     """
     Real, genuine T1003 check: real access to known real credential
     stores or use of real, known credential-dumping tool names.
+
+    `comm` is the process that produced the event. The real lsass.exe is the TARGET of credential dumping, never the tool, and it
+    does ordinary file and network work all day, so the name "lsass" is not evidence when lsass itself is the actor. The text
+    "lsass" still counts when it appears in the arguments of another process (procdump -ma lsass, comsvcs MiniDump ...).
+    The other patterns (mimikatz, /etc/shadow ...) are unchanged.
     """
     lowered = command_line.lower()
+    if _is_lsass_itself(comm):
+        # remove the actor's own name; keep whatever follows it
+        first, _, rest = command_line.partition(" ")
+        lowered = rest.lower()
     for pattern in T1003_PATTERNS:
         if pattern.lower() in lowered:
             return MitreDetection("T1003", "OS Credential Dumping", "critical",
