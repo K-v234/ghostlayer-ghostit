@@ -168,7 +168,10 @@ pub fn normalize(line: &str) -> Result<Value, Skip> {
     }
     // The Windows collector reports no account for a process. The sender maps a missing uid to 0, which the identity rule reads as
     // "root", so every shell on Windows looked like a service account starting a shell. Say plainly that the account is unknown.
-    let has_account = ["uid", "user", "username"].iter().any(|k| m.get(*k).map_or(false, |v| !v.is_null() && v.as_str() != Some("")));
+    // The collector always writes "uid": 0 (the field is never filled in), so a zero uid is not an account either.
+    let named = ["user", "username"].iter().any(|k| m.get(*k).map_or(false, |v| !v.is_null() && v.as_str() != Some("")));
+    let real_uid = m.get("uid").and_then(Value::as_u64).map_or(false, |u| u != 0);
+    let has_account = named || real_uid;
     if !has_account {
         m.insert("uid_known".into(), Value::Bool(false));
     }
@@ -267,6 +270,9 @@ mod tests {
         assert!(b.get("uid_known").is_none());
         let c = normalize(r#"{"ts":1,"type":"process_exec","pid":4,"uid":1001}"#).unwrap();
         assert!(c.get("uid_known").is_none());
+        // the real collector always sends uid 0: that is "no account", not root
+        let d = normalize(r#"{"ts":1,"type":"process_exec","pid":4,"uid":0,"comm":"powershell.exe"}"#).unwrap();
+        assert_eq!(d["uid_known"], serde_json::json!(false));
     }
 
     #[test]
