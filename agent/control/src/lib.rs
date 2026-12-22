@@ -10,6 +10,7 @@ pub mod fwrules;
 pub mod isolation;
 #[cfg(feature = "pki")]
 pub mod pki;
+pub mod release;
 pub mod state;
 pub mod vitals;
 
