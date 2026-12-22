@@ -8,7 +8,7 @@ What is NOT covered yet (decisions pending)
 - ClickHouse events: they can be rebuilt by re-shipping the Parquet archive; no separate backup exists.
 - The Parquet archive and object store volumes, Grafana data, Redpanda data.
 - Keys and the HSM have their own procedures (`~/tr/dr_backup*.sh`), not part of this job.
-- Off-host copy: the backups sit on the same disk as the database. Copy `~/ghostit-backups` to another machine or storage as well; until that is done, losing the VM disk loses the backups.
+- Off-host copy: `scripts/ops/offhost_copy.sh` now exists (see `docs/runbooks/backup-and-rebuild.md`) but has to be run, and the ssh path tested once against a real second host; `scripts/ops/rebuild_readiness.sh` shows whether it has been done. Until then the backups sit on the same disk as the database. Copy `~/ghostit-backups` to another machine or storage as well; until that is done, losing the VM disk loses the backups.
 
 The key
 - `~/.ghostit-backup.key` is created on the first run and never printed by the script. Without it no backup can be read. Keep a copy somewhere off this machine (a password manager, for example). Do not store it in the repository or next to the backups.
