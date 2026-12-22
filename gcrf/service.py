@@ -26,6 +26,8 @@ def build(resources):
     probe = RedpandaProbe()
     out = {}
     channel, telemetry, prober = CommandChannel.from_env(), ClickHouseTelemetry(), TcpProbe.from_env()
+    if channel is None:
+        log.warning("GCRF holds no command key: it observes and diagnoses but cannot send any command (run scripts/gcrf_unlock.sh)")
     for r in resources:
         if r.get("kind") == "endpoint":
             key = "endpoint:%s/%s" % (r["tenant"], r["endpoint"])
