@@ -23,3 +23,10 @@ It prints the number of labelled cases and the DRAFT suppression entries. It cha
 Judge **real attack** only when you know it was malicious. "My own shell" or "our own admin script" is a false alarm. If you are not sure, choose Not sure: it is not counted either way.
 
 Migration 0016 (`incident_verdicts`) is applied by `python db/ghostit_db.py migrate` (needs `GHOST_PG_DSN`); services that already call `migrate()` at start (for example the alert engine) also apply it on their next restart. It only adds a table.
+
+## Did the learning help? (read-only)
+```
+docker exec ghostit-gcrf python -m gcrf.cli learn-measure --policy /path/to/suppression-policy.json --days 14
+```
+Prints how many incidents of the last 14 days have a human verdict and, for each suppression entry, incidents per day before and after it began, plus any real attack judged on that rule afterwards. It says "too early" for entries younger than 7 days and flags REVIEW if a real attack was judged on a suppressed rule. A lower number can also mean a quieter week: read it with the days shown. Without verdicts there is nothing to show, and the report says so.
+(Needs the verdict branch's table `incident_verdicts`; apply migration 0016 first.)
