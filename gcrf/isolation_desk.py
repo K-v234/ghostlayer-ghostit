@@ -250,7 +250,24 @@ def execute_approved(adapters, simulate):
     return done
 
 
+_AUTONOMY = None
+
+
+def _autonomy_cycle():
+    """Signed, bounded self-approval (gcrf/autonomy.py); off unless GCRF_AUTONOMY=on and a policy file exists."""
+    global _AUTONOMY
+    from . import autonomy
+    if not autonomy.enabled() or not os.environ.get("GCRF_AUTONOMY_FILE"):
+        return 0
+    if _AUTONOMY is None:
+        _AUTONOMY = autonomy.Policy(os.environ["GCRF_AUTONOMY_FILE"], os.environ.get("GCRF_AUTONOMY_TRUST", "/etc/ghostit/autonomy_trust.json"),
+                                    os.environ.get("GCRF_AUTONOMY_STATE", "/tmp/gcrf_autonomy_serial"))
+    import sys
+    return autonomy.cycle(_AUTONOMY, sys.modules[__name__], G.connect)
+
+
 def cycle(adapters, simulate):
     expire()
     propose_from_incidents()
+    _autonomy_cycle()
     return execute_approved(adapters, simulate)
