@@ -51,6 +51,29 @@ class Proposals(Desk):
         D.execute_approved(self.adapters(), simulate=False)          # nothing approved: nothing happens
         self.assertEqual((ag.seen, self.status()), ([], "active"))
 
+    def test_the_case_records_which_detection_rules_caused_it(self):
+        self.iso_agent()
+        self.put_incident()
+        now = datetime.now(timezone.utc).isoformat()
+        with G.connect() as c:
+            for i, rule in enumerate(("C10_IDENTITY", "C10_IDENTITY", "detection:C14_X")):
+                stores.upsert_alert(c, {"alert_id": "r%d" % i, "incident_id": "inc-1", "tenant_id": T, "source": "s", "severity": "high",
+                                        "ts": now, "comm": rule if rule.startswith("detection:") else "detection:" + rule})
+        self.assertEqual(D.propose_from_incidents(), 1)
+        p, = self.proposals()
+        self.assertEqual(p["evidence"]["rules"], ["C10_IDENTITY", "C14_X"])
+        self.assertNotIn("rule", p["evidence"])            # two rules: no single rule is blamed
+
+    def test_a_single_rule_incident_names_its_rule(self):
+        self.iso_agent()
+        self.put_incident()
+        with G.connect() as c:
+            stores.upsert_alert(c, {"alert_id": "r9", "incident_id": "inc-1", "tenant_id": T, "source": "s", "severity": "high",
+                                    "ts": datetime.now(timezone.utc).isoformat(), "comm": "detection:C15_EVT_RANSOMWARE"})
+        D.propose_from_incidents()
+        p, = self.proposals()
+        self.assertEqual(p["evidence"]["rule"], "C15_EVT_RANSOMWARE")
+
     def test_the_same_incident_is_proposed_once_even_after_a_denial(self):
         self.put_incident()
         D.propose_from_incidents()
