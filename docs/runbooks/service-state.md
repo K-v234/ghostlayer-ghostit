@@ -27,4 +27,4 @@ One of the exporter's database queries fails; the metric `ghostit_exporter_query
 
 ## Hardening switches (set by the operator, nothing changes until the container is recreated)
 - Control port: set `GHOST_CTL_BIND=<address endpoints connect to>` in `.env` (example `192.168.154.130`), then recreate ONLY the `control` service with the exact compose file list recorded on the running container's labels (never from an empty list). Then check `ss -ltn | grep 9444` shows that address and that `win-test-01` still checks in. Unset keeps all addresses.
-- Ignored-cgroup watcher: `sudo bash scripts/ops/install_cgroup_watch.sh` installs a root-owned copy and a unit; start it with the printed command after stopping any hand-started watcher.
+- Ignored-cgroup watcher: `sudo bash scripts/ops/install_cgroup_watch.sh` replaces the unit `ghostit-cgroups.service` so it runs a root-owned copy under `/opt/ghostit/scripts` instead of the script in the git checkout (the old unit is kept as `.bak`), and restarts it.
