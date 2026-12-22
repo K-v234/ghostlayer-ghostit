@@ -2,6 +2,8 @@
 //!   ghostit-pki csr --key-out FILE --csr-out FILE
 //!   ghostit-pki check-cert --cert FILE --key FILE --ca FILE --uri URI [--min-days N]
 //!   ghostit-pki days-left --cert FILE
+//!   ghostit-pki verify-release --manifest FILE --bundle FILE --anchor FILE [--min-serial N] --file NAME=PATH [--file NAME=PATH ...]
+//!       checks a signed release (scripts/release/sign_release.py): signature, expiry, no rollback, and the SHA-256 of each file
 //! Exit code 0 means success; any problem prints one line starting "ERROR" and exits 1. It never prints key material.
 use std::io::Write;
 
@@ -48,7 +50,28 @@ fn run(args: &[String]) -> Result<String, String> {
             let d = ghostit_control::pki::days_left(&std::fs::read(&p).map_err(|e| format!("cannot read {p}: {e}"))?, now())?;
             Ok(format!("{d}"))
         }
-        _ => Err("usage: ghostit-pki csr|check-cert|days-left (see the header of agent/control/src/bin/ghostit-pki.rs)".into()),
+        Some("verify-release") => {
+            use sha2::{Digest, Sha256};
+            let rd = |n: &str| -> Result<Vec<u8>, String> {
+                let p = need(args, n)?;
+                std::fs::read(&p).map_err(|e| format!("cannot read {p}: {e}"))
+            };
+            let anchor = ghostit_control::envelope::parse_anchor(&String::from_utf8(rd("--anchor")?).map_err(|_| "anchor is not text".to_string())?)?;
+            let bundle = String::from_utf8(rd("--bundle")?).map_err(|_| "signature file is not text".to_string())?;
+            let min_serial = arg(args, "--min-serial").map(|v| v.parse::<u64>().map_err(|_| "bad --min-serial".to_string())).transpose()?.unwrap_or(0);
+            let mut files = Vec::new();
+            for (i, a) in args.iter().enumerate() {
+                if a == "--file" {
+                    let spec = args.get(i + 1).ok_or("--file needs NAME=PATH")?;
+                    let (name, path) = spec.split_once('=').ok_or("--file needs NAME=PATH")?;
+                    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+                    files.push((name.to_string(), hex::encode(Sha256::digest(&bytes))));
+                }
+            }
+            let r = ghostit_control::release::verify_release(&rd("--manifest")?, &bundle, &anchor, chrono::Utc::now(), min_serial, &files)?;
+            Ok(format!("OK serial={} version={} files={}", r.serial, r.version, r.files))
+        }
+        _ => Err("usage: ghostit-pki csr|check-cert|days-left|verify-release (see the header of agent/control/src/bin/ghostit-pki.rs)".into()),
     }
 }
 
