@@ -30,17 +30,22 @@ class CommandChannel:
     @classmethod
     def from_env(cls):
         path = os.environ.get("GCRF_COMMAND_KEY_FILE", "")
-        if not path or not os.path.exists(path):
+        # isfile, not exists: after a reboot Docker may have created a DIRECTORY where the key file will later appear
+        if not path or not os.path.isfile(path):
             return None                                   # no key: GCRF can observe and diagnose but never act
         with open(path) as f:
             priv = f.read().strip()
+        if not priv:
+            return None
         pq = None
         pq_path = os.environ.get("GCRF_COMMAND_MLDSA_KEY_FILE", "")
         if pq_path:                                       # hybrid requested: without its key GCRF must not act at all
-            if not os.path.exists(pq_path):
+            if not os.path.isfile(pq_path):
                 return None
             with open(pq_path) as f:
                 pq = f.read().strip()
+            if not pq:
+                return None
         return cls(commands.Signer(os.environ.get("GCRF_COMMAND_SIGNER", "ghost-command-key-2"), priv, pq))
 
     def send(self, tenant, endpoint, action, parameters=None, key=None, wait_s=30, ttl_s=None, verification=None):

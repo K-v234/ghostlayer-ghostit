@@ -3,7 +3,7 @@
 #                  -f docker-compose.clickhouse.yml -f docker-compose.gcrf.yml -f docker-compose.control.yml
 # Starts in SIMULATION mode: stages 1-5 run for real, repairs are planned and recorded, nothing is executed.
 # Endpoint repairs are commands signed with the COMMAND key (GCRF_COMMAND_KEY_FILE, read-only mount) and queued
-# through the command store, so tenant policy and the audit trail apply. Without that file GCRF cannot act on endpoints.
+# through the command store, so tenant policy and the audit trail apply. Without the key files GCRF cannot act on endpoints.
 services:
   gcrf:
     build:
@@ -20,16 +20,19 @@ services:
       GHOST_CH_HOST: clickhouse
       GHOST_CH_PASSWORD: ${GHOST_CH_PASSWORD:?set GHOST_CH_PASSWORD in .env}
       GCRF_ACTIONS_ENABLED: "${GCRF_ACTIONS_ENABLED:-false}"
-      GCRF_COMMAND_KEY_FILE: /run/gcrf/command.key
+      # The key FOLDER is mounted, not the two files: after a reboot the keys are gone (they are only unsealed into RAM) and a missing
+      # file mount stops the container from starting. With the folder, GCRF starts by itself and, finding no key, observes and
+      # diagnoses but never acts; after `scripts/gcrf_unlock.sh` it is restarted with the keys.
+      GCRF_COMMAND_KEY_FILE: /run/gcrf/keys/command2.key
       GCRF_COMMAND_SIGNER: ${GCRF_COMMAND_SIGNER:-ghost-command-key-2}
-      GCRF_COMMAND_MLDSA_KEY_FILE: "${GCRF_COMMAND_MLDSA_HOST_FILE:+/run/gcrf/command.key.mldsa}"
+      GCRF_COMMAND_MLDSA_KEY_FILE: /run/gcrf/keys/command2.key.mldsa
       GCRF_SILENCE_S: "${GCRF_SILENCE_S:-120}"
       GCRF_POLL_S: "${GCRF_POLL_S:-30}"
       GCRF_LAG_THRESHOLD: "${GCRF_LAG_THRESHOLD:-5000}"
       GCRF_RESOURCES: '[{"kind":"consumer","tenant":"default","group":"ghost-detection-v1-standard","topic":"ghost.events.v2","critical_group":"ghost-detection-v1-critical","critical_topic":"ghost.events.critical.v2"},{"kind":"endpoint","tenant":"customer-test-001","endpoint":"vm-test"}]'
     volumes:
-      - ${GCRF_COMMAND_KEY_FILE:?set GCRF_COMMAND_KEY_FILE in .env (absolute path of the command key)}:/run/gcrf/command.key:ro
-      - ${GCRF_COMMAND_MLDSA_HOST_FILE:-/dev/null}:/run/gcrf/command.key.mldsa:ro
+      # GCRF_KEY_DIR: the RAM-only folder the unseal script writes command2.key and command2.key.mldsa into (default: this user's runtime dir)
+      - ${GCRF_KEY_DIR:-/run/user/1000/ghostit}:/run/gcrf/keys:ro
     depends_on:
       postgres:
         condition: service_healthy
