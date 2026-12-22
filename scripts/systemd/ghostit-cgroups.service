@@ -1,5 +1,5 @@
 [Unit]
-Description=Ghost IT: keep the agent's ignored-cgroup list in step with running containers
+Description=Ghost IT ignored-cgroups list watcher
 After=docker.service ghostit-agent.service
 
 [Service]
