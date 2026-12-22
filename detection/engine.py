@@ -897,7 +897,7 @@ class DetectionEngine:
                     lambda: check_t1059_command_interpreter_abuse(_cmdline),
                     lambda: check_t1055_process_injection(_cmdline),
                     lambda: check_t1547_persistence(e.get("file", "") or ""),
-                    lambda: check_t1003_credential_dumping(_cmdline),
+                    lambda: check_t1003_credential_dumping(_cmdline, e_comm),
                     lambda: check_t1490_inhibit_recovery(_cmdline),
                 ]
                 _mg_checks = []
