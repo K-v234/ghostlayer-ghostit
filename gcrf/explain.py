@@ -119,7 +119,11 @@ def explain(c, tenant, incident_id, max_alerts=10):
                "commands": [str(i) for i in ((case["command_ids"] or []) if case is not None else []) if not isinstance(i, dict)] +
                            [str(i["command_id"]) for i in ((case["command_ids"] or []) if case is not None else []) if isinstance(i, dict)],
                "earlier_outcomes": earlier}
-    return {"incident_id": inc["incident_id"], "tenant_id": tenant, "records": records, "host": inc["host"], "severity": sev, "confidence": inc["confidence"],
+    iv = c.execute("SELECT verdict, verdict_by, verdict_at, verdict_note FROM incident_verdicts WHERE tenant_id = %s AND incident_id = %s",
+                   (tenant, incident_id)).fetchone()
+    incident_verdict = None if iv is None else {"verdict": iv["verdict"], "verdict_by": iv["verdict_by"], "verdict_at": _t(iv["verdict_at"]),
+                                                "verdict_note": iv["verdict_note"]}
+    return {"incident_id": inc["incident_id"], "tenant_id": tenant, "records": records, "incident_verdict": incident_verdict, "host": inc["host"], "severity": sev, "confidence": inc["confidence"],
             "technique": inc["technique_id"], "technique_name": inc["technique_name"], "tactic": inc["tactic_name"], "closed": inc["closed"],
             "alert_count": inc["alert_count"], "sources": inc["sources"] or [],
             "headline": "%s on %s: %s" % (sev.capitalize(), inc["host"] or "unnamed host", inc["technique_name"]),

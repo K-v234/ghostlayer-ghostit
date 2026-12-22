@@ -26,6 +26,17 @@ describe("incident story", () => {
     expect(screen.getByLabelText("Gaps").textContent).toContain("no human verdict yet");
     expect(String(f.mock.calls[0][0])).toBe("/api/incidents/inc-9/explain");
   });
+  it("records a verdict on the incident and shows who gave it", async () => {
+    const f = vi.spyOn(globalThis, "fetch").mockImplementation(async (url) =>
+      String(url).endsWith("/verdict") ? json({ ok: true }) : json({ ...story, incident_verdict: (f.mock.calls.some(c => String(c[0]).endsWith("/verdict")) ? { verdict: "false_positive", verdict_by: "alice", verdict_at: null, verdict_note: "" } : null) }));
+    wrap(<IncidentStory incidentId="inc-9" onClose={() => {}} />);
+    await screen.findByLabelText("Incident verdict");
+    fireEvent.click(screen.getByText("False alarm"));
+    await waitFor(() => expect(f.mock.calls.some(c => String(c[0]) === "/api/incidents/inc-9/verdict")).toBe(true));
+    const call = f.mock.calls.find(c => String(c[0]).endsWith("/verdict"))!;
+    expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ verdict: "false_positive" });
+    await screen.findByText("judged by alice");
+  });
   it("says so plainly when the incident is not in the caller's tenant", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ detail: "no such incident" }, 404));
     wrap(<IncidentStory incidentId="x" onClose={() => {}} />);

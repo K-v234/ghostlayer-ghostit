@@ -517,6 +517,22 @@ class _IsolationVerdict(_BaseModel):
     note: str = _Field("", max_length=500)
 
 
+@app.post("/api/incidents/{incident_id}/verdict")
+def incident_verdict(incident_id: str, body: _IsolationVerdict, session=Depends(_verify_session)):
+    """A named person's judgement on one incident of their own tenant (true_positive / false_positive / unknown). Another tenant's incident is a 404."""
+    tenant = authz.require_tenant(session, "incidents:update")
+    who = session.get("username")
+    from gcrf import incident_verdicts as _iv
+    with _pg() as conn:
+        try:
+            _iv.set_verdict(conn, tenant, incident_id, who, body.verdict, body.note)
+        except _iv.VerdictError as ex:
+            if str(ex) == "no such incident":
+                raise HTTPException(404, "no such incident")
+            raise HTTPException(409, str(ex))
+    return {"incident_id": incident_id, "verdict": body.verdict, "by": who}
+
+
 @app.get("/api/isolation/proposals")
 def isolation_proposals(status: str = None, limit: int = 50, session=Depends(_verify_session)):
     _tenant = authz.require_tenant(session, "incidents:read")

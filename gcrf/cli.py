@@ -5,6 +5,7 @@
   list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID WHO | clear RESOURCE
   isolation-list [N] | isolation-propose TENANT ENDPOINT REASON --by WHO | isolation-approve ID WHO [NOTE] | isolation-deny ID WHO [NOTE]
   isolation-outcomes [N] | isolation-history [TENANT] | incident-windows [DAYS] | isolation-verdict OUTCOME_ID WHO true_positive|false_positive|unknown [NOTE]
+  incident-verdict TENANT INCIDENT_ID WHO true_positive|false_positive|unknown [NOTE] | learn-report
   explain TENANT INCIDENT_ID                           the story of one incident from the recorded facts (what was seen, who decided, what happened, what is unknown)
   release-isolation TENANT ENDPOINT                    lift a network isolation (new repair lease; the agent must confirm)"""
 import argparse
@@ -35,6 +36,8 @@ def main(argv=None):
     iw = sub.add_parser("incident-windows"); iw.add_argument("days", nargs="?", type=int, default=30)
     ex_ = sub.add_parser("explain"); ex_.add_argument("tenant"); ex_.add_argument("incident_id")
     ih = sub.add_parser("isolation-history"); ih.add_argument("tenant", nargs="?", default=None)
+    ev = sub.add_parser("incident-verdict"); ev.add_argument("tenant"); ev.add_argument("incident_id"); ev.add_argument("who"); ev.add_argument("verdict"); ev.add_argument("note", nargs="?", default="")
+    sub.add_parser("learn-report")
     iv = sub.add_parser("isolation-verdict"); iv.add_argument("outcome_id"); iv.add_argument("who"); iv.add_argument("verdict"); iv.add_argument("note", nargs="?", default="")
     ri = sub.add_parser("release-isolation"); ri.add_argument("tenant"); ri.add_argument("endpoint")
     args = ap.parse_args(argv)
@@ -101,6 +104,27 @@ def main(argv=None):
             with ghostit_db.connect() as cn:
                 for r_ in H.table(cn, args.tenant):
                     print("%s  %-8s cases=%s confirmed=%s false_alarm=%s unlabeled=%s" % (r_["tenant_id"], r_["technique"] or "-", r_["cases"], r_["tp"], r_["fp"], r_["unlabeled"]))
+        elif args.cmd == "incident-verdict":
+            import ghostit_db
+            from . import incident_verdicts as IV
+            try:
+                with ghostit_db.connect() as cn:
+                    IV.set_verdict(cn, args.tenant, args.incident_id, args.who, args.verdict, args.note)
+                print("verdict recorded")
+            except IV.VerdictError as e:
+                sys.exit("refused: %s" % e)
+        elif args.cmd == "learn-report":
+            # Read-only: shows what the learning loop would DRAFT from the recorded verdicts. It changes nothing and signs nothing.
+            import json
+            import ghostit_db
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "detection"))
+            from . import incident_verdicts as IV, learn_proposals as LP
+            with ghostit_db.connect() as cn:
+                rows = IV.learning_rows(cn)
+            rep = LP.propose(rows)
+            print("labelled cases: %d (true positive %d, false positive %d)" % (
+                len(rows), sum(1 for r_ in rows if r_["verdict"] == "true_positive"), sum(1 for r_ in rows if r_["verdict"] == "false_positive")))
+            print(json.dumps(rep, indent=2, default=str))
         elif args.cmd in ("isolation-outcomes", "isolation-verdict"):
             import ghostit_db
             from . import outcomes as O
