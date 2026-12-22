@@ -1,6 +1,6 @@
 # eBPF argv and cgroup capture at execve: design (not implemented)
 
-Status: assessed, deliberately not built. The change touches the kernel probe and the 128-byte `ghost_event` wire struct that the live Rust agent reads
+Status (22 Dec 2026): the kernel side is WRITTEN AND COMPILED but not loaded or verified: `agent/ebpf/src/exec_detail.bpf.c` (separate object, `make exec_detail`, not part of `make all`; it does not touch `ghost_agent.bpf.o`, `struct ghost_event` or the existing EXEC events). The userland reader, the redaction and the join to EXEC events are NOT written. Until the test plan below has passed on the VM this is not telemetry and must not be described as such. Original assessment: deliberately not built. The change touches the kernel probe and the 128-byte `ghost_event` wire struct that the live Rust agent reads
 (`agent/ebpf/src/ghost_agent.h`, `agent/rust/src/events.rs`). It cannot be loaded, run through the kernel verifier or tested in the build sandbox
 (no libbpf headers, no privileged kernel), and a bad probe change stops all Linux telemetry. It must be built and tested on the VM first.
 

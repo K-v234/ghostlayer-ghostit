@@ -12,7 +12,7 @@ BPF_CFLAGS := -O2 -g -target bpf \
               -I. -Isrc \
               -I/usr/include/$(shell uname -m)-linux-gnu
 
-.PHONY: all clean run
+.PHONY: all clean run exec_detail
 
 all: vmlinux.h ghost_agent.bpf.o ghost_agent
 
@@ -46,3 +46,9 @@ self_watch.bpf.o: src/self_watch.bpf.c src/ghost_agent.h vmlinux.h
 	@echo "[*] Compiling self-watch BPF program..."
 	$(CLANG) $(BPF_CFLAGS) -c src/self_watch.bpf.c -o $@
 	@echo "[+] self_watch.bpf.o ready"
+
+# Optional, NOT part of `all`: argv + cgroup capture at execve (docs/runbooks/ebpf-argv-capture-design.md). Compile check only until it has been
+# loaded on the VM (bpftool prog loadall exec_detail.bpf.o /sys/fs/bpf/exec_detail) and passed the kernel verifier.
+exec_detail: exec_detail.bpf.o
+exec_detail.bpf.o: src/exec_detail.bpf.c
+	$(CLANG) $(BPF_CFLAGS) -c src/exec_detail.bpf.c -o $@
