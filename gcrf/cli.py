@@ -5,6 +5,7 @@
   list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID WHO | clear RESOURCE
   isolation-list [N] | isolation-propose TENANT ENDPOINT REASON --by WHO | isolation-approve ID WHO [NOTE] | isolation-deny ID WHO [NOTE]
   isolation-outcomes [N] | isolation-history [TENANT] | incident-windows [DAYS] | isolation-verdict OUTCOME_ID WHO true_positive|false_positive|unknown [NOTE]
+  incident-verdict TENANT INCIDENT_ID WHO true_positive|false_positive|unknown [NOTE] | learn-report | learn-measure [--policy FILE] [--days N]
   explain TENANT INCIDENT_ID                           the story of one incident from the recorded facts (what was seen, who decided, what happened, what is unknown)
   release-isolation TENANT ENDPOINT                    lift a network isolation (new repair lease; the agent must confirm)"""
 import argparse
@@ -35,6 +36,9 @@ def main(argv=None):
     iw = sub.add_parser("incident-windows"); iw.add_argument("days", nargs="?", type=int, default=30)
     ex_ = sub.add_parser("explain"); ex_.add_argument("tenant"); ex_.add_argument("incident_id")
     ih = sub.add_parser("isolation-history"); ih.add_argument("tenant", nargs="?", default=None)
+    ev = sub.add_parser("incident-verdict"); ev.add_argument("tenant"); ev.add_argument("incident_id"); ev.add_argument("who"); ev.add_argument("verdict"); ev.add_argument("note", nargs="?", default="")
+    lm = sub.add_parser("learn-measure"); lm.add_argument("--policy", default=""); lm.add_argument("--days", type=int, default=14)
+    sub.add_parser("learn-report")
     iv = sub.add_parser("isolation-verdict"); iv.add_argument("outcome_id"); iv.add_argument("who"); iv.add_argument("verdict"); iv.add_argument("note", nargs="?", default="")
     ri = sub.add_parser("release-isolation"); ri.add_argument("tenant"); ri.add_argument("endpoint")
     args = ap.parse_args(argv)
@@ -101,6 +105,41 @@ def main(argv=None):
             with ghostit_db.connect() as cn:
                 for r_ in H.table(cn, args.tenant):
                     print("%s  %-8s cases=%s confirmed=%s false_alarm=%s unlabeled=%s" % (r_["tenant_id"], r_["technique"] or "-", r_["cases"], r_["tp"], r_["fp"], r_["unlabeled"]))
+        elif args.cmd == "incident-verdict":
+            import ghostit_db
+            from . import incident_verdicts as IV
+            try:
+                with ghostit_db.connect() as cn:
+                    IV.set_verdict(cn, args.tenant, args.incident_id, args.who, args.verdict, args.note)
+                print("verdict recorded")
+            except IV.VerdictError as e:
+                sys.exit("refused: %s" % e)
+        elif args.cmd == "learn-measure":
+            # Read-only. Compares incidents per day before and after each suppression entry, and the share of incidents with a verdict.
+            import ghostit_db
+            from . import learn_measure as LM
+            entries = []
+            if args.policy:
+                entries = (json.load(open(args.policy)).get("policy") or {}).get("entries") or []   # entries as written; validity is checked by detection/suppression.py verify
+            with ghostit_db.connect() as cn:
+                incs = [{"incident_id": r_["incident_id"], "tenant_id": r_["tenant_id"], "created_at": r_["created_at"], "rules": list(r_["rules"] or [])}
+                        for r_ in cn.execute("SELECT i.incident_id, i.tenant_id, i.created_at, array_agg(DISTINCT split_part(a.comm, ':', 2)) FILTER (WHERE a.comm LIKE 'detection:%%') AS rules "
+                                             "FROM incidents i LEFT JOIN alerts a ON a.incident_id = i.incident_id GROUP BY i.incident_id, i.tenant_id, i.created_at").fetchall()]
+                vs = [{"incident_id": r_["incident_id"], "tenant_id": r_["tenant_id"], "rules": list(r_["rules"] or []), "verdict": r_["verdict"], "verdict_at": r_["verdict_at"]}
+                      for r_ in cn.execute("SELECT incident_id, tenant_id, rules, verdict, verdict_at FROM incident_verdicts").fetchall()]
+            print(LM.render(LM.measure(incs, entries, vs, window_days=args.days)))
+        elif args.cmd == "learn-report":
+            # Read-only: shows what the learning loop would DRAFT from the recorded verdicts. It changes nothing and signs nothing.
+            import json
+            import ghostit_db
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "detection"))
+            from . import incident_verdicts as IV, learn_proposals as LP
+            with ghostit_db.connect() as cn:
+                rows = IV.learning_rows(cn)
+            rep = LP.propose(rows)
+            print("labelled cases: %d (true positive %d, false positive %d)" % (
+                len(rows), sum(1 for r_ in rows if r_["verdict"] == "true_positive"), sum(1 for r_ in rows if r_["verdict"] == "false_positive")))
+            print(json.dumps(rep, indent=2, default=str))
         elif args.cmd in ("isolation-outcomes", "isolation-verdict"):
             import ghostit_db
             from . import outcomes as O

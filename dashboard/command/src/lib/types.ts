@@ -91,6 +91,7 @@ export interface IncidentStory {
   narrative: string[]; gaps: string[];
   timeline: { at: string; what: string }[];
   response: { outcome: string; decision: string | null; decided_by: string | null; verdict: string | null; verdict_by: string | null; witnesses: string[] } | null;
+  incident_verdict?: { verdict: string; verdict_by: string; verdict_at: string | null; verdict_note: string } | null;
 }
 
 export interface IsolationCase { outcome_id: string; outcome: string; why: string; verdict: string | null; verdict_by: string | null; verdict_note: string; history: { note?: string; advice?: string } | null }
