@@ -27,7 +27,16 @@ export function Investigation() {
   // The graph and story panels open above the incident list; bring them into view so a click never looks like "nothing happened".
   useEffect(() => { if (storyId || alertId > 0) panelTop.current?.scrollIntoView?.({ behavior: "smooth", block: "start" }); }, [storyId, alertId]);
   const open = (id: number | string) => setParams({ alert: String(id) });
-  const investigate = async (incidentId: string) => { const r = await api<IncidentAlerts>(`/api/v2/incidents/${encodeURIComponent(incidentId)}/alerts`); if (r.alerts[0]) open(r.alerts[0].alert_id); };
+  const [note, setNote] = useState("");
+  // The alert's own id is a UUID; the evidence graph is keyed by the numeric id of the source event, which the API returns as event_id.
+  const investigate = async (incidentId: string) => {
+    setNote("");
+    try {
+      const r = await api<IncidentAlerts>(`/api/v2/incidents/${encodeURIComponent(incidentId)}/alerts`);
+      const a = r.alerts.find((x) => x.event_id);
+      if (a?.event_id) open(a.event_id); else setNote("No source event is linked to this incident's alerts, so there is no evidence graph to show.");
+    } catch { setNote("Could not load this incident's alerts. Try again."); }
+  };
   const incidents = useQuery({ queryKey: ["incidents"], queryFn: () => api<{ total: number; incidents: Incident[] }>("/api/incidents?limit=50"), staleTime: 15_000 });
   const me = useQuery({ queryKey: ["me"], queryFn: () => api<Me>("/api/v2/me"), staleTime: 5 * 60_000 });
   const isOperator = me.data?.role === "operator";   // the attack-chain feed is operator-only (chains carry no tenant)
@@ -41,6 +50,7 @@ export function Investigation() {
   return (
     <div className="grid">
       <div ref={panelTop} />
+      {note && <p className="muted" role="status">{note}</p>}
       {alertId > 0 && <GraphPanel alertId={alertId} onClose={() => setParams({})} />}
       {storyId && <IncidentStory incidentId={storyId} onClose={() => setStoryId(null)} />}
       <Panel title="Incidents" aside={<span className="muted">{incidents.data?.total ?? 0}</span>}>

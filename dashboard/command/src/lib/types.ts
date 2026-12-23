@@ -52,7 +52,7 @@ export interface Graph { focus: { event_id: number; pid: number; comm: string; t
   nodes: GNode[]; edges: GEdge[]; truncated_nodes: number; note: string }
 export interface SourceEvent { id: number; received_at: number; pid: number; ppid: number; comm: string; type: string; kind: string; score: number; alert: boolean; reasons: string;
   file: string; daddr: string; dport: number; host: string; machine_id: string; customer_id: string; args: string }
-export interface IncidentAlerts { total: number; alerts: { alert_id: string; source: string; severity: string; ts: string; pid: number; host: string; comm: string; reason: string; event_type: string }[] }
+export interface IncidentAlerts { total: number; alerts: { alert_id: string; source: string; severity: string; ts: string; pid: number; host: string; comm: string; reason: string; event_type: string; event_id: number | null }[] }
 
 export interface TimelineEvent { id: number; received_at: number; pid: number; ppid: number; comm: string; type: string; kind: string; score: number; alert: boolean; reason: string; file: string; peer: string }
 export interface Timeline { focus_id: number; window_s: number; truncated: boolean; events: TimelineEvent[] }

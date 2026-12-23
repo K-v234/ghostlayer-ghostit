@@ -177,7 +177,9 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
         """The alerts that make up an incident, strongest evidence first (PostgreSQL, tenant scoped)."""
         t = scope(s, "incidents:read")
         with pg() as c:
-            rows = c.execute("SELECT alert_id, source, severity, ts, pid, host, comm, reason, event_type FROM alerts WHERE incident_id = %s "
+            rows = c.execute("SELECT alert_id, source, severity, ts, pid, host, comm, reason, event_type, "
+                             # event_id: the numeric id of the source event in ClickHouse (the alert's own id is a UUID), which the evidence graph needs
+                             "CASE WHEN raw_json->>'id' ~ '^[0-9]{1,18}$' THEN (raw_json->>'id')::bigint END AS event_id FROM alerts WHERE incident_id = %s "
                              "AND (%s::text IS NULL OR tenant_id = %s) ORDER BY ts DESC LIMIT 200", (incident_id, t, t)).fetchall()
         return {"total": len(rows), "alerts": rows}
 
