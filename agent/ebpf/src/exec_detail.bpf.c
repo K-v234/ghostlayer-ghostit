@@ -1,11 +1,11 @@
 /*
  * exec_detail.bpf.c - argv and cgroup of an exec, captured AT the exec (design: docs/runbooks/ebpf-argv-capture-design.md).
  *
- * STATUS: written and compiled with clang -target bpf only. It has NOT been loaded, run through the kernel verifier or tested on any kernel,
+ * STATUS: first version was REJECTED by the kernel verifier on the VM (23 Dec 2026, moving write offset); rewritten with fixed slots, compiled, NOT yet re-verified on the VM. Not tested on any kernel,
  * and nothing in userland reads its ring buffer yet. It is a separate object on purpose: ghost_agent.bpf.o, `struct ghost_event` and the
  * existing EXEC events are not touched, so if this program fails to load, Linux telemetry is unaffected. It is not part of `make all`.
  *
- * One event per execve: pid, uid, cgroup id and the first arguments (NUL separated, at most 16 arguments and 512 bytes; `truncated` says it was cut).
+ * One event per execve: pid, uid, cgroup id and the first arguments (8 fixed slots of 64 bytes, each NUL terminated; `truncated` says an argument or more arguments were cut).
  * argv can hold secrets: the userland reader MUST redact (values after --password, -p, token=, secret=, key=) before anything leaves the host.
  */
 #include <linux/bpf.h>
@@ -13,8 +13,9 @@
 
 char LICENSE[] SEC("license") = "GPL";
 
-#define MAX_ARGS    16
-#define ARGV_BYTES  512
+#define MAX_ARGS    8
+#define ARG_SLOT    64
+#define ARGV_BYTES  (MAX_ARGS * ARG_SLOT)
 
 struct exec_detail_event {
     __u64 ts_ns;
@@ -23,7 +24,7 @@ struct exec_detail_event {
     __u32 uid;
     __u32 argc;         /* arguments copied (not the real argc when truncated) */
     __u64 cgroup_id;
-    __u32 argv_len;     /* bytes used in argv[] */
+    __u32 argv_len;     /* size of argv[] (always ARGV_BYTES: fixed slots of ARG_SLOT bytes) */
     __u8  truncated;
     __u8  pad[3];
     char  argv[ARGV_BYTES];
@@ -58,32 +59,27 @@ static __always_inline int capture(const char *const *argv)
     e->argc = 0;
     e->truncated = 0;
     e->pad[0] = e->pad[1] = e->pad[2] = 0;
-    __u32 off = 0;
+    e->argv_len = ARGV_BYTES;           /* fixed slots: argument i is at argv[i * ARG_SLOT], NUL terminated */
 
+    /* Fixed slot per argument at a CONSTANT offset with a CONSTANT size: the verifier can prove every write is inside the record
+     * (a moving offset was rejected by the kernel verifier on the VM, 23 Dec 2026). Slots past argc are not cleared: use argc. */
 #pragma unroll
     for (int i = 0; i < MAX_ARGS; i++) {
         const char *p = 0;
         if (bpf_probe_read_user(&p, sizeof(p), &argv[i]) < 0 || !p)
-            break;
-        if (off >= ARGV_BYTES - 1) {
-            e->truncated = 1;
-            break;
-        }
-        long n = bpf_probe_read_user_str(&e->argv[off & (ARGV_BYTES - 1)], ARGV_BYTES - (off & (ARGV_BYTES - 1)), p);
+            return bpf_ringbuf_submit(e, 0), 0;
+        long n = bpf_probe_read_user_str(&e->argv[i * ARG_SLOT], ARG_SLOT, p);
         if (n <= 0)
-            break;
-        off += (__u32)n;                /* n counts the terminating NUL, which is the separator */
+            return bpf_ringbuf_submit(e, 0), 0;
         e->argc++;
-        if (off >= ARGV_BYTES) {
-            e->truncated = 1;
-            break;
-        }
-        if (i == MAX_ARGS - 1)
-            e->truncated = 1;           /* there may be more arguments than we copy */
+        if (n >= ARG_SLOT)
+            e->truncated = 1;           /* this argument filled its slot: it may be longer */
     }
-    if (off > ARGV_BYTES)
-        off = ARGV_BYTES;
-    e->argv_len = off;
+    {   /* a ninth argument exists: not copied */
+        const char *p = 0;
+        if (bpf_probe_read_user(&p, sizeof(p), &argv[MAX_ARGS]) == 0 && p)
+            e->truncated = 1;
+    }
     bpf_ringbuf_submit(e, 0);
     return 0;
 }
