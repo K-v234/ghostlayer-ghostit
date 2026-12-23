@@ -217,6 +217,15 @@ class Api(unittest.TestCase):
         self.assertEqual([a["alert_id"] for a in self.get("/api/v2/incidents/inc1/alerts", "ten").json()["alerts"]], ["a1"])
         self.assertEqual(self.get("/api/v2/incidents/inc1/alerts").status_code, 403)
 
+    def test_incident_alerts_carry_the_source_event_id(self):
+        # Postgres alert ids are UUIDs; the evidence graph needs the numeric ClickHouse event id kept in raw_json
+        with ghostit_db.pool().connection() as c:
+            c.execute("DELETE FROM alerts")
+            for aid, raw in (("u1", '{"id": 1797991927035762}'), ("u2", '{"id": "not-a-number"}'), ("u3", '{}')):
+                c.execute("INSERT INTO alerts (alert_id, incident_id, tenant_id, source, severity, ts, raw_json) VALUES (%s, 'inc2', 'acme', 's', 'high', now(), %s::jsonb)", (aid, raw))
+        got = {a["alert_id"]: a["event_id"] for a in self.get("/api/v2/incidents/inc2/alerts", "ten").json()["alerts"]}
+        self.assertEqual(got, {"u1": 1797991927035762, "u2": None, "u3": None})
+
     def test_endpoint_inventory_is_tenant_scoped(self):
         with ghostit_db.pool().connection() as c:
             c.execute("DELETE FROM commands"); c.execute("DELETE FROM endpoints")
