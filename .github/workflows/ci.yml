@@ -63,6 +63,20 @@ jobs:
         working-directory: ${{ matrix.crate }}
         run: cargo test --locked
 
+  ebpf-compile:
+    # Compile check only: the kernel verifier cannot run on a CI runner. A program also has to be loaded on a real kernel
+    # (see docs/runbooks/ebpf-argv-capture-design.md); exec_detail was rejected by the verifier once although it compiled.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang llvm libbpf-dev linux-libc-dev make
+      - name: Compile exec_detail (the main program needs the kernel's own header, built at release)
+        run: |
+          cd agent/ebpf
+          make exec_detail
+
   dashboard-tests:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
