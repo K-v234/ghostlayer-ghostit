@@ -1,7 +1,7 @@
 # Standalone image for the DuckDB side stores (Cortex, behavioural DNA, thresholds, temporal memory, world model,
 # replay, response, threat mesh, deception, evolution). Same code as before (pipeline/server_v2.py in the sidestores role),
 # own build, libraries pinned to the versions that run in production.
-FROM python:3.11-slim
+FROM python:3.15-slim
 WORKDIR /app
 COPY docker/requirements.sidestores.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt

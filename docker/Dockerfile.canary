@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.15-slim
 COPY docker/constraints/canary.txt /tmp/constraints.txt
 ENV PIP_CONSTRAINT=/tmp/constraints.txt
 RUN apt-get update && apt-get -y --no-install-recommends upgrade && rm -rf /var/lib/apt/lists/*
