@@ -9,7 +9,7 @@ path = "src/lib.rs"
 
 [dependencies]
 tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-aws-lc"] }
-prost = "0.13"
+prost = "0.14"
 # switches on the hybrid X25519MLKEM768 key exchange in the client
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std", "tls12"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs"] }
