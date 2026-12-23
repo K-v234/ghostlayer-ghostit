@@ -1,11 +1,15 @@
 [Unit]
 Description=Ghost IT ignored-cgroups list watcher
-After=docker.service ghostit-agent.service
+# No ordering against ghostit-agent.service: the agent starts AFTER this watcher (After= and Wants= in its own unit, so it
+# has the ignored-cgroups list). Ordering this unit after the agent as well made a cycle: at boot systemd silently dropped
+# one job, and a later daemon-reload + restart of the agent left both start jobs waiting for each other, so the agent stayed
+# stopped and the machine unmonitored (seen 23 Dec 2026).
+After=docker.service
 
 [Service]
 Type=simple
 User=root
-Environment=GHOST_IGNORE_EXTRA_UNITS=docker.service containerd.service
+Environment="GHOST_IGNORE_EXTRA_UNITS=docker.service containerd.service"
 # the copy under /opt is root-owned; never point this at the git checkout (a root process must not run a user-writable script)
 ExecStart=/bin/bash /opt/ghostit/scripts/gen_ignored_cgroups.sh --watch
 Restart=on-failure
