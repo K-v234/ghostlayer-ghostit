@@ -25,5 +25,5 @@ protoc-bin-vendored = "3"
 tonic = { version = "0.13", default-features = false, features = ["codegen", "prost", "transport", "tls-aws-lc", "router"] }
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["net"] }
-rcgen = "0.13"
+rcgen = "0.14"
 tempfile = "3"
