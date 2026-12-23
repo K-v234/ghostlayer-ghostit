@@ -13,7 +13,7 @@ h11==0.16.0
 idna==3.21
 lz4==4.4.5
 numpy==2.4.6
-opentelemetry-api==1.46.1
+opentelemetry-api==1.46.2
 opentelemetry-exporter-http-transport==0.67b1
 opentelemetry-exporter-otlp-common==0.67b1
 opentelemetry-exporter-otlp-proto-common==1.46.1
