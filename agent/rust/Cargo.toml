@@ -23,7 +23,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 
 # gRPC (C7)
-tonic = "0.12"
+tonic = "0.13"
 prost = "0.13"
 ghostit-sender = { path = "../sender" }
 ghostit-control = { path = "../control" }
