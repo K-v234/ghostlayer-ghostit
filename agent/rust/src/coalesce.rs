@@ -195,7 +195,7 @@ mod tests {
         GhostEvent {
             ts: 1, pid, ppid: 1, uid: 0, gid: 0, comm: "t".to_string(), event_type: ty.to_string(), priority: 1,
             path: path.map(|s| s.to_string()), flags: 0, score: 0, start_time_ns: 0, parent_start_time_ns: 0,
-            exe: None, coalesced: None, platform_container: false, entropy: None, host_automation: None,
+            exe: None, coalesced: None, platform_container: false, entropy: None, host_automation: None, exe_trusted: false,
         }
     }
 
