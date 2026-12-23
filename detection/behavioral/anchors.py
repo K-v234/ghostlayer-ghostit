@@ -31,6 +31,26 @@ class Invariant:
     rationale: str
 
 
+# Programs whose whole job is to change a user into root after a password or policy check. The kernel event carries only the
+# process NAME, which any process can set to "sudo"; the agent therefore also sends the real program path read from
+# /proc/<pid>/exe and `exe_trusted` (a root-owned file nobody else can write). Only that pair earns the lower severity.
+VERIFIED_ELEVATION_HELPERS = frozenset({
+    "/usr/bin/sudo", "/usr/bin/su", "/bin/su", "/usr/bin/doas", "/usr/bin/pkexec", "/usr/bin/sudoedit",
+})
+
+
+def severity_for(violation: "InvariantViolation") -> str:
+    """Severity of an invariant violation. Critical, except a setuid-to-root done by a VERIFIED elevation helper: that is
+    how an administrator uses sudo, so it is raised as high (still an alert, still in the incident list) instead of critical.
+    A name alone ("comm": "sudo") never lowers it."""
+    e = violation.event or {}
+    if (violation.invariant_name == "no_setuid_unexpected"
+            and e.get("exe_trusted") is True
+            and e.get("exe") in VERIFIED_ELEVATION_HELPERS):
+        return "high"
+    return "critical"
+
+
 @dataclass
 class InvariantViolation:
     invariant_name: str

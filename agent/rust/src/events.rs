@@ -161,6 +161,11 @@ pub struct GhostEvent {
     /// Id of the host-automation entry (see automation.rs) that covers this exec; absent for everything else.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_automation: Option<String>,
+    /// Setuid events only: true when `exe` (the real program behind the process, read from /proc/<pid>/exe, which a process
+    /// cannot rename the way it can its task name) is a regular file owned by root, not writable by group or others, in a
+    /// directory with the same properties. Set only when all of that was checked; any failure leaves it false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exe_trusted: bool,
 }
 
 /// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
@@ -412,6 +417,12 @@ fn read_proc_identity(pid: u32) -> Option<(String, Vec<String>)> {
 /// short-lived child that has already become the NEW program by the time we read /proc (its exe and arguments are then the new
 /// program's, not the script's), so when the caller does not match, its parent (the script's own long-lived process) is checked
 /// the same way. Anything unreadable or unmatched yields None and the event alerts as before.
+/// True when `exe` can be trusted as a program that only root could have installed. A replaced or removed file ("... (deleted)")
+/// and anything that cannot be checked are not trusted.
+pub fn exe_is_root_installed(exe: &str) -> bool {
+    !exe.ends_with(" (deleted)") && crate::automation::script_trusted(exe)
+}
+
 fn host_automation_with(
     read: &dyn Fn(u32) -> Option<(String, Vec<String>)>,
     pid: u32,
@@ -670,9 +681,10 @@ impl GhostEvent {
             crate::proc_start::forget(pid32);
         }
         let exe_pid = raw.pid; // copy: the raw struct is packed, a reference to a field is not allowed
-        let exe = if !comm.is_empty() && comm.bytes().all(|b| b.is_ascii_digit()) {
+        let exe = if matches!(et, EventType::Setuid) || (!comm.is_empty() && comm.bytes().all(|b| b.is_ascii_digit())) {
             std::fs::read_link(format!("/proc/{}/exe", exe_pid)).ok().and_then(|p| p.to_str().map(|s| s.to_string()))
         } else { None };
+        let exe_trusted = matches!(et, EventType::Setuid) && exe.as_deref().map(exe_is_root_installed).unwrap_or(false);
         let exe_ppid = u32::try_from(raw.parent_pid).unwrap_or(0); // copy: packed struct; 0 = no parent to check
         let host_automation = if matches!(et, EventType::Exec) { path.as_deref().and_then(|t| host_automation_for(exe_pid, exe_ppid, t)) } else { None };
         let entropy = if matches!(et, EventType::Rename) { path.as_deref().and_then(|p| sample_file_entropy_for(exe_pid, p)) } else { None };
@@ -686,6 +698,7 @@ impl GhostEvent {
             platform_container: matches!(et, EventType::Exec) && in_platform_container(exe_pid),
             entropy,
             host_automation,
+            exe_trusted,
         })
     }
 }
@@ -1485,5 +1498,35 @@ mod automation_parent_tests {
     fn a_program_the_entry_does_not_list_is_not_exempt() {
         let r = |p: u32| if p == 51 { Some(("/usr/bin/bash".to_string(), s(&["/bin/bash", "/opt/ghostit/scripts/a.sh"]))) } else { None };
         assert_eq!(host_automation_with(&r, 50, 51, "/usr/bin/zsh", &policy(), &ok), None);
+    }
+}
+
+#[cfg(test)]
+mod exe_trust_tests {
+    use super::exe_is_root_installed;
+
+    #[test]
+    fn a_replaced_or_missing_program_is_not_trusted() {
+        assert!(!exe_is_root_installed("/usr/bin/sudo (deleted)"));
+        assert!(!exe_is_root_installed("/nonexistent/path/to/sudo"));
+        assert!(!exe_is_root_installed(""));
+    }
+
+    #[test]
+    fn a_program_in_a_world_writable_directory_is_not_trusted() {
+        // /tmp is writable by everyone, so a file there can be put there by anyone, whoever owns it.
+        let p = std::env::temp_dir().join(format!("ghostit-exe-trust-{}", std::process::id()));
+        std::fs::write(&p, b"x").unwrap();
+        assert!(!exe_is_root_installed(p.to_str().unwrap()));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn a_normal_system_program_is_trusted() {
+        // /usr/bin/env is a regular root-owned file in a root-owned directory on mainstream distributions.
+        let p = "/usr/bin/env";
+        if std::fs::symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false) {
+            assert!(exe_is_root_installed(p));
+        }
     }
 }

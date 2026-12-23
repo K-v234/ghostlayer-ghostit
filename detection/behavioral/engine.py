@@ -23,7 +23,7 @@ from collections import defaultdict
 from .features    import FeatureWindow, BEHAVIORAL_FEATURES
 from .baseline    import EntityBaseline
 from .isolation_forest import GhostIsolationForest
-from .anchors     import AnchorChecker, InvariantViolation
+from .anchors     import AnchorChecker, InvariantViolation, severity_for
 from .cross_entity import cross_entity_auditor, psi_detector
 from .cade        import CADEDriftDetector, DriftType
 
@@ -150,7 +150,7 @@ class BehavioralAIEngine:
                 alert = BehavioralAlert(
                     entity_id      = entity_id,
                     score          = 1.0,
-                    severity       = "critical",
+                    severity       = severity_for(v),
                     feature_scores = {},
                     top_features   = [],
                     source         = "invariant",
