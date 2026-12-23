@@ -77,6 +77,39 @@ async def stream_events(fetch, last_id, tenant, poll=2.0, heartbeat=15.0, max_lo
         await asyncio.sleep(poll)
 
 
+def _alert_event_ids(ch, rows, window=30):
+    """alert_id -> id of the matching alert row in ClickHouse. The two stores number alerts differently, so match on what both hold:
+    tenant, machine, pid, the rule title inside `reasons`, and the time (within `window` seconds; nearest wins). Never raises: no match is None."""
+    out = {}
+    if ch is None or not rows:
+        return out
+    by_tenant = {}
+    for a in rows:
+        if a.get("tenant_id") and a.get("ts") is not None:
+            by_tenant.setdefault(a["tenant_id"], []).append(a)
+    for tenant, alerts in by_tenant.items():
+        try:
+            times = [a["ts"].timestamp() for a in alerts]
+            cands = ch.rows("SELECT id, pid, machine_id, reasons, received_at FROM ghost_events WHERE kind = 'alert' AND customer_id = {t:String} "
+                            "AND received_dt BETWEEN toDateTime({lo:UInt32}) AND toDateTime({hi:UInt32}) LIMIT 5000",
+                            {"t": tenant, "lo": max(int(min(times)) - window, 0), "hi": int(max(times)) + window + 30})
+        except Exception:
+            continue
+        for a in alerts:
+            at, best = a["ts"].timestamp(), None
+            for cnd in cands:
+                if str(cnd.get("machine_id")) != str(a.get("host")) or int(cnd.get("pid") or 0) != int(a.get("pid") or 0):
+                    continue
+                if not a.get("reason") or a["reason"] not in str(cnd.get("reasons") or ""):
+                    continue
+                d = abs(int(cnd.get("received_at") or 0) - at)
+                if d <= window and (best is None or d < best[0]):
+                    best = (d, int(cnd["id"]))
+            if best:
+                out[a["alert_id"]] = best[1]
+    return out
+
+
 def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=None):
     import ghostgraph
     r = APIRouter(prefix="/api/v2")
@@ -177,10 +210,11 @@ def build_router(verify_session, pg, fetch_alerts, scope_alerts, poll=2.0, ch=No
         """The alerts that make up an incident, strongest evidence first (PostgreSQL, tenant scoped)."""
         t = scope(s, "incidents:read")
         with pg() as c:
-            rows = c.execute("SELECT alert_id, source, severity, ts, pid, host, comm, reason, event_type, "
-                             # event_id: the numeric id of the source event in ClickHouse (the alert's own id is a UUID), which the evidence graph needs
-                             "CASE WHEN raw_json->>'id' ~ '^[0-9]{1,18}$' THEN (raw_json->>'id')::bigint END AS event_id FROM alerts WHERE incident_id = %s "
+            rows = c.execute("SELECT alert_id, tenant_id, source, severity, ts, pid, host, comm, reason, event_type FROM alerts WHERE incident_id = %s "
                              "AND (%s::text IS NULL OR tenant_id = %s) ORDER BY ts DESC LIMIT 200", (incident_id, t, t)).fetchall()
+        ids = _alert_event_ids(ch, rows)
+        for a in rows:
+            a["event_id"] = ids.get(a["alert_id"])      # the ClickHouse id of the stored alert row (the evidence graph's focus); None when no row matches
         return {"total": len(rows), "alerts": rows}
 
     @r.get("/fl/overview")
