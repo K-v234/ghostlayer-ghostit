@@ -218,13 +218,21 @@ class Api(unittest.TestCase):
         self.assertEqual(self.get("/api/v2/incidents/inc1/alerts").status_code, 403)
 
     def test_incident_alerts_carry_the_source_event_id(self):
-        # Postgres alert ids are UUIDs; the evidence graph needs the numeric ClickHouse event id kept in raw_json
+        # Postgres alert ids are UUIDs and its raw ids come from another numbering; the evidence graph needs the id of the stored
+        # ClickHouse alert row, found by tenant + machine + pid + rule title + time.
         with ghostit_db.pool().connection() as c:
+            now = c.execute("SELECT extract(epoch FROM now()) AS e").fetchone()["e"]
             c.execute("DELETE FROM alerts")
-            for aid, raw in (("u1", '{"id": 1797991927035762}'), ("u2", '{"id": "not-a-number"}'), ("u3", '{}')):
-                c.execute("INSERT INTO alerts (alert_id, incident_id, tenant_id, source, severity, ts, raw_json) VALUES (%s, 'inc2', 'acme', 's', 'high', now(), %s::jsonb)", (aid, raw))
+            for aid, pid, host, tenant in (("u1", 777001, "mx-evt", "acme"), ("u2", 777002, "mx-evt", "acme"), ("u3", 777001, "mx-evt", "other")):
+                c.execute("INSERT INTO alerts (alert_id, incident_id, tenant_id, source, severity, ts, pid, host, comm, reason, event_type, raw_json) "
+                          "VALUES (%s, 'inc2', %s, 's', 'high', now(), %s, %s, 'python3', 'Interpreter Outbound Connection', 'detection', '{}'::jsonb)", (aid, tenant, pid, host))
+        t0 = int(now) + 2
+        hit = self.ch.add(777001, 1, "detection:R004", typ="detection", kind="alert", alert=True, score=100, t=t0, cust="acme", mach="mx-evt",
+                          reasons='["R004", "Interpreter Outbound Connection"]')
+        self.ch.add(777002, 1, "detection:R004", typ="detection", kind="alert", alert=True, t=t0 + 600, cust="acme", mach="mx-evt",
+                    reasons='["R004", "Interpreter Outbound Connection"]')        # right pid, wrong time: no match
         got = {a["alert_id"]: a["event_id"] for a in self.get("/api/v2/incidents/inc2/alerts", "ten").json()["alerts"]}
-        self.assertEqual(got, {"u1": 1797991927035762, "u2": None, "u3": None})
+        self.assertEqual(got, {"u1": hit, "u2": None})     # u3 belongs to another tenant and is not listed at all
 
     def test_endpoint_inventory_is_tenant_scoped(self):
         with ghostit_db.pool().connection() as c:
