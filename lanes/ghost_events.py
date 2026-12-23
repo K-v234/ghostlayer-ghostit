@@ -74,6 +74,10 @@ def event_to_legacy(ev, event_id):
     if ev.HasField("process"):
         p = ev.process
         d.update({"pid": p.pid, "ppid": p.ppid, "comm": resolve_comm(p.comm, p.exe_path), "args": p.cmdline, "path": p.exe_path})
+        if p.exe_path:
+            # the agent's own `exe` field travels as process.exe_path; give it back under its own name (the detectors that need
+            # the real program behind a process, e.g. a verified sudo, read "exe"; "path" may be overwritten by an event's own path)
+            d["exe"] = p.exe_path
         if d["comm"] != p.comm:
             d["kernel_comm"] = p.comm
     if ev.HasField("user"):
