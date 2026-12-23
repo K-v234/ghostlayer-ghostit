@@ -36,6 +36,8 @@ class Invariant:
 # /proc/<pid>/exe and `exe_trusted` (a root-owned file nobody else can write). Only that pair earns the lower severity.
 VERIFIED_ELEVATION_HELPERS = frozenset({
     "/usr/bin/sudo", "/usr/bin/su", "/bin/su", "/usr/bin/doas", "/usr/bin/pkexec", "/usr/bin/sudoedit",
+    # Ubuntu with sudo-rs: /usr/bin/sudo is a link, and /proc/<pid>/exe shows the real file (found on the lab VM, 23 Dec 2026)
+    "/usr/lib/cargo/bin/sudo", "/usr/lib/cargo/bin/su",
 })
 
 

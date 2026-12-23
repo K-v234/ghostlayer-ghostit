@@ -22,6 +22,12 @@ def test_verified_sudo_is_high_not_critical():
     assert severity_for(_violation(exe="/usr/bin/pkexec", exe_trusted=True)) == "high"
 
 
+def test_sudo_rs_real_path_is_recognised():
+    assert severity_for(_violation(exe="/usr/lib/cargo/bin/sudo", exe_trusted=True)) == "high"
+    assert severity_for(_violation(exe="/usr/lib/cargo/bin/sudo", exe_trusted=False)) == "critical"
+    assert severity_for(_violation(exe="/usr/lib/cargo/bin/evil", exe_trusted=True)) == "critical"
+
+
 def test_a_sudo_path_that_is_not_trusted_stays_critical():
     assert severity_for(_violation(exe="/usr/bin/sudo", exe_trusted=False)) == "critical"
     assert severity_for(_violation(exe="/usr/bin/sudo")) == "critical"       # an older agent sends neither field
