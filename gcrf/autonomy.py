@@ -90,40 +90,91 @@ def verify_document(doc, trust):
     return pol, None
 
 
+class FloorError(Exception):
+    """The stored serial floor cannot be trusted (unreadable, corrupt). The policy must not be applied."""
+
+
+def _write_floor(path, serial):
+    """Durable and atomic: a half-written floor must never replace a good one. Raises OSError when it cannot be stored."""
+    d = os.path.dirname(path) or "."
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, str(serial).encode())
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    dfd = os.open(d, os.O_RDONLY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
+
+
 class Policy:
+    """The signed autonomy policy in force. Fails CLOSED: whenever the policy cannot be fully verified right now (file or trust file
+    unreadable, trust changed so that approvals no longer verify, a serial below the highest accepted, a floor that cannot be read or
+    stored), no entries are active and nothing is approved automatically. Re-checked whenever the policy file OR the trust file changes."""
+
     def __init__(self, path, trust_path, state_path=None, clock=time.time):
         self.path, self.trust_path, self.state_path, self.clock = path, trust_path, state_path, clock
         self.entries, self.serial, self._seen = [], 0, None
 
     def _floor(self):
-        try:
-            return int(open(self.state_path).read().strip())
-        except (OSError, ValueError, TypeError):
+        """The highest serial ever accepted. No state file configured: 0 (tests only; production always sets one). A file that does not
+        exist yet is the first run: 0. A file that exists but cannot be read or parsed is NOT zero: it raises FloorError."""
+        if not self.state_path:
             return 0
+        try:
+            with open(self.state_path) as f:
+                v = int(f.read().strip())
+        except FileNotFoundError:
+            return 0
+        except (OSError, ValueError, TypeError) as e:
+            raise FloorError("serial floor %s is unreadable or corrupt (%s)" % (self.state_path, e))
+        if v < 0:
+            raise FloorError("serial floor %s holds a negative number" % self.state_path)
+        return v
+
+    def _stamp(self):
+        out = []
+        for p in (self.path, self.trust_path):
+            try:
+                st = os.stat(p)
+                out.append((st.st_mtime_ns, st.st_size, st.st_ino))
+            except OSError:
+                out.append(None)
+        return tuple(out)
+
+    def _off(self, why):
+        if self.entries:
+            log.error("autonomy ended: %s", why)
+        else:
+            log.error("autonomy policy not applied: %s", why)
+        self.entries = []
 
     def reload(self):
-        try:
-            st = os.stat(self.path)
-        except OSError:
-            self.entries = []                   # file removed: autonomy ends at once
-            self._seen = None
-            return
-        sig = (st.st_mtime_ns, st.st_size)
+        sig = self._stamp()
         if sig == self._seen:
             return
         self._seen = sig
+        if sig[0] is None:                      # file removed: autonomy ends at once
+            self.entries = []
+            return
         try:
             doc, trust = json.load(open(self.path)), json.load(open(self.trust_path))
         except (OSError, ValueError) as e:
-            log.error("autonomy policy not applied (cannot read): %s", e)
-            return
-        pol, why = verify_document(doc, trust)
+            return self._off("cannot read the policy or its trust file (%s)" % e)
+        pol, why = verify_document(doc, trust)  # trust is re-read on every change, so a revoked approver ends the policy now
         if why:
-            log.error("autonomy policy not applied: %s", why)
-            return
-        if pol["serial"] < max(self._floor(), self.serial):
-            log.error("autonomy policy not applied: serial %d is older than the highest accepted", pol["serial"])
-            return
+            return self._off(why)
+        try:
+            floor = self._floor()
+        except FloorError as e:
+            return self._off(str(e))
+        if pol["serial"] < max(floor, self.serial):
+            return self._off("serial %d is older than the highest accepted" % pol["serial"])
         ok = []
         for e in pol["entries"]:
             bad = entry_problem(e)
@@ -131,12 +182,12 @@ class Policy:
                 log.error("autonomy entry %r ignored: %s", e.get("id") if isinstance(e, dict) else "?", bad)
             else:
                 ok.append(dict(e, _a=_t(e["created"]), _b=_t(e["expires"])))
-        self.entries, self.serial = ok, pol["serial"]
-        if self.state_path:
+        if self.state_path and pol["serial"] > floor:
             try:
-                open(self.state_path, "w").write(str(self.serial))
+                _write_floor(self.state_path, pol["serial"])      # stored BEFORE the policy is activated
             except OSError as e:
-                log.warning("cannot persist the autonomy serial floor: %s", e)
+                return self._off("cannot store the serial floor at %s (%s): not activating without rollback protection" % (self.state_path, e))
+        self.entries, self.serial = ok, pol["serial"]
         log.warning("autonomy policy loaded: serial %d, %d entries", self.serial, len(ok))
 
     def entry_for(self, tenant, endpoint):
