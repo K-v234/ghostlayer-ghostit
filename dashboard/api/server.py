@@ -56,6 +56,9 @@ except ImportError:
         init_tracing = lambda *a, **k: False
 init_tracing(app, "ghostit-dashboard-api")
 
+if not os.environ.get("GHOST_CORS_ORIGINS", "").strip():
+    import logging as _lg
+    _lg.getLogger(__name__).warning("GHOST_CORS_ORIGINS is not set: any website may call this API from a browser; set it to the dashboard origin")
 app.add_middleware(CORSMiddleware,
     allow_origins=[o.strip() for o in os.environ.get("GHOST_CORS_ORIGINS", "*").split(",") if o.strip()] or ["*"],   # set a comma list to restrict
     allow_methods=["*"], allow_headers=["*"],

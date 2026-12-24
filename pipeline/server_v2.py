@@ -972,7 +972,19 @@ except ImportError:
         init_tracing = lambda *a, **k: False
 init_tracing(app, "ghostit-pipeline")
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"],
+
+
+def _cors_origins():
+    """Allowed browser origins: GHOST_CORS_ORIGINS (comma list). Unset keeps the old open default and says so in the log.
+    Production installs should set it to the dashboard's own origin."""
+    raw = os.environ.get("GHOST_CORS_ORIGINS", "").strip()
+    origins = [o.strip() for o in raw.split(",") if o.strip()]
+    if not origins:
+        logging.getLogger(__name__).warning("GHOST_CORS_ORIGINS is not set: any website may read this API from a browser (no cookies are shared)")
+        return ["*"]
+    return origins
+
+app.add_middleware(CORSMiddleware, allow_origins=_cors_origins(),
                    allow_methods=["GET"], allow_headers=["*"])
 
 
