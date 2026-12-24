@@ -1,6 +1,6 @@
 # Standalone image for the alert archive writer: no dependency on the legacy pipeline image.
 # Library versions are the ones the running writers used (docker/archive-requirements.txt).
-FROM python:3.15-slim
+FROM python:3.12-slim
 WORKDIR /app
 COPY docker/archive-requirements.txt /tmp/archive-requirements.txt
 RUN pip install --no-cache-dir --default-timeout=120 --retries 10 -r /tmp/archive-requirements.txt
