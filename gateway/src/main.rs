@@ -212,7 +212,10 @@ fn uri_prefix() -> &'static str {
 
 /// A client may not move its replay window forward by more than this in one batch, and no sequence may exceed
 /// MAX_SEQUENCE: otherwise one huge value would make the gateway drop every later event of that boot as a duplicate.
-const MAX_SEQ_JUMP: u64 = 1 << 32;
+/// The agent starts each process at the current time in MICROseconds (agent/rust/src/grpc_transport.rs), so a legitimate restart
+/// jumps forward by the time since the previous start: 2^32 us is only 71 minutes, and an agent that had run longer was refused
+/// after every restart (24 Dec 2026, vm-test). 2^46 us is about 2.2 years, longer than a boot is expected to last.
+const MAX_SEQ_JUMP: u64 = 1 << 46;
 const MAX_SEQUENCE: u64 = 1 << 62;
 
 fn valid_name(s: &str) -> bool {
@@ -944,6 +947,22 @@ mod tests {
         assert!(err.contains("InvalidArgument"), "unexpected error: {err}");
         let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(2, false)]).await.unwrap();
         assert_eq!(ack.accepted, 1);
+    }
+
+    #[tokio::test]
+    async fn an_agent_restarted_after_hours_is_accepted() {
+        // The agent's first sequence after a restart is the clock in microseconds: here 77 minutes after the previous start.
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, stats) = start(p.clone(), &pki, 100).await;
+        let first = 1_798_107_832_764_090u64;
+        let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(first, false)]).await.unwrap();
+        assert_eq!(ack.accepted, 1);
+        let after_restart = first + 77 * 60 * 1_000_000;
+        let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(after_restart, false)]).await.unwrap();
+        assert_eq!(ack.accepted, 1);
+        assert_eq!(stats.rejected_invalid.load(Ordering::Relaxed), 0);
     }
 
     fn rev_file(text: &str) -> PathBuf {
