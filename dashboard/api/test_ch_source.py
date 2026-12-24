@@ -48,13 +48,13 @@ class Rows(unittest.TestCase):
 class Sources(unittest.TestCase):
     def test_alerts_come_from_clickhouse_and_are_cached(self):
         calls = []
-        ns = _load(_ch_alerts=lambda n, t=None: calls.append(n) or [{"comm": "ok", "received_at": int(time.time())}],
+        ns = _load(_ch_alerts=lambda n, t=None, c=None: calls.append(n) or [{"comm": "ok", "received_at": int(time.time())}],
                    _fetch_alerts_pipeline=lambda n: self.fail("pipeline must not be used"))
         self.assertEqual(len(ns["_fetch_alerts"](50)), 1); ns["_fetch_alerts"](50)
         self.assertEqual(len(calls), 1)
 
     def test_clickhouse_failure_returns_503_not_the_retired_pipeline(self):
-        def boom(n, t=None): raise RuntimeError("down")
+        def boom(n, t=None, c=None): raise RuntimeError("down")
         ns = _load(_ch_alerts=boom, HTTPException=_HX, _fetch_alerts_pipeline=lambda n: self.fail("the retired pipeline must not be used"))
         with self.assertRaises(_HX) as cm:
             ns["_fetch_alerts"](5)
@@ -62,14 +62,21 @@ class Sources(unittest.TestCase):
 
     def test_tenant_is_part_of_the_cache_key_and_reaches_the_query(self):
         calls = []
-        ns = _load(_ch_alerts=lambda n, t=None: calls.append((n, t)) or [{"comm": "ok", "received_at": int(time.time())}],
+        ns = _load(_ch_alerts=lambda n, t=None, c=None: calls.append((n, t)) or [{"comm": "ok", "received_at": int(time.time())}],
                    _fetch_alerts_pipeline=lambda n: self.fail("pipeline must not be used"))
         ns["_fetch_alerts"](50, "a"); ns["_fetch_alerts"](50, "b"); ns["_fetch_alerts"](50, "a")
         self.assertEqual(calls, [(50, "a"), (50, "b")])
 
+    def test_cursor_is_part_of_the_cache_key_and_reaches_the_query(self):
+        calls = []
+        ns = _load(_ch_alerts=lambda n, t=None, c=None: calls.append(c) or [{"comm": "ok", "received_at": int(time.time())}],
+                   _fetch_alerts_pipeline=lambda n: self.fail("pipeline must not be used"))
+        ns["_fetch_alerts"](50, "a", None); ns["_fetch_alerts"](50, "a", "100.7"); ns["_fetch_alerts"](50, "a", "100.7")
+        self.assertEqual(calls, [None, "100.7"])
+
     def test_one_retry_hides_a_single_clickhouse_stall(self):
         n = [0]
-        def flaky(lim, t=None):
+        def flaky(lim, t=None, c=None):
             n[0] += 1
             if n[0] == 1: raise RuntimeError("stall")
             return [{"comm": "ok", "received_at": int(time.time())}]

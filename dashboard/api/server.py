@@ -56,14 +56,13 @@ except ImportError:
         init_tracing = lambda *a, **k: False
 init_tracing(app, "ghostit-dashboard-api")
 
-if not os.environ.get("GHOST_CORS_ORIGINS", "").strip():
+import hardening
+_CORS, _CORS_WARN = hardening.cors_origins(os.environ.get("GHOST_CORS_ORIGINS", ""))
+if _CORS_WARN:
     import logging as _lg
-    _lg.getLogger(__name__).warning("GHOST_CORS_ORIGINS is not set: any website may call this API from a browser; set it to the dashboard origin")
-app.add_middleware(CORSMiddleware,
-    allow_origins=[o.strip() for o in os.environ.get("GHOST_CORS_ORIGINS", "*").split(",") if o.strip()] or ["*"],   # set a comma list to restrict
-    allow_methods=["*"], allow_headers=["*"],
-    expose_headers=["Last-Event-ID"])
-
+    _lg.getLogger(__name__).warning(_CORS_WARN)
+if _CORS:       # unset = same origin only (the dashboard is served by this host); set a comma list for a separately hosted dashboard or the dev server
+    app.add_middleware(CORSMiddleware, allow_origins=_CORS, allow_methods=["*"], allow_headers=["*"], expose_headers=["Last-Event-ID"])
 
 
 @app.get("/api/health")
@@ -122,7 +121,10 @@ async def grafana_alert_webhook(request: Request):
         try:
             alert_log.append(ALERT_LOG, json.dumps(rec))
         except OSError as e:
+            # UI-01: a lost alert must be visible. 503 makes Grafana retry and show the contact point as failing; the same alert may
+            # arrive twice after a retry, which is harmless (the log is a record, not a queue).
             log.error("alert log write failed: %s", e)
+            raise HTTPException(503, "alert could not be recorded; retry")
     return {"received": len(alerts)}
 
 
@@ -214,6 +216,9 @@ def _scope_alerts(rows, tenant):
     return authz.filter_alerts(rows, tenant, _tenant_endpoints(tenant))
 
 
+_LOGIN_LIMIT = hardening.LoginLimiter(max_fail=int(os.environ.get("GHOST_LOGIN_MAX_FAIL", "10")), window=float(os.environ.get("GHOST_LOGIN_WINDOW_SEC", "300")))
+
+
 @app.post("/api/auth/login")
 async def login(request: Request):
     body = await request.json()
@@ -223,14 +228,20 @@ async def login(request: Request):
         raise HTTPException(400, "username and password are required")
     # Users, roles and lockout live in PostgreSQL (db/identity.py). There is no static admin and no all-tenants account.
     import identity
+    client = request.client.host if request.client else ""
+    wait = _LOGIN_LIMIT.retry_after(client)
+    if wait:
+        raise HTTPException(429, "Too many failed sign-in attempts. Try again later.", headers={"Retry-After": str(wait)})
     try:
         with _pg() as conn:
-            user = identity.authenticate(conn, username, password, request.client.host if request.client else "")
+            user = identity.authenticate(conn, username, password, client)
     except Exception as ex:
         log.error(f"login backend error: {ex}")
         raise HTTPException(503, "Login is temporarily unavailable")
     if not user:
+        _LOGIN_LIMIT.failure(client)
         raise HTTPException(401, "Invalid credentials")
+    _LOGIN_LIMIT.success(client)
     token = secrets.token_hex(32)
     _SESSIONS[token] = authz.session_record(user, datetime.now(timezone.utc) + SESSION_TTL)
     log.info(f"Login: {user['username']} (tenant: {user['tenant_id'] or 'platform'})")
@@ -291,7 +302,7 @@ def _ch_alert_row(r):
             "machine_id": r.get("machine_id") or None, "customer_id": r.get("customer_id") or None}
 
 
-def _ch_alerts(limit, tenant=None):
+def _ch_alerts(limit, tenant=None, cursor=None):
     cols = ("id, ts, received_at, pid, ppid, uid, comm, type, score, alert, reasons, file, args, daddr, dport, "
             "dpdp_pii_flag, host, agent, integrity, machine_id, customer_id")
     cond = ""
@@ -299,6 +310,7 @@ def _ch_alerts(limit, tenant=None):
         cond = safe_input.tenant_alert_filter(tenant, _tenant_endpoints(tenant))
         if cond is None:
             return []
+    cond += hardening.cursor_condition(cursor)      # keyset page: rows strictly older than the cursor (raises ValueError on a bad one)
     rows = []
     for window in (900, 86400):          # cheap recent window first; widen only when too few alerts are found
         rows = _ch_rows("SELECT %s FROM ghost_events WHERE received_dt >= now() - INTERVAL %d SECOND AND alert = 1%s "
@@ -321,11 +333,11 @@ def _alert_noise_filter(alerts):
     ]
 
 
-def _fetch_alerts(limit: int = 50, tenant=None) -> list[dict]:
+def _fetch_alerts(limit: int = 50, tenant=None, cursor=None) -> list[dict]:
     if DASH_SOURCE != "clickhouse":
         return _fetch_alerts_pipeline(limit)
     try:
-        rows = _dash_cached(("alerts", limit, tenant), 2.0, lambda: _ch_alerts(limit, tenant))
+        rows = _dash_cached(("alerts", limit, tenant, cursor), 2.0, lambda: _ch_alerts(limit, tenant, cursor))
         return _alert_noise_filter(rows)
     except Exception as ex:
         log.warning("ClickHouse alerts failed (%s); returning 503", ex)
@@ -477,14 +489,21 @@ def msp_bulk_action(action: str, customer_ids: str, session=Depends(_verify_sess
     log.info(f"[MSP bulk] {action} requested for {len(results)} clients by {session.get('username')}; not executed")
     return {"action": action, "total_clients": len(results), "results": results}
 @app.get("/api/alerts")
-def get_alerts(limit: int = 100, session=Depends(_verify_session)):
+def get_alerts(limit: int = 100, before: str = "", session=Depends(_verify_session)):
     # V1.5 multi-tenant: scope results to the logged-in user's customer.
     # customer_id "_all_" (Ghost Layer internal/super-admin) bypasses
     # filtering entirely.
     tenant = authz.require_tenant(session, "alerts:read")
     limit = max(1, min(int(limit), 500))
-    alerts = _scope_alerts(_fetch_alerts(limit, tenant), tenant)
-    return {"total": len(alerts), "alerts": alerts}
+    try:
+        hardening.cursor_condition(before or None)
+    except ValueError:
+        raise HTTPException(400, "bad cursor")
+    alerts = _scope_alerts(_fetch_alerts(limit, tenant, before or None), tenant)
+    out = {"total": len(alerts), "alerts": alerts}
+    if len(alerts) >= limit and alerts and alerts[-1].get("received_at") is not None and alerts[-1].get("id") is not None:
+        out["next_before"] = hardening.encode_cursor(alerts[-1]["received_at"], alerts[-1]["id"])    # UI-04: pass back as ?before= for the next page
+    return out
 
 @app.get("/api/playbook/{rule_id}")
 def get_playbook_endpoint(rule_id: str, session=Depends(_verify_session)):
