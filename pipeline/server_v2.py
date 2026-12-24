@@ -13,7 +13,7 @@ import statistics
 from datetime import datetime, timezone
 from collections import deque, defaultdict, Counter
 from typing import Optional
-from fastapi import FastAPI, Query, HTTPException, Response
+from fastapi import FastAPI, Query, HTTPException, Response, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 import sys
@@ -1284,7 +1284,7 @@ def list_events(
                          "events": hot_to_result(events)})
 
 @app.post("/threat-mesh/broadcast")
-def threat_mesh_broadcast(origin_deployment: str, fingerprint: str, tactic: str,
+def threat_mesh_broadcast(request: Request, origin_deployment: str, fingerprint: str, tactic: str,
                             technique: str, comm_pattern: str, resource_pattern: str,
                             confidence: float):
     """
@@ -1308,6 +1308,19 @@ def threat_mesh_broadcast(origin_deployment: str, fingerprint: str, tactic: str,
         # Optional guard: with this list set, a report under any other deployment name is refused. (The shared internal secret alone
         # cannot prove WHICH deployment is speaking; per-deployment credentials are the real fix.)
         return JSONResponse({"status": "refused", "reason": "origin_not_allowed"}, status_code=403)
+    # TEN-06/07, AI-14: a report counts only from the deployment whose own token it carries (pipeline/mesh_auth.py).
+    import mesh_auth
+    try:
+        keys = mesh_auth.load_keys(os.environ.get("GHOST_MESH_KEYS_FILE", ""))
+    except ValueError as ex:
+        logging.getLogger(__name__).error("threat mesh: %s", ex)
+        return JSONResponse({"status": "refused", "reason": "key_file_unusable"}, status_code=503)
+    ok, why = mesh_auth.authorize(origin_deployment, request.headers.get("x-mesh-key", ""), keys,
+                                  require_keys=os.environ.get("GHOST_MESH_REQUIRE_KEYS") == "1")
+    if not ok:
+        return JSONResponse({"status": "refused", "reason": why}, status_code=403 if why != "unnamed_deployment" else 400)
+    if why == "unauthenticated_mode":
+        logging.getLogger(__name__).warning("threat mesh: no GHOST_MESH_KEYS_FILE: %s is accepted without its own credential", origin_deployment)
     mesh = ThreatMesh()
     result = mesh.broadcast_immunity(origin_deployment, fingerprint, tactic,
                                        technique, comm_pattern, resource_pattern, confidence)
