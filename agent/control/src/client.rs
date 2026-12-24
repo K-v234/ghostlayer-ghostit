@@ -166,6 +166,12 @@ pub async fn process_clocked(
     if let Some((o, j)) = store.get(&env.command_id) {
         return (*o, j.clone()); // redelivered because our report was lost: report the stored outcome, never run twice
     }
+    if store.interrupted(&env.command_id) {
+        // The agent stopped after starting this command and before saving its result. It may have taken effect; it is NOT run again.
+        let out = (Outcome::Failed as i32, json!({ "reason": "interrupted", "detail": "agent stopped while running this command; it was not run again" }).to_string());
+        let _ = store.record(&env.command_id, out.0, &out.1);
+        return out;
+    }
     // The signing key itself must be usable now (revocation, window), by the agent's clock and by the server estimate.
     let key_problem = envelope::signer_status(trust, &env.signer, now)
         .or_else(|| server_now.and_then(|sn| envelope::signer_status(trust, &env.signer, sn)));
@@ -186,17 +192,35 @@ pub async fn process_clocked(
     if verdict.is_none() && env.policy_version < store.policy_floor() {
         verdict = Some("stale_policy");
     }
+    // Fail closed: a floor file that cannot be read means the agent does not know what it has already executed.
+    if verdict.is_none() {
+        if let Some(why) = store.floor_problem() {
+            error!(reason = %why, "policy floor unusable: refusing to run commands");
+            return rejected("floor_unreadable"); // not recorded: it may run once the floor is repaired
+        }
+    }
     let result = match verdict {
         Some(reason) => rejected(reason),
         None => {
+            // 1. The floor must be stored BEFORE anything runs. If it cannot be, nothing runs and the command is not recorded, so a
+            //    later redelivery can still run it once the disk is healthy.
             if let Err(e) = store.raise_policy_floor(env.policy_version) {
-                error!(error = %e, "cannot persist policy floor");
+                error!(error = %e, "cannot persist policy floor: command not run");
+                return rejected("state_unwritable");
+            }
+            // 2. Durably record that the action is starting. If this cannot be written, nothing runs: a crash after the action must never
+            //    leave a log that looks as if the command never started.
+            if let Err(e) = store.begin(&env.command_id) {
+                error!(error = %e, "cannot record the start of the command: command not run");
+                return rejected("state_unwritable");
             }
             verified(&env, exec::execute(&env, agent_version, started).await)
         }
     };
     if let Err(e) = store.record(&env.command_id, result.0, &result.1) {
-        error!(error = %e, "cannot persist execution state");
+        // The action may have run. The "executing" marker is already on disk, so a redelivery will not run it a second time; the
+        // report we return now still reaches the server. Say so loudly, and report the real outcome.
+        error!(error = %e, command = %env.command_id, "cannot persist the result: the executing marker stays, a redelivery will not run it again");
     }
     result
 }
@@ -223,8 +247,7 @@ fn split_serial(bytes: &[u8]) -> Result<(u64, String), String> {
 }
 
 /// Rollback protection: refuse a signed trust file whose serial is below the highest this agent has accepted (an older signed file
-/// would bring back a revoked signer). The floor only rises. A corrupt floor file fails closed; a floor that cannot be written is
-/// logged and the file is still accepted.
+/// would bring back a revoked signer). The floor only rises. A corrupt floor file fails closed, and so does a floor that cannot be written.
 fn enforce_serial_floor(dir: &std::path::Path, serial: u64) -> Result<(), String> {
     let p = dir.join("trust_serial");
     let floor = match std::fs::read_to_string(&p) {
@@ -236,10 +259,10 @@ fn enforce_serial_floor(dir: &std::path::Path, serial: u64) -> Result<(), String
         return Err(format!("trust file serial {serial} is older than the highest accepted ({floor}): rollback refused"));
     }
     if serial > floor {
-        let tmp = dir.join("trust_serial.tmp");
-        let r = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&tmp, serial.to_string())).and_then(|_| std::fs::rename(&tmp, &p));
-        if let Err(e) = r {
-            warn!(error = %e, "cannot persist the trust serial floor: rollback protection is weaker until it can be written");
+        // Stored durably BEFORE the new trust file is accepted. If it cannot be stored the file is refused, because otherwise a restart
+        // would forget the serial and an older signed file (with a revoked signer) could be installed again.
+        if let Err(e) = crate::state::write_durable(&p, &serial.to_string()) {
+            return Err(format!("cannot persist the trust serial floor ({e}): trust file refused"));
         }
     }
     Ok(())
@@ -578,6 +601,77 @@ mod tests {
         assert_eq!((r.0, reason_of(&r)), (Outcome::Rejected as i32, "stale_policy".to_string()));
     }
 
+    fn reason_in(r: &(i32, String)) -> String {
+        serde_json::from_str::<serde_json::Value>(&r.1).unwrap()["reason"].as_str().unwrap_or("").to_string()
+    }
+    fn good(id: &str, pv: i64) -> Command {
+        cmd(id, &env_pv(id, "ping", "2026-01-01T00:15:00Z", pv, "[]"))
+    }
+
+    #[tokio::test]
+    async fn the_policy_floor_survives_log_compaction() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("e.log");
+        let mut s = Executed::open(&log).unwrap();
+        assert_eq!(run1(&good("f1", 7), &mut s).await.0, Outcome::Succeeded as i32);
+        for i in 0..20_500 {
+            s.record(&format!("filler{i}"), 1, "{}").unwrap(); // pushes the log past its compaction point
+        }
+        let mut again = Executed::open(&log).unwrap(); // reopening compacts the log
+        assert_eq!(again.policy_floor(), 7);
+        let r = run1(&good("f2", 3), &mut again).await;
+        assert_eq!((r.0, reason_in(&r).as_str()), (Outcome::Rejected as i32, "stale_policy"));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_floor_stops_every_command() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("policy_floor"), "garbage").unwrap();
+        let mut s = Executed::open(&d.path().join("e.log")).unwrap();
+        assert!(s.floor_problem().is_some());
+        let r = run1(&good("g1", 1), &mut s).await;
+        assert_eq!((r.0, reason_in(&r).as_str()), (Outcome::Rejected as i32, "floor_unreadable"));
+        assert!(!s.contains("g1")); // not recorded: it can run once the floor is repaired
+    }
+
+    #[tokio::test]
+    async fn a_floor_that_cannot_be_stored_means_the_command_is_not_run() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("policy_floor.tmp")).unwrap(); // the temp file cannot be created, even for root
+        let mut s = Executed::open(&d.path().join("e.log")).unwrap();
+        let r = run1(&good("h1", 4), &mut s).await;
+        assert_eq!((r.0, reason_in(&r).as_str()), (Outcome::Rejected as i32, "state_unwritable"));
+        assert!(!s.contains("h1"));
+        std::fs::remove_dir(d.path().join("policy_floor.tmp")).unwrap();
+        assert_eq!(run1(&good("h1", 4), &mut s).await.0, Outcome::Succeeded as i32); // runs once the disk is healthy
+        assert_eq!(s.policy_floor(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_command_that_was_started_but_never_finished_is_not_run_again() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("e.log");
+        let mut s = Executed::open(&log).unwrap();
+        s.begin("i1").unwrap(); // the agent died after starting it
+        drop(s);
+        let mut s = Executed::open(&log).unwrap();
+        assert!(s.interrupted("i1"));
+        let r = run1(&good("i1", 0), &mut s).await;
+        assert_eq!((r.0, reason_in(&r).as_str()), (Outcome::Failed as i32, "interrupted"));
+        assert!(!s.interrupted("i1")); // the failure is now the stored outcome and is re-reported
+        assert_eq!(run1(&good("i1", 0), &mut s).await, r);
+    }
+
+    #[tokio::test]
+    async fn a_legacy_in_log_floor_is_honoured_and_moved() {
+        let d = tempfile::tempdir().unwrap();
+        let log = d.path().join("e.log");
+        std::fs::write(&log, "__policy_floor\t9\t{}\n").unwrap();
+        let s = Executed::open(&log).unwrap();
+        assert_eq!(s.policy_floor(), 9);
+        assert_eq!(std::fs::read_to_string(d.path().join("policy_floor")).unwrap(), "9");
+    }
+
     #[tokio::test]
     async fn the_verification_contract_is_proven_or_the_command_is_reported_failed() {
         let d = tempfile::tempdir().unwrap();
@@ -768,6 +862,14 @@ mod serial_tests {
         let d = dir("corrupt");
         std::fs::write(d.join("trust_serial"), "abc").unwrap();
         assert!(enforce_serial_floor(&d, 100).is_err());
+    }
+
+    #[test]
+    fn a_trust_serial_that_cannot_be_stored_refuses_the_file() {
+        let d = dir("nostore");
+        std::fs::create_dir_all(d.join("trust_serial.tmp")).unwrap();
+        let e = enforce_serial_floor(&d, 5).unwrap_err();
+        assert!(e.contains("cannot persist"), "{e}");
     }
 
     #[test]
