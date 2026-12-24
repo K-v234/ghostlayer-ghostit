@@ -84,7 +84,7 @@ async fn real() -> Result<(), String> {
         };
         let ob = outbox.clone();
         tokio::spawn(async move {
-            let st = winsidecar::handle_conn(sock, &ob).await;
+            let st = winsidecar::handle_conn_duplex(sock, &ob).await;
             if st.oversize || st.invalid > 0 || st.failed > 0 {
                 eprintln!("ghostit-winsidecar: connection closed: {st:?}");
             }
