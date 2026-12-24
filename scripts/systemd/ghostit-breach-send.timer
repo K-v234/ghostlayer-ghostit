@@ -1,0 +1,10 @@
+[Unit]
+Description=Ghost IT breach notification sending pass, every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

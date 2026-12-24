@@ -1,0 +1,17 @@
+# CMP-04: breach notification switches for the dashboard API. Both are OFF unless you set them in the host environment or .env:
+#   GHOST_BREACH_REGISTER=1   a true-positive verdict on a high or critical incident records a pending breach
+#   GHOST_BREACH_SEND=1       compliance/breach_send.py (timer) emails the pending ones to the tenant's DPO
+# The DPO address of each tenant comes from /etc/ghostit/dpo.json on the host: {"<tenant id>": "dpo@example.com"}. See docs/runbooks/breach-notification.md.
+# Use it by adding  -f docker-compose.breach.yml  to the compose file list of dashboard-api.
+services:
+  dashboard-api:
+    environment:
+      GHOST_BREACH_REGISTER: ${GHOST_BREACH_REGISTER:-0}
+      GHOST_BREACH_SEND: ${GHOST_BREACH_SEND:-0}
+      GHOST_DPO_MAP: /etc/ghostit/dpo.json
+      GHOST_SMTP_HOST: ${GHOST_SMTP_HOST:-localhost}
+      GHOST_SMTP_PORT: ${GHOST_SMTP_PORT:-25}
+      GHOST_SMTP_FROM: ${GHOST_SMTP_FROM:-ghostit-alerts@ghostlayer.in}
+      GHOST_SMTP_STARTTLS: ${GHOST_SMTP_STARTTLS:-0}
+    volumes:
+      - /etc/ghostit/dpo.json:/etc/ghostit/dpo.json:ro

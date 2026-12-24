@@ -546,6 +546,14 @@ def incident_verdict(incident_id: str, body: _IsolationVerdict, session=Depends(
             if str(ex) == "no such incident":
                 raise HTTPException(404, "no such incident")
             raise HTTPException(409, str(ex))
+        # CMP-04: a true-positive verdict on a high or critical incident may record a pending breach (off unless GHOST_BREACH_REGISTER=1).
+        # A failure here must never undo or block the verdict.
+        try:
+            from compliance import breach_trigger as _bt
+            import compliance_store as _cstore
+            _bt.maybe_register(conn, tenant, incident_id, body.verdict, who, _cstore)
+        except Exception as ex:
+            logging.getLogger("ghostit.breach").error("breach registration step failed for incident %s: %s", incident_id, ex)
     return {"incident_id": incident_id, "verdict": body.verdict, "by": who}
 
 
