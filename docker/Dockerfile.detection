@@ -9,7 +9,6 @@ COPY db/ ./db/
 COPY inference/ ./inference/
 COPY trust/ ./trust/
 COPY gateway/proto/ ./proto/
-COPY data/ja4_hashes/ ./data/ja4_hashes/
 RUN pip install --no-cache-dir requests duckdb pytz "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" numpy scikit-learn redis confluent-kafka==2.5.3 grpcio-tools \
  && python -m grpc_tools.protoc -I proto --python_out=lanes proto/ingest.proto \
  && pip uninstall -y grpcio-tools grpcio
@@ -18,7 +17,6 @@ RUN pip install --no-cache-dir opentelemetry-sdk opentelemetry-exporter-otlp-pro
 # Runs as 1000:1000 (docker-compose.nonroot-core.yml): the code finds and creates its files under ~/ghostlayer/data (HOME=/root), so /root belongs to 1000.
 RUN mkdir -p /root/ghostlayer/data/models && chown -R 1000:1000 /root && chmod 755 /root
 ENV PYTHONPATH=/app:/app/lanes:/app/db
-ENV GHOST_JA4_DB=/app/data/ja4_hashes/known_c2.json
 ENV CHAIN_STATE_PATH=/data/chain_state.json
 ENV CORTEX_DB_PATH=/data/cortex.duckdb
 ENV TEMPORAL_DB_PATH=/data/temporal_memory.duckdb

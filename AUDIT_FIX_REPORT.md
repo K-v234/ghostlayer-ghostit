@@ -264,7 +264,7 @@ Only the items below changed state. Every other NEEDS-OWNER line above is still 
 
 | Earlier item | State now | Evidence |
 |---|---|---|
-| Detection #18 JA4 DB not in container | FIXED | docker/Dockerfile.detection copies data/ja4_hashes and sets GHOST_JA4_DB |
+| Detection #18 JA4 DB not in container | STILL OPEN | `data/` is in .dockerignore, so it cannot be copied into the image; mount data/ja4_hashes and set GHOST_JA4_DB in a compose overlay |
 | Detection #29 Dockerfile `--log-level DEBUG` | FIXED | the image now starts with INFO; use a compose `command` override to debug |
 | Detection #27 old default key | key revoked; value remains only in git history (history deliberately not rewritten) | |
 | #33 runtime data committed | PARTLY FIXED | data/baselines untracked (PR #81); data/models, model_keys and ja4_hashes stay tracked on purpose (shipped content) |
