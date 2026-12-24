@@ -97,7 +97,7 @@ fi
 log "verifying the release"
 if [ -f "$WORK/SHA256SUMS.cosign.bundle" ] && command -v cosign >/dev/null; then
   cosign verify-blob --bundle "$WORK/SHA256SUMS.cosign.bundle" \
-    --certificate-identity-regexp "${GHOST_COSIGN_IDENTITY_REGEXP:-^https://github.com/K-v234/ghostlayer-ghostit/}" \
+    --certificate-identity-regexp "${GHOST_COSIGN_IDENTITY_REGEXP:-^https://github\.com/K-v234/ghostlayer-ghostit/\.github/workflows/release\.yml@refs/tags/v[0-9][0-9A-Za-z.+-]*$}" \
     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
     "$WORK/SHA256SUMS" >/dev/null 2>&1 || die "the signature on SHA256SUMS is not valid"
   log "signature on SHA256SUMS verified"
@@ -124,7 +124,11 @@ if command -v openssl >/dev/null; then
   openssl x509 -in "$CERT" -noout -checkend 604800 >/dev/null || warn "the certificate expires within 7 days"
   log "certificate $(openssl x509 -in "$CERT" -noout -enddate)"
 else
-  warn "openssl not found: the certificate was not checked"
+  if [ "${GHOST_ALLOW_UNCHECKED_CERT:-0}" = 1 ]; then
+    warn "openssl not found: the certificate was NOT checked (GHOST_ALLOW_UNCHECKED_CERT=1: lab use only)"
+  else
+    die "openssl is required to check the enrollment certificate and key (install it, or set GHOST_ALLOW_UNCHECKED_CERT=1 for lab use only)"
+  fi
 fi
 
 log "installing files"

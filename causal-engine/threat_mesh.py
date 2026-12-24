@@ -50,6 +50,10 @@ IMMUNITY_TTL_SEC = 3600 * 24  # 24 hours
 # exact pattern is malicious" is about as strong a signal as exists.
 IMMUNITY_SCORE_BOOST = 35
 
+# Names that mean "no real deployment identity was set". A report under one of these is stored, but never counted as a confirmation.
+UNKNOWN_DEPLOYMENTS = {"", "unknown-deployment", "unknown"}
+
+
 class ThreatMesh:
     def __init__(self, db_path: str = MESH_DB_PATH):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
@@ -76,6 +80,24 @@ class ThreatMesh:
         """)
         self.conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_fp ON immunity_signals(fingerprint)")
+        # Which deployments have confirmed each fingerprint. A confirmation counts once per DISTINCT deployment.
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS immunity_confirmers (
+                fingerprint VARCHAR NOT NULL,
+                deployment  VARCHAR NOT NULL,
+                first_ts    DOUBLE NOT NULL,
+                PRIMARY KEY (fingerprint, deployment)
+            )
+        """)
+        # Signals stored before confirmers were tracked have counts that repeated reports could have inflated: the only source we
+        # can vouch for is the original one, so those counts restart at 1.
+        self.conn.execute(
+            "INSERT INTO immunity_confirmers SELECT fingerprint, origin_deployment, broadcast_ts FROM immunity_signals "
+            "WHERE origin_deployment NOT IN ('', 'unknown-deployment', 'unknown') "
+            "AND fingerprint NOT IN (SELECT fingerprint FROM immunity_confirmers)")
+        self.conn.execute(
+            "UPDATE immunity_signals SET confirmations = 1 WHERE confirmations > 1 "
+            "AND fingerprint IN (SELECT fingerprint FROM immunity_confirmers GROUP BY fingerprint HAVING COUNT(*) = 1)")
 
     def broadcast_immunity(self, origin_deployment: str, fingerprint: str,
                              tactic: str, technique: str, comm_pattern: str,
@@ -91,6 +113,8 @@ class ThreatMesh:
         the same pattern is itself valuable evidence.
         """
         now = time.time()
+        dep = (origin_deployment or "").strip()
+        known = dep not in UNKNOWN_DEPLOYMENTS   # an unnamed deployment can never count as an independent confirmer
         with self._lock:
             existing = self.conn.execute(
                 "SELECT signal_id, confirmations FROM immunity_signals WHERE fingerprint = ?",
@@ -98,6 +122,14 @@ class ThreatMesh:
             ).fetchone()
             if existing:
                 signal_id, confirmations = existing
+                already = known and self.conn.execute(
+                    "SELECT 1 FROM immunity_confirmers WHERE fingerprint = ? AND deployment = ?",
+                    [fingerprint, dep]).fetchone()
+                if already or not known:
+                    # The same deployment saying it again (or an unnamed one) is not a new, independent confirmation.
+                    return {"status": "duplicate", "fingerprint": fingerprint, "confirmations": confirmations}
+                self.conn.execute(
+                    "INSERT INTO immunity_confirmers VALUES (?, ?, ?)", [fingerprint, dep, now])
                 self.conn.execute(
                     "UPDATE immunity_signals SET confirmations = ?, "
                     "expires_ts = ?, confidence = GREATEST(confidence, ?) "
@@ -105,9 +137,8 @@ class ThreatMesh:
                     [confirmations + 1, now + IMMUNITY_TTL_SEC, confidence, fingerprint]
                 )
                 log.warning(
-                    f"[ThreatMesh] RECONFIRMED signal {fingerprint} -- now "
-                    f"{confirmations + 1} independent confirmations across the mesh, "
-                    f"this pattern is genuinely spreading"
+                    f"[ThreatMesh] RECONFIRMED signal {fingerprint} by a new deployment -- now "
+                    f"{confirmations + 1} independent confirmations across the mesh"
                 )
                 return {"status": "reconfirmed", "fingerprint": fingerprint,
                          "confirmations": confirmations + 1}
@@ -119,6 +150,9 @@ class ThreatMesh:
                      comm_pattern, resource_pattern, confidence, now,
                      now + IMMUNITY_TTL_SEC]
                 )
+                if known:
+                    self.conn.execute(
+                        "INSERT INTO immunity_confirmers VALUES (?, ?, ?)", [fingerprint, dep, now])
         log.warning(
             f"[ThreatMesh] NEW immunity signal broadcast from {origin_deployment}: "
             f"fingerprint={fingerprint} tactic={tactic}/{technique} -- every other "

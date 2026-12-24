@@ -19,7 +19,7 @@ ENV RESPONSE_DB_PATH=/data/autonomous_response.duckdb
 # action executed, until explicitly enabled after a real observation period.
 ENV GHOSTIT_AUTONOMOUS_ACTIONS_ENABLED=false
 ENV MESH_DB_PATH=/data/threat_mesh.duckdb
-ENV GHOSTIT_DEPLOYMENT_ID=keerthivahanan-cloud-mumbai
+# No default deployment id: every install must set GHOSTIT_DEPLOYMENT_ID itself (a shared default made installs look like one deployment).
 ENV WORLDMODEL_DB_PATH=/data/world_model.duckdb
 ENV REPLAY_DB_PATH=/data/attack_replay.duckdb
 ENV EVOLUTION_DB_PATH=/data/self_evolution.duckdb

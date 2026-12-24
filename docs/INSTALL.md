@@ -26,7 +26,7 @@ Optional settings: `GHOST_ISOLATION_ALLOW=ip[/prefix],...` keeps extra addresses
 `sudo ./install.sh uninstall` removes the service and program files and keeps `/etc/ghostit/agent` (certificates and trust) and `/var/lib/ghostit` (the local outbox) so a reinstall resumes. Delete those two folders by hand for a full removal.
 
 ## Tuning (set with a systemd drop-in, then restart the agent)
-- `GHOST_STD_CHANNEL`: slots for standard-priority events waiting to be sent (default 10000, range 1000 to 1000000). Critical events never use it and are never dropped. On the test VM it is 100000 (drop-in in `scripts/systemd/ghostit-agent.service.d/stdchannel.conf`, with the measurements in its header).
+- `GHOST_STD_CHANNEL`: slots for standard-priority events waiting to be sent (default 10000, range 1000 to 1000000). Critical events never use it and the agent does not drop them itself: when the critical channel is full the reader waits and counts the wait in the log (`critical channel full`). A reader that waits for long can let the kernel ring buffer overflow, and events can be lost there. This has not been load-tested yet, so it is not a guarantee. On the test VM it is 100000 (drop-in in `scripts/systemd/ghostit-agent.service.d/stdchannel.conf`, with the measurements in its header).
 - `GHOST_RATE_LIMIT_PER_PID`: events per second per process before extra events are folded into counted summary events (default 1000 on the test VM).
 
 ## Not yet proven
