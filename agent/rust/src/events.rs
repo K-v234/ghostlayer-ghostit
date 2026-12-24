@@ -832,8 +832,9 @@ pub async fn run_event_loop(
                         let raw = unsafe { &*(data.as_ptr() as *const RawGhostEvent) };
                         if let Some(event) = GhostEvent::from_raw(raw) {
                             if let Ok(json) = serde_json::to_value(&event) {
-                                // Critical events: blocking send — never drop
-                                let _ = t.send(json);
+                                // Critical events: never dropped. When the channel is full the send waits (the kernel ring buffer then
+                                // fills), and that wait is counted and reported so the pressure is visible.
+                                send_critical(&t, json);
                             }
                         }
                     }
@@ -992,13 +993,19 @@ pub async fn run_event_loop(
             let (bp, tc, ts) = (bpf_path.clone(), tx_critical.clone(), tx_standard.clone());
             std::thread::spawn(move || bpf_session(bp, tc, ts));
         }
-        // Drain critical channel first — always
+        // Drain the critical channel first, but at most CRITICAL_BATCH events per round, so a long burst of critical events cannot
+        // keep the standard lane from ever being served. The rest of the burst is taken on the next round (1 ms later).
+        let mut crit_this_round = 0usize;
         loop {
+            if crit_this_round >= CRITICAL_BATCH {
+                break;
+            }
             match rx_critical.try_recv() {
                 Ok(event) => {
                     pipeline.forward_critical(event).await?;
                     ghostit_control::VITALS.note_event();
                     count += 1;
+                    crit_this_round += 1;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -1364,6 +1371,56 @@ fn send_std(t: &mpsc::SyncSender<serde_json::Value>, v: serde_json::Value) {
             let prev = STD_CHAN_LOGGED.swap(n, Relaxed);
             warn!(total = n, since_last_report = n - prev, "standard channel full: events dropped inside the agent");
         }
+    }
+}
+
+/// Most critical events forwarded in one round before the standard lane gets its turn.
+const CRITICAL_BATCH: usize = 2000;
+
+static CRIT_WAITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CRIT_WAITS_LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CRIT_WAIT_LOG_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Send a critical event. It is never dropped; if the channel is full the call waits for room. Each wait is counted and reported at
+/// most once every 10 s, because a polling thread that waits lets the kernel ring buffer fill, and that is where events can be lost.
+fn send_critical(t: &mpsc::SyncSender<serde_json::Value>, v: serde_json::Value) {
+    use std::sync::atomic::Ordering::Relaxed;
+    match t.try_send(v) {
+        Ok(()) => {}
+        Err(mpsc::TrySendError::Full(v)) => {
+            let n = CRIT_WAITS.fetch_add(1, Relaxed) + 1;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let last = CRIT_WAIT_LOG_AT.load(Relaxed);
+            if now >= last + 10 && CRIT_WAIT_LOG_AT.compare_exchange(last, now, Relaxed, Relaxed).is_ok() {
+                let prev = CRIT_WAITS_LOGGED.swap(n, Relaxed);
+                warn!(total = n, since_last_report = n - prev, "critical channel full: the ring-buffer reader is waiting; kernel events can be lost if this continues");
+            }
+            let _ = t.send(v);
+        }
+        Err(mpsc::TrySendError::Disconnected(_)) => {}
+    }
+}
+
+#[cfg(test)]
+mod critical_lane_tests {
+    use super::*;
+
+    #[test]
+    fn a_full_critical_channel_waits_counts_and_never_drops() {
+        let (tx, rx) = mpsc::sync_channel::<serde_json::Value>(1);
+        let before = CRIT_WAITS.load(std::sync::atomic::Ordering::Relaxed);
+        send_critical(&tx, serde_json::json!({"n": 1}));
+        let t = std::thread::spawn(move || send_critical(&tx, serde_json::json!({"n": 2}))); // channel full: this one must wait
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(rx.recv().unwrap()["n"], 1);
+        t.join().unwrap();
+        assert_eq!(rx.recv().unwrap()["n"], 2); // nothing was dropped
+        assert!(CRIT_WAITS.load(std::sync::atomic::Ordering::Relaxed) > before);
+    }
+
+    #[test]
+    fn the_critical_drain_is_bounded_per_round() {
+        assert!(CRITICAL_BATCH >= 100 && CRITICAL_BATCH < 50_000); // far below the channel size, so the standard lane is served often
     }
 }
 
