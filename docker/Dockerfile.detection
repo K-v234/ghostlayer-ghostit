@@ -1,4 +1,5 @@
-FROM python:3.15-slim
+# 3.12, not 3.15: onnxruntime and confluent-kafka publish no prebuilt wheels for 3.15, so the build failed (24 Dec 2026).
+FROM python:3.12-slim
 WORKDIR /app
 COPY detection/ ./detection/
 COPY alert-engine/ ./alert-engine/
@@ -9,16 +10,9 @@ COPY db/ ./db/
 COPY inference/ ./inference/
 COPY trust/ ./trust/
 COPY gateway/proto/ ./proto/
-# confluent-kafka 2.5.3 has no prebuilt wheel for this Python, so it builds from source: it needs gcc and the librdkafka headers.
-# The build tools are installed and removed in the same layer; the runtime library (librdkafka1) stays.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends gcc libc6-dev librdkafka-dev \
- && apt-mark manual librdkafka1 \
- && pip install --no-cache-dir requests duckdb pytz "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" numpy scikit-learn redis confluent-kafka==2.5.3 grpcio-tools \
+RUN pip install --no-cache-dir requests duckdb pytz "psycopg[binary]>=3.2,<4" "psycopg_pool>=3.2,<4" numpy scikit-learn redis confluent-kafka==2.5.3 grpcio-tools \
  && python -m grpc_tools.protoc -I proto --python_out=lanes proto/ingest.proto \
- && pip uninstall -y grpcio-tools grpcio \
- && apt-get purge -y --auto-remove gcc libc6-dev librdkafka-dev \
- && rm -rf /var/lib/apt/lists/*
+ && pip uninstall -y grpcio-tools grpcio
 RUN pip install --no-cache-dir onnxruntime cryptography "dilithium-py==1.5.1"
 RUN pip install --no-cache-dir opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
 # Runs as 1000:1000 (docker-compose.nonroot-core.yml): the code finds and creates its files under ~/ghostlayer/data (HOME=/root), so /root belongs to 1000.
