@@ -461,7 +461,8 @@ pub async fn watchdog() {
     }
 }
 
-#[cfg(test)]
+// These tests run fake `nft` and `netsh` shell scripts, so they run on Unix only. The real Windows firewall code is exercised on the lab PC.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
