@@ -216,6 +216,8 @@ fn uri_prefix() -> &'static str {
 /// jumps forward by the time since the previous start: 2^32 us is only 71 minutes, and an agent that had run longer was refused
 /// after every restart (24 Dec 2026, vm-test). 2^46 us is about 2.2 years, longer than a boot is expected to last.
 const MAX_SEQ_JUMP: u64 = 1 << 46;
+/// A jump this large inside one stream is a sender that restarted (its first number is the clock in microseconds), not lost events.
+const RESTART_JUMP: u64 = 1 << 24;
 const MAX_SEQUENCE: u64 = 1 << 62;
 
 fn valid_name(s: &str) -> bool {
@@ -334,6 +336,7 @@ pub struct Stats {
     pub accepted: AtomicU64,
     pub duplicates: AtomicU64,
     pub sequence_gaps: AtomicU64,
+    pub sender_restarts: AtomicU64,
     pub rejected_identity: AtomicU64,
     pub rejected_revoked: AtomicU64,
     pub rejected_invalid: AtomicU64,
@@ -516,7 +519,12 @@ impl Gateway {
         let duplicates = (total - events.len()) as u32;
         if let Some(first) = events.first() {
             if last_seen > 0 && first.monotonic_sequence > last_seen + 1 {
-                self.stats.sequence_gaps.fetch_add(first.monotonic_sequence - last_seen - 1, Ordering::Relaxed);
+                let jump = first.monotonic_sequence - last_seen - 1;
+                if jump >= RESTART_JUMP {
+                    self.stats.sender_restarts.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    self.stats.sequence_gaps.fetch_add(jump, Ordering::Relaxed);
+                }
             }
         }
 
@@ -611,11 +619,12 @@ pub fn tls_config(cert_pem: Vec<u8>, key_pem: Vec<u8>, client_ca_pem: Vec<u8>) -
 /// Prometheus text exposition of the gateway counters (read-only).
 pub fn render_metrics(s: &Stats) -> String {
     let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
-    let rows: [(&str, &str, u64); 9] = [
+    let rows: [(&str, &str, u64); 10] = [
         ("batches_ok", "Batches accepted and published", g(&s.batches_ok)),
         ("events_accepted", "Events accepted", g(&s.accepted)),
         ("events_duplicate", "Events dropped as duplicates", g(&s.duplicates)),
         ("sequence_gaps", "Missing sequence numbers detected", g(&s.sequence_gaps)),
+        ("sender_restarts", "Times a sender restarted (large sequence jump, not counted as lost events)", g(&s.sender_restarts)),
         ("rejected_identity", "Batches rejected for identity or certificate", g(&s.rejected_identity)),
         ("rejected_revoked", "Batches rejected because the certificate or endpoint is revoked", g(&s.rejected_revoked)),
         ("rejected_invalid", "Batches rejected as invalid", g(&s.rejected_invalid)),
@@ -963,6 +972,9 @@ mod tests {
         let ack = send(port, &pki.ca(), Some(pki.agent()), vec![ev(after_restart, false)]).await.unwrap();
         assert_eq!(ack.accepted, 1);
         assert_eq!(stats.rejected_invalid.load(Ordering::Relaxed), 0);
+        // a restart is counted as a restart, not as 4.6 billion lost events
+        assert_eq!(stats.sequence_gaps.load(Ordering::Relaxed), 0);
+        assert_eq!(stats.sender_restarts.load(Ordering::Relaxed), 1);
     }
 
     fn rev_file(text: &str) -> PathBuf {
