@@ -1,0 +1,4 @@
+
+# Signed files must keep their exact bytes: no line-ending conversion on any platform (a Windows checkout otherwise breaks the signature).
+control/trust/** -text
+*.sig -text
