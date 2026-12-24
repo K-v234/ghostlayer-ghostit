@@ -238,7 +238,7 @@ class BadData(unittest.TestCase):
         self.assertEqual(list(b.chain_tracker.chains), ["ok"])
         self.assertEqual(b._pid_comm_cache, {("", "", "", 1): "a", ("", "", "", 4): "d"})   # old format loads with no owner
         self.assertEqual(b._t1110_failures, {("", "", "1.1.1.1"): [1.0, 3.0]})
-        self.assertFalse(any(math.isnan(v) for v in b._t1110_failures["1.1.1.1"]))
+        self.assertFalse(any(math.isnan(v) for v in b._t1110_failures[("", "", "1.1.1.1")]))
 
 
 def chain_dict_ok(cid, ts):
