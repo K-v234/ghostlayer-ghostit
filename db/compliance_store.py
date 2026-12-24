@@ -54,6 +54,11 @@ def pending_breach_count(conn) -> int:
     return conn.execute("SELECT count(*) AS n FROM breach_records WHERE NOT notified").fetchone()["n"]
 
 
+def breach_for_incident(conn, incident_id):
+    """The breach record of this incident, or None (one incident is registered at most once)."""
+    return conn.execute("SELECT breach_id FROM breach_records WHERE incident_id = %s LIMIT 1", (incident_id,)).fetchone()
+
+
 def breaches_for(conn, customer_id):
     return conn.execute("SELECT " + _BREACH_COLS + " FROM breach_records WHERE customer_id = %s "
                         "ORDER BY detected_at", (customer_id,)).fetchall()

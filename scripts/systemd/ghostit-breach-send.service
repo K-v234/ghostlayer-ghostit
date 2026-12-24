@@ -1,0 +1,12 @@
+[Unit]
+Description=Ghost IT breach notification: one sending pass (does nothing unless GHOST_BREACH_SEND=1)
+After=docker.service
+Requires=docker.service
+# Skipped until the DPO list exists (see docs/runbooks/breach-notification.md)
+ConditionPathExists=/etc/ghostit/dpo.json
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ghostit/scripts/breach_send.sh
+TimeoutStartSec=120
+# A non-zero exit means a notice is still pending after the pass: the unit shows "failed" in systemctl --failed and monitoring.

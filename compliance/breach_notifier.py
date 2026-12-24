@@ -1,4 +1,4 @@
-# STATUS: library only — nothing in the running platform calls register_breach yet; deciding what counts as a notifiable breach is a legal/product decision. Tracks the 72-hour deadline and emails the DPO once something registers a breach.
+# STATUS: wired behind two switches that are OFF by default (CMP-04): compliance/breach_trigger.py registers a pending breach after a named person's true-positive verdict on a high or critical incident (GHOST_BREACH_REGISTER=1); compliance/breach_send.py emails the pending ones (GHOST_BREACH_SEND=1). Whether an incident is a notifiable breach is a legal decision: have the wording and the switches reviewed first. Tracks the 72-hour deadline.
 # compliance/breach_notifier.py
 # GhostIT C12 — DPDP Breach Notification
 # Automated DPO alert within 72 hours of confirmed incident per DPDP §8
@@ -52,7 +52,7 @@ class BreachRecord:
 
 
 class BreachNotifier:
-    def __init__(self, dsn=None, smtp_host=None, smtp_port=None):
+    def __init__(self, dsn=None, smtp_host=None, smtp_port=None, monitor=True):
         self.dsn       = dsn
         # Overridable via env: GHOST_SMTP_HOST / GHOST_SMTP_PORT / GHOST_SMTP_FROM /
         # GHOST_SMTP_STARTTLS (1/0) / GHOST_SMTP_USER / GHOST_SMTP_PASSWORD
@@ -60,11 +60,13 @@ class BreachNotifier:
         self.smtp_port = int(smtp_port or os.environ.get("GHOST_SMTP_PORT", "25"))
         self.smtp_from = os.environ.get("GHOST_SMTP_FROM", "ghostit-alerts@ghostlayer.in")
         self._init_schema()
-        # Background thread checks every 15 minutes
-        self._thread = threading.Thread(
-            target=self._monitor_loop, daemon=True, name="C12-BreachMonitor")
-        self._thread.start()
-        log.info("C12 BreachNotifier started — 72h SLA monitoring active")
+        # Background thread checks every 15 minutes (monitor=False: the caller runs one pass itself, see compliance/breach_send.py)
+        self._thread = None
+        if monitor:
+            self._thread = threading.Thread(
+                target=self._monitor_loop, daemon=True, name="C12-BreachMonitor")
+            self._thread.start()
+            log.info("C12 BreachNotifier started — 72h SLA monitoring active")
 
     def _conn(self): return ghostit_db.connect(self.dsn)
 
