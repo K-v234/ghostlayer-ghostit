@@ -21,7 +21,8 @@ TELEGRAM_CHAT_ID = os.environ.get("GHOSTIT_TELEGRAM_CHAT_ID", "")
 
 def send_telegram(text):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print("[agent-watch] Telegram not configured, would have sent: " + text)
+        # "<2>" makes systemd log the line at critical level, so it stands out in journalctl -p crit even without Telegram
+        print("<2>[agent-watch] ALERT (Telegram not configured): " + text.replace("\n", " | "))
         return
     import json
     import urllib.request

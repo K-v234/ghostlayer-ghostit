@@ -15,6 +15,7 @@
 #           GHOST_ISOLATION_ALLOW=ip[/prefix],...  extra addresses that stay reachable while the machine is network-isolated
 #                           (for example the admin's SSH jump host). The control service and gateway are always kept open.
 #           GHOST_COSIGN_IDENTITY_REGEXP (default: this repository's workflows)
+#           GHOSTIT_TELEGRAM_BOT_TOKEN + GHOSTIT_TELEGRAM_CHAT_ID: where the self-watch sends its alert (without them it logs at critical level only)
 #           GHOST_ALLOW_UNSIGNED=1 (lab only)   GHOST_INSTALL_ROOT=/dir (staging, no systemctl)
 set -euo pipefail
 
@@ -23,6 +24,7 @@ R="${GHOST_INSTALL_ROOT:-}"
 APP=/opt/ghostit
 CONF=/etc/ghostit/agent
 UNIT=/etc/systemd/system/ghostit-agent.service
+WATCH_UNIT=/etc/systemd/system/ghostit-agent-watch.service
 BIN_NAME=ghostit-agent-linux-amd64
 BPF_NAME=ghost_agent.bpf.o
 
@@ -35,8 +37,9 @@ if [ -z "$R" ] && [ "$(id -u)" -ne 0 ]; then die "run as root (sudo)"; fi
 
 case "$CMD" in
   uninstall)
+    sd disable --now ghostit-agent-watch.service 2>/dev/null || true
     sd disable --now ghostit-agent.service 2>/dev/null || true
-    rm -f "$R$UNIT" "$R$APP/ghost-agent" "$R$APP/$BPF_NAME"
+    rm -f "$R$UNIT" "$R$WATCH_UNIT" "$R$APP/ghost-agent" "$R$APP/$BPF_NAME" "$R$APP/agent_watchdog.py"
     sd daemon-reload
     log "service and program files removed; kept $CONF (certificates, trust) and /var/lib/ghostit (outbox)"
     exit 0 ;;
@@ -187,6 +190,136 @@ WantedBy=multi-user.target
 UNIT_EOF
 mv -f "$R$UNIT.tmp" "$R$UNIT"
 
+# AG-05: independent self-watch. A separate process (not a thread of the agent) that alerts when the agent disappears and systemd
+# does not bring it back. Needs python3; without it the agent is installed anyway and this is skipped with a warning.
+# The script below is a copy of agent_watchdog.py in the repository; agent-releases/test_installer_watchdog.py fails if they differ.
+if command -v python3 >/dev/null 2>&1 || [ -n "$R" ]; then
+  log "installing the self-watch (separate process)"
+  # BEGIN agent_watchdog.py
+  cat > "$R$APP/agent_watchdog.py.tmp" <<'WATCHDOG_EOF'
+#!/usr/bin/env python3
+"""
+Ghost IT -- Agent Self-Watch (C6 Layer 2, real implementation)
+Genuinely, deliberately runs as an INDEPENDENT process, separate from
+the main agent. If the main agent's own process is killed (by an
+attacker with local privileges, for example), an eBPF program or any
+other mechanism running INSIDE that same process would die with it --
+this is a real, fundamental limitation that requires a genuinely
+separate watcher to solve correctly.
+"""
+import os
+import time
+import subprocess
+
+PID_FILE = "/var/run/ghost-agent.pid"
+CHECK_INTERVAL_SEC = 15
+REALERT_SEC = 600  # keep alerting this often while the agent stays down
+TELEGRAM_BOT_TOKEN = os.environ.get("GHOSTIT_TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.environ.get("GHOSTIT_TELEGRAM_CHAT_ID", "")
+
+
+def send_telegram(text):
+    if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        # "<2>" makes systemd log the line at critical level, so it stands out in journalctl -p crit even without Telegram
+        print("<2>[agent-watch] ALERT (Telegram not configured): " + text.replace("\n", " | "))
+        return
+    import json
+    import urllib.request
+    url = "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/sendMessage"
+    payload = json.dumps({"chat_id": TELEGRAM_CHAT_ID, "text": text}).encode()
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
+    try:
+        urllib.request.urlopen(req, timeout=10)
+        print("[agent-watch] Alert sent")
+    except Exception as e:
+        print("[agent-watch] Failed to send alert: " + str(e))
+
+
+def read_pid():
+    try:
+        with open(PID_FILE) as f:
+            return int(f.read().strip())
+    except Exception:
+        return None
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def main():
+    print("[agent-watch] Starting -- watching " + PID_FILE)
+    last_known_pid = None
+    last_alert_ts = None
+    while True:
+        time.sleep(CHECK_INTERVAL_SEC)
+        pid = read_pid()
+        if pid is None:
+            continue
+        if last_known_pid is None:
+            last_known_pid = pid  # also check it below: the agent may already be dead when we start
+        if pid_alive(pid):
+            last_alert_ts = None  # healthy again, re-arm
+        due = last_alert_ts is None or (time.time() - last_alert_ts) >= REALERT_SEC
+        if due and not pid_alive(last_known_pid):
+            # Real, deliberate distinction: check if systemd shows the
+            # service as genuinely, cleanly stopped (an intentional
+            # admin action) versus unexpectedly gone (a real tamper
+            # signal) before alerting -- avoids false alarms on
+            # legitimate maintenance restarts.
+            try:
+                result = subprocess.run(
+                    ["systemctl", "is-active", "ghostit-agent.service"],
+                    capture_output=True, text=True, timeout=5
+                )
+                status = result.stdout.strip()
+            except Exception:
+                status = "unknown"
+            if status == "active":
+                print("[agent-watch] Agent PID changed but service is active -- normal restart")
+            else:
+                last_alert_ts = time.time()
+                send_telegram(
+                    "[ALERT] GHOST IT AGENT SELF-WATCH TRIGGERED\n"
+                    "Agent process " + str(last_known_pid) + " disappeared and "
+                    "the service is not reported active by systemd.\n"
+                    "Possible tampering -- endpoint may be unprotected.\n"
+                    "Check: sudo systemctl status ghostit-agent.service"
+                )
+        last_known_pid = pid
+
+
+if __name__ == "__main__":
+    main()
+WATCHDOG_EOF
+  # END agent_watchdog.py
+  chmod 0755 "$R$APP/agent_watchdog.py.tmp" && mv -f "$R$APP/agent_watchdog.py.tmp" "$R$APP/agent_watchdog.py"
+  cat > "$R$WATCH_UNIT.tmp" <<WATCH_EOF
+[Unit]
+Description=Ghost IT agent self-watch (independent of the agent process)
+After=ghostit-agent.service
+
+[Service]
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+${GHOSTIT_TELEGRAM_BOT_TOKEN:+Environment=GHOSTIT_TELEGRAM_BOT_TOKEN=$GHOSTIT_TELEGRAM_BOT_TOKEN
+}${GHOSTIT_TELEGRAM_CHAT_ID:+Environment=GHOSTIT_TELEGRAM_CHAT_ID=$GHOSTIT_TELEGRAM_CHAT_ID
+}ExecStart=/usr/bin/env python3 $APP/agent_watchdog.py
+
+[Install]
+WantedBy=multi-user.target
+WATCH_EOF
+  chmod 0600 "$R$WATCH_UNIT.tmp"   # the unit may hold the Telegram token
+  mv -f "$R$WATCH_UNIT.tmp" "$R$WATCH_UNIT"
+else
+  warn "python3 not found: the separate self-watch was NOT installed (install python3 and run the installer again)"
+fi
+
 if [ -n "$R" ]; then
   log "staging install finished under $R (service not started)"
   exit 0
@@ -194,6 +327,7 @@ fi
 systemctl daemon-reload
 systemctl enable ghostit-agent.service
 systemctl restart ghostit-agent.service || true
+if [ -f "$WATCH_UNIT" ]; then systemctl enable ghostit-agent-watch.service && systemctl restart ghostit-agent-watch.service || warn "the self-watch did not start: journalctl -u ghostit-agent-watch.service"; fi
 sleep 3
 if systemctl is-active --quiet ghostit-agent.service; then
   log "Ghost IT agent is running; connected to $GHOST_GW_URL as $GHOST_CUSTOMER_ID/$GHOST_ENDPOINT_ID"
