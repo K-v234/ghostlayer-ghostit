@@ -1,7 +1,7 @@
 //! Ghost IT — C6: Agent Self-Protection
 //!
 //! Layer 1: systemd watchdog notification
-//! Layer 2: separate-process watcher (agent_watchdog.py, not installed by install.sh; the in-kernel self_watch.bpf.c is not built or loaded)
+//! Layer 2: separate-process watcher (agent_watchdog.py, installed by install.sh as ghostit-agent-watch.service; it alerts through Telegram when configured, else at critical level in the journal)
 //! Layer 3: SHA-256 hash watchdog (advisory: Rekor lookup only when GHOST_REKOR_LOG_INDEX is set; mismatch logs a warning)
 //! Layer 4: liveness is reported by the control service from the agent's command channel (control/liveness.py);
 //!          the old signed heartbeat to the legacy pipeline (port 9001) was removed

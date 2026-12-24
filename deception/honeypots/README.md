@@ -4,10 +4,10 @@ Owner: Keerthivahanan
 
 ## Files:
 - orchestrator.py
-- traffic_camouflage.py
-- network_isolation.py
 - configs/smb.json
 - configs/ssh.json
 - configs/http.json
 - configs/rdp.json
 - configs/db.json
+
+Removed 24 Dec 2026 (nothing called them): traffic_camouflage.py and network_isolation.py. They remain in git history.

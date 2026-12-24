@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly archive replication for Ghost IT
+
+[Timer]
+OnCalendar=*-*-* *:20:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

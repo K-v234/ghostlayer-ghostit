@@ -41,11 +41,8 @@ run: all
 clean:
 	rm -f vmlinux.h ghost_agent.bpf.o ghost_agent
 
-# Self-watch BPF program
-self_watch.bpf.o: src/self_watch.bpf.c src/ghost_agent.h vmlinux.h
-	@echo "[*] Compiling self-watch BPF program..."
-	$(CLANG) $(BPF_CFLAGS) -c src/self_watch.bpf.c -o $@
-	@echo "[+] self_watch.bpf.o ready"
+# (The in-kernel self_watch program was removed 24 Dec 2026: the separate-process watcher agent_watchdog.py, installed by
+# agent-releases/install.sh as ghostit-agent-watch.service, does the job and does not die with the agent.)
 
 # Optional, NOT part of `all`: argv + cgroup capture at execve (docs/runbooks/ebpf-argv-capture-design.md). Compile check only until it has been
 # loaded on the VM (bpftool prog loadall exec_detail.bpf.o /sys/fs/bpf/exec_detail) and passed the kernel verifier.

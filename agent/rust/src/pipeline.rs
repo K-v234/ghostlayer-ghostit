@@ -24,6 +24,11 @@ impl PipelineForwarder {
         Ok(Self { outbox })
     }
 
+    /// The shared outbox, for other event sources in this process (the auth log tailer).
+    pub fn outbox(&self) -> Arc<ghostit_sender::outbox::Outbox> {
+        self.outbox.clone()
+    }
+
     pub async fn forward(&mut self, event: Value) -> Result<()> {
         crate::grpc_transport::push(&self.outbox, event);
         Ok(())

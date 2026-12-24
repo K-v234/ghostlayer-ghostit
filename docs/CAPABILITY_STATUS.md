@@ -22,5 +22,10 @@ Labels: **Live** (run on the lab VM or PC and seen working), **Tested** (unit/in
 | Federated learning | Tested | privacy budget cap in fl/ is a lab value (FL-03) |
 | Compliance: breach notifier, residency enforcer | Built, not wired | `register_breach` has no production caller; residency enforcer logs but does not block (CMP-02..04) |
 | SIEM export | Tested | high-water mark advances only after delivery; `--protocol tls` verifies the SIEM certificate (udp/tcp stay plain); service overlay `docker-compose.siem.yml`, not yet run against a live SIEM |
-| Email phishing detector, threat feed, other unwired modules | Built, not wired | listed in the audit register for a finish-or-remove decision |
+| SSH brute-force (T1110) source | Tested (unit), not yet live | the Linux agent tails the auth log (`agent/rust/src/auth_tail.rs`, `GHOST_AUTH_LOG`, off with `GHOST_AUTH_TAIL=0`) and sends `auth_failure` events through the normal outbox and gateway. Needs a log file: a system that only logs to journald has none, and the agent says so |
+| JA4 known-C2 hash list | Tested, needs the overlay | `docker-compose.ja4.yml` mounts `data/ja4_hashes`; check the detection log line shows the hash count |
+| Honeypot network egress filter | Tested with stubs, not yet live | `scripts/ops/install_deception_egress.sh install` (boot plus every minute); `deception/egress.sh verify` |
+| Archive replication to the object store | Tested (unit), timer not yet live | `scripts/systemd/ghostit-archive-replicate.timer`; see `docs/runbooks/archive-replication.md` |
+| Agent self-watch (separate process) | Tested (install snippet), not yet live | `agent-releases/install.sh` installs `ghostit-agent-watch.service`; alerts via Telegram if configured, else critical journal lines |
+| Firecracker/KVM honeypots, moving-target defence, WireGuard announce, DoH detection, GraphSAGE demo | Built, not wired | DEC-01..05, DET-04, AI-01..03: parked, not claimed |
 | RL / autonomous destructive response | Not built, by decision | |

@@ -13,6 +13,7 @@ mod config;
 mod coalesce;
 mod ratelimit;
 mod events;
+mod auth_tail;
 mod automation;
 mod grpc_transport;
 mod pipeline;
@@ -52,6 +53,9 @@ async fn main() -> Result<()> {
 
     // Start pipeline forwarder
     let pipeline = pipeline::PipelineForwarder::new().await?;
+
+    // SSH failed-login source for the T1110 detector (reads the auth log; off with GHOST_AUTH_TAIL=0)
+    auth_tail::spawn(pipeline.outbox());
 
     // Command channel (blueprint 05 C): runs only when GHOST_CONTROL_URL is set
     ghostit_control::spawn_from_env(env!("CARGO_PKG_VERSION"));
