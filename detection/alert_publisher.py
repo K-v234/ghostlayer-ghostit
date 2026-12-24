@@ -31,7 +31,7 @@ def _kafka_sasl():
 
 def alert_id(alert):
     raw = "|".join(str(alert.get(k, "")) for k in ("comm", "machine_id", "customer_id", "pid", "source_ts", "file"))
-    return hashlib.sha1(raw.encode()).hexdigest()[:20]
+    return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()[:20]
 
 
 class AlertPublisher:

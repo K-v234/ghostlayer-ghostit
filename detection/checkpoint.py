@@ -339,7 +339,7 @@ class Checkpointer:
                 continue
             if not payload:
                 continue
-            fp = hashlib.sha1(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            fp = hashlib.sha1(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode(), usedforsecurity=False).hexdigest()
             if self._fp.get(name) == fp:
                 self.stats["skipped_unchanged"] += 1
                 continue
