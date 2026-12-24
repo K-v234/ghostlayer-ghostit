@@ -36,9 +36,10 @@ def alert_id(alert):
 
 class AlertPublisher:
     def __init__(self, producer_factory, topic, spool_path, spool_cap_bytes=50 * 1024 * 1024,
-                 retry_every_s=5.0, clock=time.monotonic):
+                 retry_every_s=5.0, clock=time.monotonic, retry_flush_s=10.0):
         self._factory, self._topic, self._spool = producer_factory, topic, spool_path
         self._cap, self._retry_every, self._clock = spool_cap_bytes, retry_every_s, clock
+        self._retry_flush_s = retry_flush_s
         self._producer = None
         self._suppression = None
         self._lock = threading.Lock()
@@ -130,13 +131,38 @@ class AlertPublisher:
             return
         with open(retry, encoding="utf-8") as f:
             lines = f.read().splitlines()
-        for line in lines:
+        # The retry file is deleted only after the broker has CONFIRMED every line. Anything not confirmed in time (or that could not be
+        # queued) goes back to the spool, which is synced to disk, before the retry file is removed: a crash in between can only
+        # duplicate an alert (its id is stable, so downstream drops the copy), never lose one.
+        pending = {}
+        for i, line in enumerate(lines):
             try:
                 rec = json.loads(line)
-            except ValueError:
+                k, v = rec["k"], rec["v"]
+            except (ValueError, KeyError, TypeError):
                 log.error("corrupt spool line skipped: %s", line[:200]); continue
             self.stats["retried"] += 1
-            self._produce(rec["k"], rec["v"])
+            pending[i] = (k, v)
+            try:
+                if self._producer is None:
+                    self._producer = self._factory()
+                self._producer.produce(self._topic, value=v.encode(), key=k.encode(),
+                                       on_delivery=lambda err, _m, i=i: None if err else pending.pop(i, None))
+                self.stats["published"] += 1
+            except Exception as e:
+                log.error("spool retry produce failed (%s): kept", e)
+                self._producer = None if not isinstance(e, BufferError) else self._producer
+        try:
+            if self._producer is not None:
+                self._producer.flush(self._retry_flush_s)
+        except Exception as e:
+            log.error("spool retry flush failed (%s)", e)
+        dropped_before = self.stats["spool_dropped"]
+        for k, v in list(pending.values()):
+            self._to_spool(k, v)
+        if self.stats["spool_dropped"] != dropped_before:
+            log.error("spool full while returning unconfirmed alerts: keeping %s for the next retry", retry)
+            return
         os.remove(retry)
 
     def flush(self, timeout=10):

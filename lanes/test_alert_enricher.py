@@ -97,6 +97,35 @@ class T(unittest.TestCase):
         self.assertGreater(e.stats["dead_dropped"], 0); self.assertLess(os.path.getsize(self.dead), 400)
 
 
+class Lost(unittest.TestCase):
+    def test_an_alert_that_cannot_be_stored_is_reported_lost_not_dead(self):
+        d = tempfile.mkdtemp(); os.mkdir(d + "/dead.jsonl")  # a directory: the file cannot be opened for append, even as root
+        e = A.Enricher(Fake(fail=("/replay/",)), d + "/dead.jsonl"); b = A.Breaker(threshold=99)
+        self.assertEqual(A.handle(e, b, alert(), sleep=lambda s: None), "lost")
+        self.assertEqual(A.handle(e, b, b"not json", sleep=lambda s: None), "lost")
+        self.assertEqual(e.stats["dead_dropped"], 2)
+
+    def test_a_full_dead_letter_file_is_lost_not_dead(self):
+        d = tempfile.mkdtemp()
+        e = A.Enricher(Fake(), d + "/dead.jsonl", dead_cap=10)
+        self.assertTrue(e.dead_letter({"i": 1, "pad": "x" * 50}, "r"))
+        self.assertFalse(e.dead_letter({"i": 2}, "r"))
+
+    def test_redrive_never_loses_an_alert_that_cannot_be_stored_again(self):
+        d = tempfile.mkdtemp(); dead = d + "/dead.jsonl"
+        e = A.Enricher(Fake(fail=("/replay/",)), dead); b = A.Breaker(threshold=99)
+        A.handle(e, b, alert(aid="q1"), sleep=lambda s: None)
+        # enrichment still fails, and the dead-letter file cannot be written again: the alert must stay on disk in .redriving
+        e2 = A.Enricher(Fake(fail=("/replay/",)), dead)
+        e2.dead_letter = lambda raw, reason: False  # the disk is gone
+        A.redrive(e2, A.Breaker(threshold=99), dead, sleep=lambda s: None)
+        self.assertIn("q1", open(dead + ".redriving").read())
+        # a later redrive with a healthy system picks the leftover up first and finishes it
+        e3 = A.Enricher(Fake(), dead)
+        self.assertEqual(A.redrive(e3, A.Breaker(), dead, sleep=lambda s: None), (1, 0))
+        self.assertFalse(os.path.exists(dead + ".redriving"))
+
+
 class R(unittest.TestCase):
     def test_redrive_keeps_only_what_still_fails(self):
         d = tempfile.mkdtemp(); dead = d + "/dead.jsonl"
