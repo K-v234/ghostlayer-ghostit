@@ -15,7 +15,8 @@ SECONDS_LOAD=${GHOST_LT_SECONDS:-60}
 EXECS=${GHOST_LT_EXECS:-300}
 SETTLE=${GHOST_LT_SETTLE:-90}
 WORKERS=${GHOST_LT_WORKERS:-2}
-REPO=$(cd "$(dirname "$0")/../.." && pwd)
+REPO=${GHOST_REPO:-$(cd "$(dirname "$0")/../.." 2>/dev/null && pwd)}
+[ -f "$REPO/.env" ] || REPO="$HOME/ghostlayer-ghostit"   # copied out of the repo: use the usual checkout
 TMP=$(mktemp -d /tmp/ghostload.XXXXXX)
 MARK="$TMP/ghostload_marker"
 cp /bin/true "$MARK" || { echo "cannot copy /bin/true"; exit 2; }
