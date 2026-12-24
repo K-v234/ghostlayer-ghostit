@@ -307,6 +307,8 @@ After=ghostit-agent.service
 Restart=always
 RestartSec=5
 NoNewPrivileges=yes
+# without this Python buffers its output when it is not a terminal, and an alert line could sit unseen for a long time
+Environment=PYTHONUNBUFFERED=1
 ${GHOSTIT_TELEGRAM_BOT_TOKEN:+Environment=GHOSTIT_TELEGRAM_BOT_TOKEN=$GHOSTIT_TELEGRAM_BOT_TOKEN
 }${GHOSTIT_TELEGRAM_CHAT_ID:+Environment=GHOSTIT_TELEGRAM_CHAT_ID=$GHOSTIT_TELEGRAM_CHAT_ID
 }ExecStart=/usr/bin/env python3 $APP/agent_watchdog.py

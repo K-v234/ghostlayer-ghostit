@@ -26,6 +26,7 @@ assert r.returncode == 0, r.stderr
 unit = open(d + "/etc/systemd/system/ghostit-agent-watch.service").read()
 assert "ExecStart=/usr/bin/env python3 /opt/ghostit/agent_watchdog.py" in unit, unit
 assert "Environment=GHOSTIT_TELEGRAM_CHAT_ID=42" in unit and "After=ghostit-agent.service" in unit and "Restart=always" in unit
+assert "Environment=PYTHONUNBUFFERED=1" in unit
 assert oct(os.stat(d + "/etc/systemd/system/ghostit-agent-watch.service").st_mode)[-3:] == "600"
 assert open(d + "/opt/ghostit/agent_watchdog.py").read() == open(os.path.join(ROOT, "agent_watchdog.py")).read()
 subprocess.run(["python3", "-m", "py_compile", d + "/opt/ghostit/agent_watchdog.py"], check=True)
