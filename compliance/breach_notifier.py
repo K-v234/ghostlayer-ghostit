@@ -1,4 +1,4 @@
-# STATUS: 100% — 72-hour DPO notification, incident tracking, DPDP §8 compliant
+# STATUS: library only — nothing in the running platform calls register_breach yet; deciding what counts as a notifiable breach is a legal/product decision. Tracks the 72-hour deadline and emails the DPO once something registers a breach.
 # compliance/breach_notifier.py
 # GhostIT C12 — DPDP Breach Notification
 # Automated DPO alert within 72 hours of confirmed incident per DPDP §8

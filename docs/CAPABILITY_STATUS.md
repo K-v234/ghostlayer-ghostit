@@ -21,6 +21,6 @@ Labels: **Live** (run on the lab VM or PC and seen working), **Tested** (unit/in
 | Post-quantum hybrid transport on the gateway | Live (lab) | pre-standard Kyber768 via liboqs, no transcript binding, prototype interceptor (PQ-04..06): not a compliance claim |
 | Federated learning | Tested | privacy budget cap in fl/ is a lab value (FL-03) |
 | Compliance: breach notifier, residency enforcer | Built, not wired | `register_breach` has no production caller; residency enforcer logs but does not block (CMP-02..04) |
-| SIEM export | Tested | high-water mark advances only after delivery |
+| SIEM export | Tested | high-water mark advances only after delivery; `--protocol tls` verifies the SIEM certificate (udp/tcp stay plain); service overlay `docker-compose.siem.yml`, not yet run against a live SIEM |
 | Email phishing detector, threat feed, other unwired modules | Built, not wired | listed in the audit register for a finish-or-remove decision |
 | RL / autonomous destructive response | Not built, by decision | |
