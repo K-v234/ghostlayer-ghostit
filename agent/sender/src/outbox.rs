@@ -149,6 +149,7 @@ impl Outbox {
     fn open_inner(dir: &Path, boot_id: &str, floor: u64, mem_max: usize) -> std::io::Result<Outbox> {
         std::fs::create_dir_all(dir)?;
         let path = dir.join("outbox.log");
+        let _ = std::fs::remove_file(path.with_extension("tmp")); // left behind by a compaction that failed (for example on a full disk)
         let mut acked_hw: HashMap<String, u64> = HashMap::new();
         let mut lines = 0usize;
         let mut file_len = 0u64;
@@ -260,11 +261,16 @@ impl Outbox {
         drop(event);
         let mut line = to_line(&rec);
         line.push('\n');
-        g.file.write_all(line.as_bytes())?;
-        g.file_len += line.len() as u64;
-        if durable {
-            g.file.sync_data()?;
+        // A write or sync that fails (disk full, I/O error) must leave NO trace: a half-written line would be glued to the next record,
+        // and a record that was written but not synced would come back after a restart with a sequence number already reused.
+        // So on any failure the log is cut back to its length before this push, and the sequence number is not used.
+        let before = g.file_len;
+        let written = g.file.write_all(line.as_bytes()).and_then(|_| if durable { g.file.sync_data() } else { Ok(()) });
+        if let Err(e) = written {
+            let _ = g.file.set_len(before);
+            return Err(e);
         }
+        g.file_len += line.len() as u64;
         g.next_seq += 1;
         let seq = rec.seq;
         let sz = stored_size(&rec);
@@ -427,6 +433,9 @@ impl Outbox {
             f.get_ref().sync_all()?;
         }
         std::fs::rename(&tmp, &self.path)?;
+        if let Ok(d) = File::open(&self.dir) {
+            let _ = d.sync_all(); // make the rename itself durable
+        }
         g.file = OpenOptions::new().append(true).open(&self.path)?;
         g.file_len = new_len;
         g.cursor = new_cursor;
@@ -592,5 +601,47 @@ mod spill_tests {
         let before = ob.len();
         ob.push_with(ev(999), true).unwrap();
         assert_eq!(ob.len(), before + 1);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod failure_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ev(i: u64) -> Value { json!({"type": "t", "i": i}) }
+
+    #[test]
+    fn a_failed_write_leaves_the_outbox_unchanged_and_reuses_no_sequence_number() {
+        let d = tempfile::tempdir().unwrap();
+        let ob = Outbox::open(d.path(), "b1").unwrap();
+        // from now on the log file is /dev/full: every write fails with "no space left on device"
+        ob.inner.lock().unwrap().file = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        for durable in [true, false] {
+            let e = ob.push_with(ev(1), durable);
+            assert!(e.is_err(), "durable={durable}");
+        }
+        assert_eq!(ob.len(), 0);          // nothing is queued for an event that was never stored
+        assert_eq!(ob.live_bytes(), 0);
+    }
+
+    #[test]
+    fn after_a_failed_push_the_log_is_cut_back_so_the_next_record_is_not_glued_to_a_torn_line() {
+        let d = tempfile::tempdir().unwrap();
+        let ob = Outbox::open(d.path(), "b1").unwrap();
+        let s1 = ob.push_with(ev(1), true).unwrap();
+        // simulate a torn write by a failed push: partial bytes, then the cut-back that push_with performs
+        let path = d.path().join("outbox.log");
+        {
+            let mut g = ob.inner.lock().unwrap();
+            let before = g.file_len;
+            g.file.write_all(b"{\"boot\":\"b1\",\"seq\":2,\"tor").unwrap();
+            g.file.set_len(before).unwrap();
+        }
+        let s2 = ob.push_with(ev(2), true).unwrap();
+        assert_eq!(s2, s1 + 1);
+        drop(ob);
+        let again = Outbox::open(d.path(), "b2").unwrap();
+        assert_eq!(again.len(), 2, "both records survive a restart: {}", std::fs::read_to_string(&path).unwrap());
     }
 }

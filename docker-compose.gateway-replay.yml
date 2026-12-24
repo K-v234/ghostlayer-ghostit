@@ -1,0 +1,10 @@
+# REL-04: keep the gateway's replay window across restarts (gateway/src/main.rs, GHOST_GW_REPLAY_STATE).
+# Without it a restart forgets which sequences each endpoint already had acknowledged.
+# Needs the state directory to exist and be writable by the gateway user:  sudo mkdir -p /var/lib/ghostit/gateway
+# Add to the compose file list:  ... -f docker-compose.gateway-replay.yml   then recreate the gateway with the label-derived list.
+services:
+  gateway:
+    environment:
+      GHOST_GW_REPLAY_STATE: /var/lib/ghostit/gateway/replay.state
+    volumes:
+      - /var/lib/ghostit/gateway:/var/lib/ghostit/gateway

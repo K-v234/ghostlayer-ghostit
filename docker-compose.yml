@@ -81,7 +81,7 @@ services:
 
       test: ["CMD", "python3", "-c",
 
-             "import urllib.request; urllib.request.urlopen('http://localhost:8001/api/health')"]
+             "import urllib.request; urllib.request.urlopen('http://localhost:8001/api/ready')"]
 
       interval: 10s
 

@@ -56,6 +56,9 @@ except ImportError:
         init_tracing = lambda *a, **k: False
 init_tracing(app, "ghostit-dashboard-api")
 
+if not os.environ.get("GHOST_CORS_ORIGINS", "").strip():
+    import logging as _lg
+    _lg.getLogger(__name__).warning("GHOST_CORS_ORIGINS is not set: any website may call this API from a browser; set it to the dashboard origin")
 app.add_middleware(CORSMiddleware,
     allow_origins=[o.strip() for o in os.environ.get("GHOST_CORS_ORIGINS", "*").split(",") if o.strip()] or ["*"],   # set a comma list to restrict
     allow_methods=["*"], allow_headers=["*"],
@@ -68,6 +71,20 @@ app.add_middleware(CORSMiddleware,
 def health_check():
 
     return {"status": "ok"}
+
+
+@app.get("/api/ready")
+def readiness():
+    """Ready only when the data service this dashboard reads from answers. /api/health only says the process is up."""
+    import urllib.request as _ur
+    try:
+        with _ur.urlopen(PIPELINE_API.rstrip("/") + "/health", timeout=2) as r:
+            ok = 200 <= r.status < 300
+    except Exception as ex:
+        return JSONResponse({"status": "not_ready", "data_service": "unreachable"}, status_code=503)
+    if not ok:
+        return JSONResponse({"status": "not_ready", "data_service": "unhealthy"}, status_code=503)
+    return {"status": "ready", "data_service": "ok"}
 
 
 ALERT_TOKEN = os.environ.get("GHOST_ALERT_WEBHOOK_TOKEN", "")

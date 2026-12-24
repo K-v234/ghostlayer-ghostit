@@ -35,4 +35,4 @@ CMD ["python3", "detection/engine.py", \
      "--poll-interval", "3", \
      "--pipeline-host", "ghostit-sidestores", \
      "--pipeline-port", "9000", \
-     "--log-level", "DEBUG"]
+     "--log-level", "INFO"]

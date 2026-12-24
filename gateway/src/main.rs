@@ -344,23 +344,96 @@ pub struct Config {
     pub partitions: i32,
 }
 
+/// Saves the replay window if it changed since the last save: temporary file, flush to disk, rename, flush the directory.
+/// A crash between two saves loses at most the last second of windows; those batches can then be published twice (event ids are
+/// stable, so downstream drops the copy), never skipped.
+pub struct ReplaySaver {
+    path: Option<std::path::PathBuf>,
+    seen: Arc<Mutex<HashMap<String, (String, u64)>>>,
+    dirty: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl ReplaySaver {
+    pub fn persist(&self) -> std::io::Result<()> {
+        let Some(path) = &self.path else { return Ok(()) };
+        if !self.dirty.swap(false, Ordering::AcqRel) {
+            return Ok(());
+        }
+        let text: String = {
+            let seen = self.seen.lock().unwrap();
+            seen.iter()
+                .filter(|(k, (b, _))| !k.contains(['\t', '\n']) && !b.contains(['\t', '\n']))
+                .map(|(k, (b, n))| format!("{k}\t{b}\t{n}\n"))
+                .collect()
+        };
+        let r = (|| {
+            use std::io::Write;
+            let tmp = path.with_extension("tmp");
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, path)?;
+            if let Some(d) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                std::fs::File::open(d)?.sync_all()?;
+            }
+            Ok(())
+        })();
+        if r.is_err() {
+            self.dirty.store(true, Ordering::Release); // try again on the next tick
+        }
+        r
+    }
+}
+
 pub struct Gateway {
     publisher: Arc<dyn Publisher>,
     cfg: Config,
     /// "tenant/endpoint" -> (boot_id, highest durable sequence). One entry per endpoint.
-    seen: Mutex<HashMap<String, (String, u64)>>,
+    seen: Arc<Mutex<HashMap<String, (String, u64)>>>,
     /// One async lock per endpoint: serialises check -> publish -> advance so concurrent batches cannot both publish.
     endpoint_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     inflight: Semaphore,
     pub stats: Arc<Stats>,
     pub otel: Option<Arc<otel::Otel>>,
     revoked: Arc<revoked::Revocations>,
+    /// Where the replay window is saved so it survives a restart (None = memory only, as before).
+    replay_path: Option<std::path::PathBuf>,
+    replay_dirty: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Gateway {
     pub fn new(publisher: Arc<dyn Publisher>, cfg: Config) -> Self {
         let inflight = Semaphore::new(cfg.max_inflight);
-        Self { publisher, cfg, seen: Mutex::new(HashMap::new()), endpoint_locks: Mutex::new(HashMap::new()), inflight, stats: Arc::new(Stats::default()), otel: None, revoked: Arc::new(revoked::Revocations::none()) }
+        Self { publisher, cfg, seen: Arc::new(Mutex::new(HashMap::new())), endpoint_locks: Mutex::new(HashMap::new()), inflight, stats: Arc::new(Stats::default()), otel: None, revoked: Arc::new(revoked::Revocations::none()), replay_path: None, replay_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
+    }
+
+    /// Keep the replay window (per endpoint: boot id and highest durable sequence) in `path`. It is loaded now and saved by
+    /// a `ReplaySaver` (the server calls it every second). Without this, a gateway restart forgets every window and an agent that
+    /// re-sends a batch it had not seen acknowledged gets it published a second time.
+    pub fn with_replay_state(mut self, path: std::path::PathBuf) -> Self {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let mut seen = self.seen.lock().unwrap();
+                for l in text.lines() {
+                    let mut p = l.split('\t');
+                    if let (Some(k), Some(b), Some(n), None) = (p.next(), p.next(), p.next(), p.next()) {
+                        if let Ok(n) = n.parse::<u64>() {
+                            seen.insert(k.to_string(), (b.to_string(), n));
+                        }
+                    }
+                }
+                log(&format!("replay state loaded: {} endpoint(s) from {}", seen.len(), path.display()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log(&format!("replay state {} unreadable ({e}): starting empty", path.display())),
+        }
+        self.replay_path = Some(path);
+        self
+    }
+
+    /// A handle that saves the replay window; the server keeps one and calls `persist()` every second.
+    pub fn replay_saver(&self) -> ReplaySaver {
+        ReplaySaver { path: self.replay_path.clone(), seen: self.seen.clone(), dirty: self.replay_dirty.clone() }
     }
 
     pub fn with_otel(mut self, o: Option<Arc<otel::Otel>>) -> Self {
@@ -479,6 +552,7 @@ impl Gateway {
                 *entry = (boot.clone(), 0);
             }
             entry.1 = entry.1.max(max_seq);
+            self.replay_dirty.store(true, Ordering::Release);
         }
 
         self.stats.batches_ok.fetch_add(1, Ordering::Relaxed);
@@ -614,6 +688,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .with_otel(otel::Otel::from_env())
     .with_revocations(revoked::Revocations::from_env());
+    let gateway = match std::env::var("GHOST_GW_REPLAY_STATE").ok().filter(|p| !p.is_empty()) {
+        Some(p) => gateway.with_replay_state(std::path::PathBuf::from(p)),
+        None => {
+            log("GHOST_GW_REPLAY_STATE is not set: the replay window is kept in memory only and is lost on restart");
+            gateway
+        }
+    };
+    {
+        let g = gateway.replay_saver();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Err(e) = g.persist() {
+                    log(&format!("replay state not saved: {e}"));
+                }
+            }
+        });
+    }
     let stats = gateway.stats.clone();
     tokio::spawn(serve_metrics(env_or("GHOST_GW_METRICS_LISTEN", "0.0.0.0:9445".to_string()).parse()?, stats.clone()));
     tokio::spawn(async move {
@@ -706,6 +798,30 @@ mod tests {
                 self.dir.join("agents/customer-test-001__laptop-1.key"),
             )
         }
+    }
+
+    #[test]
+    fn replay_window_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("gw-replay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("replay.state");
+        let _ = std::fs::remove_file(&path);
+        let mk = || Gateway::new(Arc::new(MemPub::default()), Config { max_batch: 10, max_inflight: 4, partitions: 3 }).with_replay_state(path.clone());
+        let a = mk();
+        a.seen.lock().unwrap().insert("t1/ep1".into(), ("boot-9".into(), 42));
+        a.replay_dirty.store(true, Ordering::Release);
+        a.replay_saver().persist().unwrap();
+        let b = mk();
+        assert_eq!(b.seen.lock().unwrap().get("t1/ep1"), Some(&("boot-9".to_string(), 42)));
+        // nothing changed since: no rewrite needed
+        assert!(b.replay_saver().persist().is_ok());
+        // a damaged line is skipped, the good one is kept
+        std::fs::write(&path, "garbage\nt2/ep2\tboot-1\t7\nt3/ep3\tboot-1\tnotanumber\n").unwrap();
+        let c = mk();
+        let seen = c.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen.get("t2/ep2"), Some(&("boot-1".to_string(), 7)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[derive(Default)]

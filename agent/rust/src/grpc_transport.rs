@@ -42,7 +42,16 @@ pub fn start() -> Result<Arc<Outbox>> {
         let mut t = tokio::time::interval(Duration::from_millis(50));
         loop {
             t.tick().await;
-            let _ = ob.sync();
+            if let Err(e) = ob.sync() {
+                // Group commit failed (disk full or I/O error): the standard events in the page cache are not on disk. Say so, at most every 10 s.
+                use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+                static LAST: AtomicU64 = AtomicU64::new(0);
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                if now >= LAST.load(Relaxed) + 10 {
+                    LAST.store(now, Relaxed);
+                    tracing::error!(error = %e, "outbox sync failed: standard events may not be on disk");
+                }
+            }
         }
     });
     Ok(outbox)
@@ -51,8 +60,23 @@ pub fn start() -> Result<Arc<Outbox>> {
 /// Critical events are fsynced before this returns; standard events are group-committed.
 pub fn push(outbox: &Outbox, event: Value) {
     let critical = mapper::is_critical(&event);
-    if let Err(e) = tokio::task::block_in_place(|| outbox.push_with(event, critical)) {
-        tracing::error!(error = %e, "gRPC outbox write failed -- event lost");
+    // A critical event is tried a few times (a full disk is sometimes freed within seconds by log rotation); a failed attempt leaves
+    // the outbox unchanged, so retrying cannot duplicate it. Standard events get one try.
+    let attempts = if critical { 5 } else { 1 };
+    let mut last = None;
+    for n in 0..attempts {
+        match tokio::task::block_in_place(|| outbox.push_with(event.clone(), critical)) {
+            Ok(_) => return,
+            Err(e) => {
+                last = Some(e);
+                if n + 1 < attempts {
+                    std::thread::sleep(Duration::from_millis(200 * (n as u64 + 1)));
+                }
+            }
+        }
+    }
+    if let Some(e) = last {
+        tracing::error!(error = %e, critical, attempts, "gRPC outbox write failed -- event lost");
     }
 }
 

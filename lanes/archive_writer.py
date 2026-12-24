@@ -15,6 +15,11 @@ import time
 from collections import OrderedDict
 from datetime import datetime, timezone
 
+try:
+    from seen_journal import SeenJournal
+except ImportError:                      # imported as a package module
+    from lanes.seen_journal import SeenJournal
+
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -154,11 +159,15 @@ class SlotIdAllocator:
 
 
 class ArchiveWriter:
-    def __init__(self, consumer, root, sink, fallback_tenant="", clock=time.time, max_batch=2000, seen_cap=50000, max_age=0.0):
+    def __init__(self, consumer, root, sink, fallback_tenant="", clock=time.time, max_batch=2000, seen_cap=50000, max_age=0.0, journal=None):
         self.consumer, self.root, self.sink = consumer, root, sink
         self.fallback_tenant, self.clock, self.max_batch = fallback_tenant, clock, max_batch
         self._seen = OrderedDict()
         self._seen_cap = seen_cap
+        self._journal = SeenJournal(journal, seen_cap) if journal else None
+        if self._journal:
+            for i in self._journal.load():
+                self._seen[i] = True
         self.max_age = float(max_age)          # 0 = write every batch at once; > 0 = hold alerts up to this many seconds per file
         self._pending, self._pending_ids, self._first = [], set(), None
         self._ids = SlotIdAllocator(SLOT_ALERT)
@@ -227,6 +236,8 @@ class ArchiveWriter:
         events = [self._event(a, now) for a in alerts]
         path = self._path(now)
         write_parquet(events, path)                     # durable copy first; failure -> no commit -> redelivery
+        if self._journal:
+            self._journal.append(sorted(ids))           # durable before the offset commit
         self._pending, self._pending_ids, self._first = [], set(), None
         for aid in ids:
             self._seen[aid] = True
@@ -273,7 +284,8 @@ def main():
                   "auto.offset.reset": os.environ.get("GHOST_ARCHIVE_OFFSET_RESET", "latest"),
                   "max.poll.interval.ms": 900000})
     c.subscribe([topic], on_assign=lambda _c, parts: log.info("assigned partitions %s", [p.partition for p in parts]))
-    w = ArchiveWriter(c, root, event_sink, fallback, max_age=float(os.environ.get("GHOST_ARCHIVE_ALERT_MAX_AGE", "10")))
+    w = ArchiveWriter(c, root, event_sink, fallback, max_age=float(os.environ.get("GHOST_ARCHIVE_ALERT_MAX_AGE", "10")),
+                      journal=os.environ.get("GHOST_ARCHIVE_SEEN_FILE") or os.path.join(root, ".seen_alerts"))
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))

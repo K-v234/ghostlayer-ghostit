@@ -66,8 +66,8 @@ def filled():
         t = e._ransomware.trackers[f]
         t.ema, t.var, t.n = 1.5 + i, 0.25 * (i + 1), 10 + i
     e.chain_tracker.chains["aaaa"] = chain("aaaa", NOW - 30, KillChainStage.COMMAND_CONTROL)
-    e._pid_comm_cache.update({30: "bash", 10: "sshd", 20: "python3"})
-    e._t1110_failures["10.0.0.9"] = [NOW - 5, NOW - 3]
+    e._pid_comm_cache.update({("t", "m", "b", 30): "bash", ("t", "m", "b", 10): "sshd", ("t", "m", "b", 20): "python3"})
+    e._t1110_failures[("t", "m", "10.0.0.9")] = [NOW - 5, NOW - 3]
     return e
 
 
@@ -91,8 +91,8 @@ class RoundTrip(unittest.TestCase):
         ch = b.chain_tracker.chains["aaaa"]
         self.assertEqual(ch.events[0].stage, KillChainStage.COMMAND_CONTROL)
         self.assertIsInstance(ch.events[0].stage, KillChainStage)
-        self.assertEqual(list(b._pid_comm_cache.items()), [(30, "bash"), (10, "sshd"), (20, "python3")])
-        self.assertEqual(b._t1110_failures, {"10.0.0.9": [NOW - 5, NOW - 3]})
+        self.assertEqual(list(b._pid_comm_cache.items()), [(("t", "m", "b", 30), "bash"), (("t", "m", "b", 10), "sshd"), (("t", "m", "b", 20), "python3")])
+        self.assertEqual(b._t1110_failures, {("t", "m", "10.0.0.9"): [NOW - 5, NOW - 3]})
 
     def test_untouched_trackers_are_not_saved(self):
         e = engine()
@@ -137,7 +137,7 @@ class Staleness(unittest.TestCase):
         b = engine()
         b._PID_CACHE_MAX = 10
         make(b, store)[0].load()
-        self.assertEqual(list(b._pid_comm_cache), list(range(40, 50)))
+        self.assertEqual(list(b._pid_comm_cache), [("", "", "", n) for n in range(40, 50)])
 
 
 class Saving(unittest.TestCase):
@@ -236,9 +236,9 @@ class BadData(unittest.TestCase):
         res = make(b, store)[0].load()
         self.assertEqual(res["ransomware"], 1)
         self.assertEqual(list(b.chain_tracker.chains), ["ok"])
-        self.assertEqual(b._pid_comm_cache, {1: "a", 4: "d"})
-        self.assertEqual(b._t1110_failures, {"1.1.1.1": [1.0, 3.0]})
-        self.assertFalse(any(math.isnan(v) for v in b._t1110_failures["1.1.1.1"]))
+        self.assertEqual(b._pid_comm_cache, {("", "", "", 1): "a", ("", "", "", 4): "d"})   # old format loads with no owner
+        self.assertEqual(b._t1110_failures, {("", "", "1.1.1.1"): [1.0, 3.0]})
+        self.assertFalse(any(math.isnan(v) for v in b._t1110_failures[("", "", "1.1.1.1")]))
 
 
 def chain_dict_ok(cid, ts):
@@ -260,7 +260,7 @@ class RealStore(unittest.TestCase):
         b = engine()
         res = ck.Checkpointer(b, store=detector_state, clock=lambda: NOW).load()
         self.assertEqual(res["pid_comm"], 3)
-        self.assertEqual(list(b._pid_comm_cache), [30, 10, 20])
+        self.assertEqual(list(b._pid_comm_cache), [("t", "m", "b", 30), ("t", "m", "b", 10), ("t", "m", "b", 20)])
         self.assertEqual(res["chains"], 1)
         if ghostit_db._pool is not None:
             ghostit_db._pool.close()

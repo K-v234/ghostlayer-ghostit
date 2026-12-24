@@ -1,0 +1,95 @@
+name: Security checks
+
+# Reports first, blocks later: the scanners below are advisory (continue-on-error) until their first findings are triaged.
+# The compose syntax check blocks, because a broken overlay breaks a deploy.
+on:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compose-syntax:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install pyyaml
+      - name: Every compose file parses and has a services map
+        run: |
+          python3 - <<'PY'
+          import glob, sys, yaml
+          class L(yaml.SafeLoader): pass
+          # compose-only tags such as !override and !reset are not plain YAML: read them as their value
+          L.add_multi_constructor("!", lambda l, suf, n: l.construct_mapping(n) if isinstance(n, yaml.MappingNode) else (l.construct_sequence(n) if isinstance(n, yaml.SequenceNode) else l.construct_scalar(n)))
+          bad = 0
+          for f in sorted(glob.glob("docker-compose*.yml")):
+              try:
+                  d = yaml.load(open(f), Loader=L) or {}
+                  if not isinstance(d.get("services", {}), dict):
+                      raise ValueError("services is not a map")
+              except Exception as e:
+                  print("BAD", f, e); bad += 1
+          sys.exit(1 if bad else 0)
+          PY
+
+  python-static:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install bandit pip-audit
+      - name: Static analysis (medium severity and up)
+        run: bandit -r . -x ./tests,./node_modules,./dashboard/node_modules -ll -q
+      - name: Dependency audit
+        run: pip-audit -r requirements-ci.txt
+
+  rust-audit:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo install cargo-audit --locked
+      - name: Audit every lockfile
+        run: |
+          for d in gateway agent/sender agent/control agent/rust pqcrypto; do
+            (cd "$d" && cargo audit) || echo "findings in $d"
+          done
+
+  dashboard-audit:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cd dashboard
+          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+          npm audit --omit=dev
+
+  secret-scan:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Scan the history for secrets
+        run: |
+          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar -xz gitleaks
+          ./gitleaks detect --source . --redact --no-banner || echo "findings: the revoked key e5fc... is expected in history"
+
+  container-scan:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and scan the detection image
+        run: |
+          docker build -f docker/Dockerfile.detection -t ghostit-detection:scan .
+          curl -sSfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin v0.50.1
+          trivy image --severity HIGH,CRITICAL --exit-code 0 ghostit-detection:scan

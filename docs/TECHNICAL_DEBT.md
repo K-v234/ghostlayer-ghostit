@@ -1,6 +1,8 @@
 
 # Ghost IT — Technical Debt Register
 
+> Re-checked 24 Dec 2026 (DOC-02). Changed rows: T1110 (built), JA4 (partly built). `EmailPhishingDetector` and the other unwired modules are listed in the audit register as decisions for the owner (finish or remove).
+
 
 
 Real, honest list of known gaps and deferred work, each with why it's
@@ -21,13 +23,13 @@ forgotten.
 
 |---|---|---|
 
-| JA4Fingerprinter (C14) | Needs raw TLS ClientHello byte capture -- no eBPF hook exists for this yet, and TLS record-layer parsing under the verifier's constraints is genuinely harder than DNS wire format was. Comparable in size to the DNS capture project, likely larger. | Real customer need for TLS-based C2 detection, or a dedicated session with fresh attention for the eBPF work |
+| JA4Fingerprinter (C14) | **Partly built (24 Dec 2026):** the eBPF ClientHello struct (agent/ebpf/src/ghost_agent.h) and the Rust reader (agent/rust/src/events.rs) exist and `_ja4.analyze` is called in the engine; not proven live end to end. Original note: needed raw TLS ClientHello byte capture, and TLS record-layer parsing under the verifier's constraints is genuinely harder than DNS wire format was. Comparable in size to the DNS capture project, likely larger. | Real customer need for TLS-based C2 detection, or a dedicated session with fresh attention for the eBPF work |
 
 | EmailPhishingDetector (C14) | Needs a full parsed email object (headers, body, attachments) -- requires mail server or email-client-level integration, a completely different data source than endpoint syscall telemetry. | Real customer need, or a decision to add mail-gateway integration as a product feature |
 
 | T1105 Ingress Tool Transfer (MITRE gap) | Needs a `url` field -- confirmed absent from the entire event schema and Rust agent capture. | Same eBPF work as JA4/DoH's payload-capture needs -- could potentially piggyback on future network-payload capture work |
 
-| T1110 Brute Force (MITRE gap) | Needs cross-event failure-count tracking (stateful, like IdentityDetector's `_last_login` dict) -- not built. | Real, contained addition -- lower effort than the above two, worth prioritizing first when this list gets picked up |
+| T1110 Brute Force (MITRE gap) | **Built.** `detection/engine.py` counts auth_failure events per (tenant, machine, source) in a rolling window (`check_t1110_brute_force`), and the counters survive restarts through the checkpoint. | Closed |
 
 
 

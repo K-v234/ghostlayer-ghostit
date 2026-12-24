@@ -23,6 +23,8 @@ pub struct Stats {
     pub failed: u64,
     pub oversize: bool,
     pub collapsed: u64,
+    /// The connection was dropped because a key is configured and the first line did not match it.
+    pub unauthenticated: bool,
 }
 
 
@@ -196,9 +198,15 @@ fn push(outbox: &Outbox, ev: Value, st: &mut Stats) {
     }
 }
 
-/// Reads one connection to the end. The first line is the legacy API-key line
-/// (anything not starting with '{') and is discarded; loopback is the trust boundary.
+/// Reads one connection to the end. The first line is the API-key line sent by the Windows agent (anything not starting with '{').
+/// When GHOST_SIDECAR_KEY is set, that line must equal it, or the connection is dropped before any event is read; without it, the line is
+/// discarded and loopback is the only trust boundary (any local process could then inject events).
 pub async fn handle_conn<R: AsyncRead + Unpin>(r: R, outbox: &Outbox) -> Stats {
+    let key = std::env::var("GHOST_SIDECAR_KEY").ok().filter(|k| !k.is_empty());
+    handle_conn_keyed(r, outbox, key.as_deref()).await
+}
+
+pub async fn handle_conn_keyed<R: AsyncRead + Unpin>(r: R, outbox: &Outbox, key: Option<&str>) -> Stats {
     let mut rd = BufReader::new(r);
     let mut st = Stats::default();
     let mut collapser = Collapser::from_env();
@@ -223,6 +231,15 @@ pub async fn handle_conn<R: AsyncRead + Unpin>(r: R, outbox: &Outbox) -> Stats {
         }
         if first {
             first = false;
+            if let Some(k) = key {
+                // Constant-time comparison; an event line (starts with '{') in place of the key is also a failure.
+                let ok = line.len() == k.len() && line.bytes().zip(k.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+                if !ok {
+                    st.unauthenticated = true;
+                    break;
+                }
+                continue;
+            }
             if !line.starts_with('{') {
                 continue;
             }
@@ -299,8 +316,25 @@ mod tests {
         let ob = Outbox::open(dir.path(), "win-test").unwrap();
         let data = b"some-api-key\n{\"ts\":1790000000000000000,\"type\":\"net_connect\",\"pid\":9,\"daddr\":\"10.0.0.1\",\"dport\":443}\n{\"type\":\"heartbeat\",\"ts\":2}\nbroken\n\n{\"ts\":1790000000000000001,\"type\":\"file_write\",\"priority\":\"critical\"}\n";
         let st = handle_conn(&data[..], &ob).await;
-        assert_eq!(st, Stats { accepted: 2, heartbeats: 1, invalid: 1, failed: 0, oversize: false, collapsed: 0 });
+        assert_eq!(st, Stats { accepted: 2, heartbeats: 1, invalid: 1, failed: 0, oversize: false, collapsed: 0, unauthenticated: false });
         assert_eq!(ob.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn with_a_key_configured_a_wrong_or_missing_key_line_drops_the_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let ob = Outbox::open(dir.path(), "win-test").unwrap();
+        let ev = "{\"ts\":1790000000000000000,\"type\":\"process_exit\",\"pid\":1}\n";
+        for first in ["wrong-key\n", ""] {
+            let data = format!("{first}{ev}");
+            let st = handle_conn_keyed(data.as_bytes(), &ob, Some("s3cret")).await;
+            assert!(st.unauthenticated && st.accepted == 0, "{first:?}");
+        }
+        assert_eq!(ob.len(), 0); // nothing from an unauthenticated peer reached the outbox
+        let good = format!("s3cret\n{ev}");
+        let st = handle_conn_keyed(good.as_bytes(), &ob, Some("s3cret")).await;
+        assert!(!st.unauthenticated && st.accepted == 1);
+        assert_eq!(ob.len(), 1);
     }
 
     #[tokio::test]
