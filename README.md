@@ -7,7 +7,7 @@ Built by **Ghost Layer Technologies**, Chennai, India, for Indian small and mid-
 
 1. An **eBPF agent** (Rust userspace, C kernel probes) watches processes, files, sockets and kernel integrity on the endpoint.
 2. Events are written to a **durable, sequence-indexed outbox** and delivered over **mutual-TLS gRPC** to a **gateway**. The gateway acknowledges only after the broker confirms the write.
-3. A **replicated log (Redpanda)** feeds independent consumers ("lanes"): storage, a ransomware lane that never sheds load, raw Parquet archive, alert enrichment.
+3. A **log (Redpanda; a single node in the lab, replication is a deployment choice)** feeds independent consumers ("lanes"): storage, a ransomware lane that never sheds load, raw Parquet archive, alert enrichment.
 4. A **detection engine** applies deterministic rules, behavioural models and dedicated detectors. A separate **decision layer** (never the detectors) chooses the response.
 5. A **control plane** sends **signed, expiring, idempotent commands** back to agents. **GCRF** performs bounded, reversible self-healing with proof-carrying "capsules".
 6. **Deception** (canaries, honeypots, moving-target defence) and a **React operator console** ("Ghost Command") sit on top.

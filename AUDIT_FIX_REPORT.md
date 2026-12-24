@@ -257,3 +257,17 @@ Tests: py_compile OK on server.py, ghostcore.py, safe_input.py, test_access.py, 
 | 24 | Broker cert lifetime | FIXED | docs/KAFKA_TLS_ROTATION.md | Doc states 365 d (pki.sh) vs 730 d default (rotate script). |
 
 Tests: tests/ are live-stack scripts; `pytest -x tests` fails immediately on a network call (no stack here), so no test suite passed. Verified instead: py_compile on changed Python, bash -n on changed shell, check_runbooks.py (40/40), auth_watcher fail-closed run.
+
+## Status update, 24 Dec 2026 (DOC-04): owner-pending items re-checked against the code
+
+Only the items below changed state. Every other NEEDS-OWNER line above is still open; each is a design or release decision, not a code gap.
+
+| Earlier item | State now | Evidence |
+|---|---|---|
+| Detection #18 JA4 DB not in container | FIXED | docker/Dockerfile.detection copies data/ja4_hashes and sets GHOST_JA4_DB |
+| Detection #29 Dockerfile `--log-level DEBUG` | FIXED | the image now starts with INFO; use a compose `command` override to debug |
+| Detection #27 old default key | key revoked; value remains only in git history (history deliberately not rewritten) | |
+| #33 runtime data committed | PARTLY FIXED | data/baselines untracked (PR #81); data/models, model_keys and ja4_hashes stay tracked on purpose (shipped content) |
+| README "replicated log" | FIXED | wording now says single node in the lab |
+| Detection #24 incident buckets ignore tenant | still open | needs a RawAlert schema change |
+| Pid-keyed detector state across endpoints | FIXED | detection/engine.py `_scope`, identity and memory-exploit detectors, tests in detection/test_scoped_state.py |
