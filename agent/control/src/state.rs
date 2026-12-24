@@ -20,11 +20,36 @@ fn private(o: &mut OpenOptions) -> &mut OpenOptions {
 }
 
 const KEEP: usize = 10_000;
-const POLICY_FLOOR_KEY: &str = "__policy_floor";
+/// Older agents kept the policy floor as a line of this log, where compaction could drop it. It is still READ (and moved to its own
+/// file) so an upgrade never lowers a floor.
+const LEGACY_POLICY_FLOOR_KEY: &str = "__policy_floor";
+/// Marker outcome written BEFORE an action starts. A log that ends with this marker for a command means the agent stopped between starting
+/// the action and recording its result: the action may or may not have happened.
+pub const EXECUTING: i32 = -1;
+
+/// Write a small state file so that a crash or full disk can never leave a half-written or missing file in its place: write a temporary
+/// file, flush it to disk, rename it over the old one, then flush the directory. Fails (never silently succeeds) when any step fails.
+pub fn write_durable(path: &Path, text: &str) -> io::Result<()> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    {
+        let mut f = private(OpenOptions::new().create(true).write(true).truncate(true)).open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    Ok(())
+}
 
 pub struct Executed {
     path: PathBuf,
     map: HashMap<String, (i32, String)>,
+    floor_path: PathBuf,
+    floor: i64,
+    floor_problem: Option<String>,
 }
 
 fn open_append(path: &Path) -> io::Result<File> {
@@ -61,29 +86,63 @@ impl Executed {
                 }
             }
         }
-        Ok(Self { path: path.to_path_buf(), map })
+        // The policy floor has its own file: it must outlive the compaction of the log above. A floor file that exists but cannot be
+        // read is NOT zero: it is reported through floor_problem() and the agent then refuses to run commands.
+        let floor_path = path.with_file_name("policy_floor");
+        let legacy = map.get(LEGACY_POLICY_FLOOR_KEY).map(|(o, _)| *o as i64).unwrap_or(0);
+        let (mut floor, mut floor_problem) = (0i64, None::<String>);
+        match fs::read_to_string(&floor_path) {
+            Ok(t) => match t.trim().parse::<i64>() {
+                Ok(v) if v >= 0 => floor = v,
+                _ => floor_problem = Some(format!("{} is corrupt: refusing to guess a floor", floor_path.display())),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => floor_problem = Some(format!("cannot read {}: {e}", floor_path.display())),
+        }
+        let me = Self { path: path.to_path_buf(), map, floor_path, floor: floor.max(legacy), floor_problem };
+        if me.floor_problem.is_none() && legacy > floor {
+            let _ = write_durable(&me.floor_path, &me.floor.to_string()); // move an old in-log floor to its own file; the in-memory value holds either way
+        }
+        Ok(me)
     }
 
+    /// Any entry for this command, including an unfinished one.
     pub fn contains(&self, id: &str) -> bool {
         self.map.contains_key(id)
     }
 
+    /// The final stored outcome of a command (never the unfinished marker).
     pub fn get(&self, id: &str) -> Option<&(i32, String)> {
-        self.map.get(id)
+        self.map.get(id).filter(|(o, _)| *o != EXECUTING)
     }
 
-    /// Highest policy version of any command this agent has executed (0 if none). Kept in the same durable log.
+    /// True when the log shows the action was started and no result was ever recorded (the agent stopped in between).
+    pub fn interrupted(&self, id: &str) -> bool {
+        matches!(self.map.get(id), Some((o, _)) if *o == EXECUTING)
+    }
+
+    /// Record, durably, that the action is about to start. If this fails the action must NOT run.
+    pub fn begin(&mut self, id: &str) -> io::Result<()> {
+        self.record(id, EXECUTING, "{}")
+    }
+
+    /// Highest policy version of any command this agent has executed (0 if none).
     pub fn policy_floor(&self) -> i64 {
-        self.map.get(POLICY_FLOOR_KEY).map(|(o, _)| *o as i64).unwrap_or(0)
+        self.floor
     }
 
-    /// Raise the floor (never lower it). A command signed under an older policy than one already executed is then refused.
+    /// Set when the floor file exists but cannot be trusted. While set, no command may run.
+    pub fn floor_problem(&self) -> Option<&str> {
+        self.floor_problem.as_deref()
+    }
+
+    /// Raise the floor (never lower it), durably. Fails when it cannot be stored, and the caller must then not run the command.
     pub fn raise_policy_floor(&mut self, v: i64) -> io::Result<()> {
-        if v > self.policy_floor() && v <= i32::MAX as i64 {
-            self.record(POLICY_FLOOR_KEY, v as i32, "{}")
-        } else {
-            Ok(())
+        if v > self.floor {
+            write_durable(&self.floor_path, &v.to_string())?;
+            self.floor = v;
         }
+        Ok(())
     }
 
     /// Durable before it returns: a crash after this point can never lead to a second execution.
