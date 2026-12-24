@@ -52,8 +52,8 @@ IMPOSSIBLE_TRAVEL_MIN_SEC = 60
 class IdentityDetector:
     def __init__(self):
         # Real, per-uid state: last seen (timestamp, source_ip)
-        self._last_login: dict[tuple, tuple[float, str]] = {}   # (machine_id, uid) -> (ts, ip)
-        self._recent_shell: dict[tuple, float] = {}              # (machine_id, pid, program) -> ts, see check_pass_the_hash
+        self._last_login: dict[tuple, tuple[float, str]] = {}   # (tenant, machine_id, uid) -> (ts, ip)
+        self._recent_shell: dict[tuple, float] = {}              # (tenant, machine_id, boot, pid, program) -> ts, see check_pass_the_hash
         self.suppressed: dict[str, int] = {}                     # automation entry id -> alerts skipped (audit trail)
 
     def check_pass_the_hash(self, event: dict) -> Optional[IdentityAlert]:
@@ -111,7 +111,7 @@ class IdentityDetector:
         # The agent records each exec ATTEMPT, so a program looked up along PATH produces one event per directory tried
         # (/usr/local/sbin/bash, /usr/local/bin/bash, ... only one exists). One process starting one program is one finding.
         now = time.time()
-        rkey = (event.get("machine_id") or "", event.get("pid"), comm)
+        rkey = (event.get("customer_id") or "", event.get("machine_id") or "", event.get("boot_id") or "", event.get("pid"), comm)
         prev = self._recent_shell.get(rkey)
         self._recent_shell[rkey] = now
         if len(self._recent_shell) > 4096:
@@ -146,7 +146,7 @@ class IdentityDetector:
             return None
 
         now = time.time()
-        lkey = (event.get("machine_id") or "", uid)
+        lkey = (event.get("customer_id") or "", event.get("machine_id") or "", uid)
         prev = self._last_login.get(lkey)
         self._last_login[lkey] = (now, src_ip)
 
