@@ -110,6 +110,38 @@ def approve(rid, who):
                          "WHERE recovery_id = %s AND state = 'awaiting_approval'", (who, rid)).rowcount == 1
 
 
+def approve_by_operator(rid, username):
+    """The command-line path of the two-person rule (the dashboard has the same rule in dashboard/api/ghostcore.py). A free-text name is
+    no longer enough: `username` must be an active platform operator. The first operator opens a pending approval; a DIFFERENT operator
+    with approvals:decide completes it and only then does the repair become 'approved'. Returns (status, text) where status is
+    'first', 'approved' or 'refused'. The database refuses decided_by = requested_by on its own as well."""
+    import repair_approval as RA
+    import identity
+    name = (username or "").strip()
+    if not name:
+        return "refused", "an approval must name its approver"
+    with _c() as c:
+        row = c.execute("SELECT tenant_id, state FROM gcrf_recoveries WHERE recovery_id = %s FOR UPDATE", (rid,)).fetchone()
+        if not row or row["state"] != "awaiting_approval":
+            return "refused", "this repair is not awaiting approval"
+        u = c.execute("SELECT user_id, username FROM users WHERE username = %s AND tenant_id IS NULL AND status = 'active'", (name,)).fetchone()
+        if not u:
+            return "refused", "%s is not an active platform operator" % name
+        if "approvals:decide" not in identity.permissions_of(c, u["user_id"]):
+            return "refused", "%s lacks the approvals:decide permission" % name
+        try:
+            pend = RA.pending(c, rid)
+            if pend is None:
+                RA.first_approval(c, row["tenant_id"], rid, u["user_id"])
+                return "first", "first approval recorded; a different platform operator with approvals:decide must approve as well"
+            RA.second_approval(c, pend["approval_id"], u["user_id"], perms=identity.permissions_of)
+        except ValueError as ex:
+            return "refused", str(ex)
+        who = "%s + %s" % (pend["requested_by_name"], name)
+        c.execute("UPDATE gcrf_recoveries SET state = 'approved', approved_by = %s WHERE recovery_id = %s AND state = 'awaiting_approval'", (who, rid))
+        return "approved", "approved by %s" % who
+
+
 def approved_recoveries():
     with _c() as c:
         return c.execute("SELECT * FROM gcrf_recoveries WHERE state = 'approved' ORDER BY started_at").fetchall()
