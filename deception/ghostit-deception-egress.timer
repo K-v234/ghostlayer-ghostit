@@ -1,0 +1,10 @@
+[Unit]
+Description=Re-apply the Ghost IT deception egress filter (survives Docker restarts and a network created later)
+
+[Timer]
+OnBootSec=30
+OnUnitActiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target
