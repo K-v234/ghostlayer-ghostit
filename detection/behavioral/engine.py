@@ -101,6 +101,7 @@ class BehavioralAIEngine:
 
         # Shared Isolation Forest (global model)
         self._iso_forest = GhostIsolationForest()
+        self.stats_unlearned = 0   # AI-04: alerted windows kept out of training
 
         log.info("C2 Behavioral AI Engine initialized")
         # C2: Start cross-entity auditor (60s interval)
@@ -202,9 +203,6 @@ class BehavioralAIEngine:
                 self._forward(alert)
                 return alert
 
-        # Add to Isolation Forest training buffer
-        self._iso_forest.add_sample(fv)
-
         # Combined anomaly score
         combined_score = baseline.anomaly_score(fv)
         iso_score      = self._iso_forest.score_primary(fv)
@@ -219,13 +217,19 @@ class BehavioralAIEngine:
         # C2: Cross-entity audit — record this entity's score
         cross_entity_auditor.record(entity_id, final_score)
 
-        # C2: PSI drift — record feature vector sample
-        psi_detector.add_sample([float(fv.get(n, 0.0) or 0.0) for n in BEHAVIORAL_FEATURES])
+        # AI-04: a window that is itself an alert is never learned from. Without a reviewed benign verdict it could be an
+        # attacker teaching the model that the attack is normal. Only windows below the alert threshold feed the forest,
+        # the drift statistics and the entity baseline; an alerted window gets its z-scores read without changing the baseline.
+        anomalous = final_score >= ANOMALY_SCORE_ALERT
+        if anomalous:
+            self.stats_unlearned += 1
+            z_scores = {f: baseline.trackers[f].peek(v) for f, v in fv.items() if f in baseline.trackers}
+        else:
+            self._iso_forest.add_sample(fv)
+            psi_detector.add_sample([float(fv.get(n, 0.0) or 0.0) for n in BEHAVIORAL_FEATURES])
+            z_scores = baseline.update(fv)
 
-        # Update baseline
-        z_scores = baseline.update(fv)
-
-        if final_score < ANOMALY_SCORE_ALERT:
+        if not anomalous:
             return None
 
         # Find top anomalous features
