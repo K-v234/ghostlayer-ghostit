@@ -37,7 +37,7 @@ $serialFile = Join-Path $root "release_serial.txt"
 $newSerial = $null
 if ($Manifest -ne "" -or $Bundle -ne "") {
     if ($Manifest -eq "" -or $Bundle -eq "") { throw "give both -Manifest and -Bundle" }
-    if (-not (Test-Path $anchor)) { throw "no release anchor at $anchor: cannot verify a signed release" }
+    if (-not (Test-Path $anchor)) { throw "no release anchor at ${anchor}: cannot verify a signed release" }
     $pki = Join-Path $dir "ghostit-pki.exe"
     if (-not (Test-Path $pki)) { throw "ghostit-pki.exe not found at $pki" }
     $min = 0
