@@ -122,6 +122,18 @@ class IncidentBucket:
             sources=list(src),summary=" | ".join(parts),closed=False)
 
 
+def _tenant_of(alert) -> str:
+    """The customer an alert belongs to (raw_json carries customer_id); "" when it names none. Incidents are never merged across tenants."""
+    d = alert.raw_json
+    if isinstance(d, (str, bytes)):
+        try:
+            d = json.loads(d)
+        except ValueError:
+            d = {}
+    v = d.get("customer_id") if isinstance(d, dict) else None
+    return v if isinstance(v, str) else ""
+
+
 class AlertCorrelator:
     def __init__(self, store=None):
         self._store = store or IncidentStore()
@@ -150,7 +162,7 @@ class AlertCorrelator:
         if should_suppress(alert): return None
         tag = map_alert(source=alert.source,reason=alert.reason,comm=alert.comm,event_type=alert.event_type)
         window = select_window(tag)
-        key = (alert.host,tag.tactic_id)
+        key = (alert.host,tag.tactic_id,_tenant_of(alert))   # tenant is part of the key: two customers can both have a host called "laptop-1"
         with self._lock:
             bucket = self._find_or_create(key,alert.ts,window,tag)
             bucket.add_alert(alert)
