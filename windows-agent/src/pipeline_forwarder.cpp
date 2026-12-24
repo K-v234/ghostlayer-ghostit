@@ -114,10 +114,12 @@ PipelineForwarder::~PipelineForwarder()
 bool PipelineForwarder::start()
 {
     connect_with_backoff();
-    if (connected_) {
-        flush_offline_buffer();
-    }
     running_ = true;
+    // The ack reader must run before the first flush: a flush in acknowledged mode waits for confirmations.
+    ack_thread_ = std::thread(&PipelineForwarder::ack_loop, this);
+    if (connected_ && has_buffered_events()) {
+        flush_offline_buffer();   // also picks up a half-finished flush left by a crash
+    }
     heartbeat_thread_ = std::thread(&PipelineForwarder::heartbeat_loop, this);
     std::cout << "[GhostIT C9] PipelineForwarder started → "
               << host_ << ":" << port_ << "\n";
@@ -130,20 +132,20 @@ void PipelineForwarder::stop()
     if (heartbeat_thread_.joinable()) {
         heartbeat_thread_.join();
     }
-    tcp_disconnect();
+    if (ack_thread_.joinable()) {
+        ack_thread_.join();
+    }
+    tcp_disconnect();   // events not yet confirmed go to the offline buffer and are replayed after the next start
     std::cout << "[GhostIT C9] PipelineForwarder stopped.\n";
 }
 
 bool PipelineForwarder::send_event(const std::string& json_event)
 {
-    if (is_connected()) {
-        if (tcp_send(json_event + "\n")) {
-            return true;
-        }
-        connected_ = false;
-        std::cerr << "[GhostIT C9] Send failed — buffering to disk.\n";
+    switch (send_tracked(json_event)) {
+        case Sent::Yes:  return true;
+        case Sent::Held: return false;   // already in the offline buffer together with the other unconfirmed events
+        case Sent::No:   break;
     }
-
     // Never reconnect here. This runs on the single ETW worker thread; a reconnect with backoff blocked it for
     // up to a minute per event while the sidecar was down (live test: 572 events parsed, 2 forwarded). The
     // heartbeat thread owns reconnecting and flushing the offline buffer; here the event only goes to disk.
@@ -174,7 +176,7 @@ int PipelineForwarder::missed_heartbeats() const
 
 bool PipelineForwarder::tcp_connect()
 {
-    tcp_disconnect();
+    tcp_disconnect();   // closes any old socket and writes events it never confirmed to the offline buffer
 
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
@@ -204,10 +206,8 @@ bool PipelineForwarder::tcp_connect()
         return false;
     }
 
-    {
-        std::lock_guard<std::mutex> lk(socket_mutex_);
-        socket_fd_ = fd;
-    }
+    // Until this function finishes the socket is only known here (socket_fd_ is still -1, connected_ false), so no other thread
+    // can send on it.
     {
         std::string auth_line = api_key_ + "\n";
         int sent = ::send(fd, auth_line.c_str(), (int)auth_line.size(), 0);
@@ -217,23 +217,216 @@ bool PipelineForwarder::tcp_connect()
             return false;
         }
     }
-    connected_  = true;
+
+    // Ask for acknowledged delivery. A sidecar that does not know the protocol counts #HELLO as one bad line and stays silent; after
+    // ACK_HANDSHAKE_MS the connection then works exactly as before. A sidecar that closes the connection (for example a wrong key)
+    // shows up here as a closed socket instead of looking connected.
+    bool ack = false;
+    if (::send(fd, ghost_ack::HELLO_LINE, (int)std::strlen(ghost_ack::HELLO_LINE), 0) > 0) {
+        ghost_ack::LineSplitter split(256);
+        std::vector<std::string> lines;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ACK_HANDSHAKE_MS);
+        while (!ack && std::chrono::steady_clock::now() < deadline) {
+            fd_set rs;
+            FD_ZERO(&rs);
+            FD_SET(static_cast<SOCKET>(fd), &rs);
+            timeval wait { 0, 100000 };
+            if (::select(0, &rs, nullptr, nullptr, &wait) <= 0) continue;
+            char b[512];
+            int n = ::recv(fd, b, sizeof(b), 0);
+            if (n <= 0) {
+                std::cerr << "[GhostIT C9] sidecar closed the connection during the handshake\n";
+                closesocket(fd);
+                return false;
+            }
+            split.feed(b, static_cast<size_t>(n), lines);
+            for (const auto& l : lines) if (ghost_ack::is_ready(l)) ack = true;
+            lines.clear();
+        }
+    } else {
+        std::cerr << "[GhostIT C9] Failed to send hello -- connection unusable\n";
+        closesocket(fd);
+        return false;
+    }
+
+    {
+        std::lock_guard<std::mutex> ak(ack_mutex_);
+        {
+            std::lock_guard<std::mutex> lk(socket_mutex_);
+            socket_fd_ = fd;
+        }
+        window_.reset();
+        rx_split_.clear();
+        ack_mode_  = ack;
+        connected_ = true;
+    }
     missed_hb_  = 0;
     backoff_ms_ = BACKOFF_BASE_MS;
 
     std::cout << "[GhostIT C9] Connected to pipeline at "
-              << host_ << ":" << port_ << "\n";
+              << host_ << ":" << port_
+              << (ack ? " (delivery is acknowledged)\n" : " (sidecar does not acknowledge: send-and-forget)\n");
     return true;
+}
+
+// Closes the socket and returns the events the sidecar never confirmed, oldest first. Caller holds ack_mutex_.
+std::vector<std::string> PipelineForwarder::teardown_locked()
+{
+    {
+        std::lock_guard<std::mutex> lk(socket_mutex_);
+        if (socket_fd_ >= 0) {
+            closesocket(socket_fd_);
+            socket_fd_ = -1;
+        }
+    }
+    connected_ = false;
+    std::vector<std::string> pending = window_.take_all();
+    window_.reset();
+    rx_split_.clear();
+    ack_mode_ = false;
+    return pending;
+}
+
+void PipelineForwarder::drop_connection()
+{
+    std::vector<std::string> pending;
+    {
+        std::lock_guard<std::mutex> ak(ack_mutex_);
+        pending = teardown_locked();
+    }
+    spill(pending);
 }
 
 void PipelineForwarder::tcp_disconnect()
 {
-    std::lock_guard<std::mutex> lk(socket_mutex_);
-    if (socket_fd_ >= 0) {
-        closesocket(socket_fd_);
-        socket_fd_ = -1;
+    drop_connection();
+}
+
+// Writes events to the offline buffer in one open/append, oldest first. Same size cap as buffer_to_disk.
+void PipelineForwarder::spill(const std::vector<std::string>& lines)
+{
+    if (lines.empty()) return;
+    if (offline_buffer_size_mb() >= OFFLINE_BUFFER_MAX_MB) {
+        std::cerr << "[GhostIT C9] WARNING: offline buffer full (" << OFFLINE_BUFFER_MAX_MB
+                  << "MB) — dropping " << lines.size() << " unconfirmed event(s).\n";
+        return;
     }
-    connected_ = false;
+    std::lock_guard<std::mutex> lk(buffer_mutex_);
+    std::ofstream ofs(OFFLINE_BUFFER_PATH, std::ios::app | std::ios::out);
+    if (!ofs.is_open()) {
+        std::cerr << "[GhostIT C9] ERROR: cannot open offline buffer at " << OFFLINE_BUFFER_PATH
+                  << " — " << lines.size() << " unconfirmed event(s) lost\n";
+        return;
+    }
+    for (const auto& l : lines) ofs << l << "\n";
+    ofs.flush();
+    if (ofs.fail())
+        std::cerr << "[GhostIT C9] ERROR: write to offline buffer failed at " << OFFLINE_BUFFER_PATH << "\n";
+    else
+        std::cerr << "[GhostIT C9] " << lines.size() << " unconfirmed event(s) kept in the offline buffer for replay.\n";
+}
+
+PipelineForwarder::Sent PipelineForwarder::send_tracked(const std::string& json_event)
+{
+    std::vector<std::string> pending;
+    Sent result = Sent::No;
+    {
+        // Counting a line and putting it on the wire must be one step, or the sidecar's count and ours drift apart.
+        std::lock_guard<std::mutex> ak(ack_mutex_);
+        if (!connected_) return Sent::No;
+        if (ack_mode_ && !window_.add(json_event, ghost_ack::AckWindow::Clock::now())) {
+            return Sent::No;   // window full (sidecar slow): this one goes to disk, nothing is sent twice
+        }
+        if (tcp_send(json_event + "\n")) return Sent::Yes;
+        if (ack_mode_) {
+            // The connection is broken: everything not confirmed, including this event, goes to disk in order.
+            pending = teardown_locked();
+            result = Sent::Held;
+        } else {
+            connected_ = false;   // as before: the event is buffered by the caller and the heartbeat thread reconnects
+        }
+    }
+    std::cerr << "[GhostIT C9] Send failed — buffering to disk.\n";
+    spill(pending);
+    return result;
+}
+
+// Reads the sidecar's #ACK lines and detects a dead or hung sidecar. Runs on its own thread; nothing here touches the ETW thread.
+void PipelineForwarder::ack_loop()
+{
+    while (running_) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(ACK_POLL_MS));
+        poll_acks();
+    }
+}
+
+void PipelineForwarder::poll_acks()
+{
+    std::vector<std::string> pending;
+    {
+        std::lock_guard<std::mutex> ak(ack_mutex_);
+        if (!connected_ || !ack_mode_) return;
+        bool dead = false;
+        for (int round = 0; round < 8 && !dead; ++round) {
+            char b[1024];
+            int n = 0;
+            {
+                std::lock_guard<std::mutex> lk(socket_mutex_);
+                if (socket_fd_ < 0) { dead = true; break; }
+                fd_set rs;
+                FD_ZERO(&rs);
+                FD_SET(static_cast<SOCKET>(socket_fd_), &rs);
+                timeval none { 0, 0 };
+                if (::select(0, &rs, nullptr, nullptr, &none) <= 0) break;   // nothing to read right now
+                n = ::recv(socket_fd_, b, sizeof(b), 0);
+            }
+            if (n == 0) { dead = true; std::cerr << "[GhostIT C9] sidecar closed the connection.\n"; break; }
+            if (n < 0) {
+                int e = WSAGetLastError();
+                if (e != WSAEWOULDBLOCK && e != WSAETIMEDOUT) {
+                    dead = true;
+                    std::cerr << "[GhostIT C9] sidecar connection error " << e << ".\n";
+                }
+                break;
+            }
+            std::vector<std::string> lines;
+            rx_split_.feed(b, static_cast<size_t>(n), lines);
+            for (const auto& l : lines) {
+                uint64_t k = 0;
+                if (ghost_ack::parse_ack(l, k)) window_.ack(k);
+            }
+        }
+        if (!dead && window_.overdue(ghost_ack::AckWindow::Clock::now(), std::chrono::milliseconds(ACK_TIMEOUT_MS))) {
+            dead = true;
+            std::cerr << "[GhostIT C9] sidecar has not confirmed events for " << ACK_TIMEOUT_MS / 1000
+                      << " s — reconnecting and replaying.\n";
+        }
+        if (dead) pending = teardown_locked();
+    }
+    spill(pending);
+}
+
+// A flush in acknowledged mode must not outrun the confirmations: wait until the window is at most half full.
+bool PipelineForwarder::wait_for_window_room()
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ACK_TIMEOUT_MS);
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> ak(ack_mutex_);
+            if (!connected_) return false;
+            if (!ack_mode_) return true;
+            if (window_.size() < window_.max_events() / 2) return true;
+        }
+        if (std::chrono::steady_clock::now() > deadline || !running_) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
+bool PipelineForwarder::has_buffered_events() const
+{
+    std::error_code ec;
+    const std::string work = std::string(OFFLINE_BUFFER_PATH) + ".flush";
+    return (fs::exists(OFFLINE_BUFFER_PATH, ec) && fs::file_size(OFFLINE_BUFFER_PATH, ec) > 0) || fs::exists(work, ec);
 }
 
 bool PipelineForwarder::connect_with_backoff()
@@ -294,11 +487,16 @@ bool PipelineForwarder::tcp_send(const std::string& data)
 void PipelineForwarder::heartbeat_loop()
 {
     std::cout << "[GhostIT C9] Heartbeat thread started "
-              << "(interval: " << HEARTBEAT_INTERVAL_SEC << "s)\n";
+              << "(interval: " << HEARTBEAT_INTERVAL_SEC << "s, reconnect every " << RECONNECT_INTERVAL_SEC << "s)\n";
 
     while (running_) {
-        for (int i = 0; i < HEARTBEAT_INTERVAL_SEC && running_; ++i) {
+        // While the sidecar is away try again every few seconds (it used to be the 30 s heartbeat, so a sidecar restart cost
+        // half a minute of delayed delivery); while it is up, one heartbeat per interval.
+        // The interval is looked at again every second: a sidecar that dies just after a 30 s wait began must not wait out the rest.
+        for (int waited = 0; running_;) {
             std::this_thread::sleep_for(std::chrono::seconds(1));
+            ++waited;
+            if (waited >= (is_connected() ? HEARTBEAT_INTERVAL_SEC : RECONNECT_INTERVAL_SEC)) break;
         }
         if (!running_) break;
         send_heartbeat();
@@ -310,15 +508,15 @@ void PipelineForwarder::heartbeat_loop()
 void PipelineForwarder::send_heartbeat()
 {
     if (!is_connected()) {
-        std::cout << "[GhostIT C9] Heartbeat: not connected, attempting reconnect…\n";
         if (connect_with_backoff()) {
             flush_offline_buffer();
             missed_hb_ = 0;
         } else {
             int missed = ++missed_hb_;
-            std::cerr << "[GhostIT C9] HEARTBEAT MISSED ("
-                      << missed << "/" << MAX_MISSED_HEARTBEATS << ")\n";
-            if (missed >= MAX_MISSED_HEARTBEATS) {
+            if (missed == 1 || missed % 12 == 0)   // about once a minute, not on every 5 s attempt
+                std::cerr << "[GhostIT C9] HEARTBEAT MISSED (" << missed << "), reconnecting every "
+                          << RECONNECT_INTERVAL_SEC << " s\n";
+            if (missed == MAX_MISSED_HEARTBEATS) {
                 std::cerr << "[GhostIT C9] ALERT: pipeline unreachable — "
                           << "events buffered offline.\n";
             }
@@ -328,7 +526,7 @@ void PipelineForwarder::send_heartbeat()
 
     std::string hb = make_heartbeat_json() + "\n";
     if (!tcp_send(hb)) {
-        connected_ = false;
+        drop_connection();   // closes the socket and keeps events the sidecar never confirmed
         int missed = ++missed_hb_;
         std::cerr << "[GhostIT C9] HEARTBEAT FAILED ("
                   << missed << "/" << MAX_MISSED_HEARTBEATS << ")\n";
@@ -339,6 +537,8 @@ void PipelineForwarder::send_heartbeat()
     } else {
         missed_hb_ = 0;
         std::cout << "[GhostIT C9] Heartbeat OK → " << host_ << ":" << port_ << "\n";
+        // Events set aside while the sidecar was slow or the window was full wait here until the next heartbeat.
+        if (has_buffered_events()) flush_offline_buffer();
     }
 }
 
@@ -371,45 +571,73 @@ void PipelineForwarder::buffer_to_disk(const std::string& json_event)
     }
 }
 
+// Replays the offline buffer. The file is first renamed to <buffer>.flush, so the buffer lock is only held for that rename and the
+// ETW worker can keep writing new events to a fresh buffer while the replay runs (it used to block for the whole replay). Lines that
+// could not be sent stay in the .flush file for the next attempt; a crash in the middle leaves it too and the next start resumes.
 void PipelineForwarder::flush_offline_buffer()
 {
-    std::lock_guard<std::mutex> lk(buffer_mutex_);
+    std::lock_guard<std::mutex> one_at_a_time(flush_mutex_);
+    const std::string main_path = OFFLINE_BUFFER_PATH;
+    const std::string work_path = main_path + ".flush";
 
-    if (!fs::exists(OFFLINE_BUFFER_PATH)) return;
+    {
+        std::lock_guard<std::mutex> lk(buffer_mutex_);
+        std::error_code ec;
+        const bool has_main = fs::exists(main_path, ec) && fs::file_size(main_path, ec) > 0;
+        const bool has_work = fs::exists(work_path, ec);
+        if (!has_main && !has_work) { fs::remove(main_path, ec); return; }
+        if (has_main && !has_work) {
+            fs::rename(main_path, work_path, ec);
+        } else if (has_main && has_work) {
+            std::ofstream out(work_path, std::ios::app | std::ios::binary);
+            std::ifstream in(main_path, std::ios::binary);
+            if (!out.is_open() || !in.is_open()) { std::cerr << "[GhostIT C9] ERROR: cannot merge the offline buffer\n"; return; }
+            out << in.rdbuf();
+            out.close();
+            in.close();
+            fs::remove(main_path, ec);
+        }
+        if (ec) { std::cerr << "[GhostIT C9] ERROR: cannot prepare the offline buffer for replay: " << ec.message() << "\n"; return; }
+    }
 
-    std::ifstream ifs(OFFLINE_BUFFER_PATH);
+    std::ifstream ifs(work_path);
     if (!ifs.is_open()) return;
 
-    std::vector<std::string> failed_lines;
-    std::string line;
-    size_t sent_count   = 0;
-    size_t failed_count = 0;
-
     std::cout << "[GhostIT C9] Flushing offline buffer → pipeline…\n";
-
+    std::vector<std::string> rest;   // lines the connection could not take
+    std::string line;
+    size_t sent_count = 0;
+    bool stopped = false;
     while (std::getline(ifs, line)) {
         if (line.empty()) continue;
-        if (tcp_send(line + "\n")) {
-            ++sent_count;
-        } else {
-            failed_lines.push_back(line);
-            ++failed_count;
+        if (!stopped) {
+            Sent r = Sent::No;
+            for (int attempt = 0; attempt < 50 && is_connected(); ++attempt) {
+                if (!wait_for_window_room()) break;
+                r = send_tracked(line);
+                if (r != Sent::No) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            if (r == Sent::Yes) { ++sent_count; continue; }
+            if (r == Sent::Held) { ++sent_count; stopped = true; continue; }   // the line itself is already back in the buffer
+            stopped = true;
         }
+        rest.push_back(line);
     }
     ifs.close();
 
-    if (failed_count == 0) {
-        fs::remove(OFFLINE_BUFFER_PATH);
-        std::cout << "[GhostIT C9] Offline buffer flushed: "
-                  << sent_count << " events sent.\n";
+    std::error_code ec;
+    if (rest.empty()) {
+        fs::remove(work_path, ec);
+        std::cout << "[GhostIT C9] Offline buffer flushed: " << sent_count << " events sent.\n";
     } else {
-        std::ofstream ofs(OFFLINE_BUFFER_PATH, std::ios::trunc | std::ios::out);
-        for (const auto& l : failed_lines) {
-            ofs << l << "\n";
+        const std::string tmp = work_path + ".tmp";
+        {
+            std::ofstream ofs(tmp, std::ios::trunc | std::ios::out);
+            for (const auto& l : rest) ofs << l << "\n";
         }
-        std::cerr << "[GhostIT C9] Partial flush: "
-                  << sent_count  << " sent, "
-                  << failed_count << " re-buffered.\n";
+        fs::rename(tmp, work_path, ec);   // replaces the old .flush file
+        std::cerr << "[GhostIT C9] Partial flush: " << sent_count << " sent, " << rest.size() << " kept for the next attempt.\n";
     }
 }
 
