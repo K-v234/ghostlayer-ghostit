@@ -287,6 +287,43 @@ pub async fn handle_conn_keyed<R: AsyncRead + Unpin>(r: R, outbox: &Outbox, key:
     serve(r, None::<tokio::io::Sink>, outbox, key, Collapser::from_env()).await
 }
 
+/// Where the shared sidecar key comes from and whether it is mandatory (WIN-05, WIN-06).
+/// Order: `GHOST_SIDECAR_KEY` (the value), else `GHOST_SIDECAR_KEY_FILE` (a file with the value, which can be limited to SYSTEM and
+/// Administrators; unreadable or empty means an error, never "no key"). With `GHOST_SIDECAR_REQUIRE_KEY=1` a missing or short
+/// (under 16 characters) key stops the program from starting, so a loopback listener without authentication cannot come up by
+/// accident on a new install.
+pub fn resolve_key(
+    env_key: Option<String>,
+    file_path: Option<String>,
+    require: bool,
+    read: impl Fn(&str) -> std::io::Result<String>,
+) -> Result<Option<String>, String> {
+    let from_env = env_key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let key = if let Some(k) = from_env {
+        Some(k)
+    } else if let Some(p) = file_path.filter(|p| !p.trim().is_empty()) {
+        let text = read(&p).map_err(|e| format!("GHOST_SIDECAR_KEY_FILE {p}: {e}"))?;
+        let k = text.trim().to_string();
+        if k.is_empty() {
+            return Err(format!("GHOST_SIDECAR_KEY_FILE {p} is empty"));
+        }
+        Some(k)
+    } else {
+        None
+    };
+    match (&key, require) {
+        (None, true) => Err("GHOST_SIDECAR_REQUIRE_KEY=1 but no key is configured (GHOST_SIDECAR_KEY or GHOST_SIDECAR_KEY_FILE)".into()),
+        (Some(k), true) if k.len() < 16 => Err("GHOST_SIDECAR_REQUIRE_KEY=1 but the key is shorter than 16 characters".into()),
+        _ => Ok(key),
+    }
+}
+
+/// Same as `handle_conn_duplex` with the key chosen by the caller (see `resolve_key`).
+pub async fn handle_conn_duplex_keyed<S: AsyncRead + AsyncWrite + Unpin>(sock: S, outbox: &Outbox, key: Option<&str>) -> Stats {
+    let (r, w) = tokio::io::split(sock);
+    serve(r, Some(w), outbox, key, Collapser::from_env()).await
+}
+
 /// A real connection: reads events and, when the collector says `#HELLO`, answers `#READY` and sends `#ACK` lines.
 pub async fn handle_conn_duplex<S: AsyncRead + AsyncWrite + Unpin>(sock: S, outbox: &Outbox) -> Stats {
     let key = std::env::var("GHOST_SIDECAR_KEY").ok().filter(|k| !k.is_empty());
@@ -644,10 +681,35 @@ mod tests {
         assert_eq!(ob.len(), 2);
     }
 
+    #[test]
+    fn the_key_comes_from_the_value_or_a_file_and_a_bad_file_is_an_error() {
+        let no_file = |_: &str| -> std::io::Result<String> { Err(std::io::Error::new(std::io::ErrorKind::NotFound, "nope")) };
+        assert_eq!(resolve_key(None, None, false, no_file).unwrap(), None);
+        assert_eq!(resolve_key(Some("  abc  ".into()), None, false, no_file).unwrap(), Some("abc".into()));
+        assert_eq!(resolve_key(Some("".into()), None, false, no_file).unwrap(), None);
+        let file = |p: &str| -> std::io::Result<String> { assert_eq!(p, "C:/k"); Ok("filekey-0123456789abcdef\r\n".into()) };
+        assert_eq!(resolve_key(None, Some("C:/k".into()), false, file).unwrap(), Some("filekey-0123456789abcdef".into()));
+        assert_eq!(resolve_key(Some("envkey".into()), Some("C:/k".into()), false, file).unwrap(), Some("envkey".into())); // the value wins
+        // a configured but unreadable or empty file must never turn into "no key"
+        assert!(resolve_key(None, Some("C:/k".into()), false, no_file).is_err());
+        let empty = |_: &str| -> std::io::Result<String> { Ok(" \r\n".into()) };
+        assert!(resolve_key(None, Some("C:/k".into()), false, empty).is_err());
+    }
+
+    #[test]
+    fn requiring_a_key_refuses_to_start_without_a_strong_one() {
+        let no_file = |_: &str| -> std::io::Result<String> { Err(std::io::Error::new(std::io::ErrorKind::NotFound, "nope")) };
+        assert!(resolve_key(None, None, true, no_file).is_err());
+        assert!(resolve_key(Some("short".into()), None, true, no_file).is_err());
+        assert_eq!(resolve_key(Some("0123456789abcdef".into()), None, true, no_file).unwrap(), Some("0123456789abcdef".into()));
+        let file = |_: &str| -> std::io::Result<String> { Ok("0123456789abcdef0123456789abcdef".into()) };
+        assert!(resolve_key(None, Some("p".into()), true, file).unwrap().is_some());
+    }
+
     // ---- WIN-07: acknowledgements -------------------------------------------------------------------------------------------
 
     use std::sync::Arc;
-    use tokio::io::{duplex, AsyncBufReadExt as _, BufReader as TBufReader};
+    use tokio::io::{duplex, BufReader as TBufReader};
 
     fn evl(pid: u64) -> String {
         format!("{{\"ts\":1790000000000000000,\"type\":\"process_exit\",\"pid\":{pid}}}\n")
