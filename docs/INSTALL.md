@@ -1,6 +1,6 @@
 # Ghost IT: installing the endpoint agent
 
-State on 19 Dec 2026: the agent installs on x86_64 Linux. Windows is not available yet. This guide covers the endpoint. A server install on a clean machine has not been tested yet (see "Not yet proven").
+State on 24 Dec 2026: this guide installs the agent on x86_64 Linux. A Windows 11 agent runs on one lab PC (enrolled by hand, with a signed release); it has no customer installer, no code-signing certificate and has not been installed on a clean Windows machine, so Windows is a lab capability, not a supported install. The Windows steps used in the lab are in `docs/runbooks/windows-account.md`, `windows-isolation.md` and `windows-watch-extra.md`. This guide covers the Linux endpoint. A server install on a clean machine has not been tested yet (see "Not yet proven").
 
 ## Before you start
 - Linux x86_64 with systemd, run as root. The kernel should expose BTF (`/sys/kernel/btf/vmlinux`); the installer warns if not.
@@ -30,6 +30,7 @@ Optional settings: `GHOST_ISOLATION_ALLOW=ip[/prefix],...` keeps extra addresses
 - `GHOST_RATE_LIMIT_PER_PID`: events per second per process before extra events are folded into counted summary events (default 1000 on the test VM).
 
 ## Not yet proven
+- A supported Windows install: clean-machine install, code-signed binaries, installer and enrolment for customers.
 - Installing a bundle made by `onboard_tenant.sh` on a second real machine.
 - Installing the server side on a clean machine.
 - Upgrading an installed agent in place.
