@@ -54,7 +54,10 @@ def main(argv=None):
             print("policy %s version %d: %s" % (commands.POLICY_NAME, v, args.actions))
         elif args.cmd == "enqueue":
             try:
-                cid = commands.enqueue(conn, commands.Signer(args.signer, open(args.key).read().strip()), args.tenant, args.endpoint,
+                # a hybrid signer (trust entry with ml-dsa-65) needs BOTH halves; the second key sits next to the first as <key>.mldsa.
+                # Without it the signature is Ed25519-only, which agents refuse as a downgrade (bad_signature).
+                pq = open(args.key + ".mldsa").read().strip() if os.path.exists(args.key + ".mldsa") else None
+                cid = commands.enqueue(conn, commands.Signer(args.signer, open(args.key).read().strip(), pq), args.tenant, args.endpoint,
                                        args.action, json.loads(args.params), args.actor, args.ttl, idempotency_key=args.idem)
             except commands.CommandError as ex:
                 sys.exit("refused: %s" % ex)
