@@ -1,0 +1,13 @@
+[Unit]
+Description=Ghost IT archive replication (closed Parquet hour folders to the object store)
+After=docker.service
+Requires=docker.service
+# Skipped, not failed, until the object store is set up: needs the archive key and the state folder (see docs/runbooks/archive-replication.md)
+ConditionPathExists=/etc/ghostit/objstore/archive.key
+ConditionPathExists=/var/lib/ghostit-replication
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ghostit/scripts/archive_replicate.sh --apply
+TimeoutStartSec=3000
+# A non-zero exit (an upload or read-back check failed) leaves the unit "failed" so systemctl --failed and monitoring show it.
