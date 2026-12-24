@@ -260,7 +260,7 @@ class RealStore(unittest.TestCase):
         b = engine()
         res = ck.Checkpointer(b, store=detector_state, clock=lambda: NOW).load()
         self.assertEqual(res["pid_comm"], 3)
-        self.assertEqual(list(b._pid_comm_cache), [30, 10, 20])
+        self.assertEqual(list(b._pid_comm_cache), [("t", "m", "b", 30), ("t", "m", "b", 10), ("t", "m", "b", 20)])
         self.assertEqual(res["chains"], 1)
         if ghostit_db._pool is not None:
             ghostit_db._pool.close()
