@@ -17,7 +17,7 @@ export const Stat = ({ label, value, tone }: { label: string; value: ReactNode; 
   <div className={`stat ${tone ?? ""}`}><div className="stat-value">{value}</div><div className="stat-label">{label}</div></div>
 );
 export function QueryState({ q, children }: { q: { isLoading: boolean; error: unknown }; children: ReactNode }) {
-  if (q.isLoading) return <p className="empty" role="status">Loading…</p>;
+  if (q.isLoading) return <div role="status" aria-busy="true"><span className="sr-only">Loading…</span><div className="skeleton" aria-hidden><i /><i /><i /></div></div>;
   if (q.error) return <p className="empty error" role="alert">{(q.error as Error).message || "Request failed"}</p>;
   return <>{children}</>;
 }

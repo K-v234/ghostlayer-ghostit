@@ -53,7 +53,7 @@ export function Investigation() {
       {note && <p className="muted" role="status">{note}</p>}
       {alertId > 0 && <GraphPanel alertId={alertId} onClose={() => setParams({})} />}
       {storyId && <IncidentStory incidentId={storyId} onClose={() => setStoryId(null)} />}
-      <Panel title="Incidents" aside={<span className="muted">{incidents.data?.total ?? 0}</span>}>
+      <Panel title="Incidents" wide={!isOperator} aside={<span className="muted">{incidents.data?.total ?? 0}</span>}>
         <QueryState q={incidents}>
           {incidents.data?.incidents.length ? (
             <ul className="list">

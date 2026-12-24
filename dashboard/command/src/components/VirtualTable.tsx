@@ -17,13 +17,15 @@ export function VirtualTable<T>({ rows, columns, rowKey, height = 420, rowHeight
       <div className="vt-head" role="row" style={{ gridTemplateColumns: grid }}>
         {columns.map((c) => <div key={c.key} role="columnheader">{c.header}</div>)}
       </div>
-      <div ref={ref} className="vt-scroll" style={{ height }}
+      <div ref={ref} className="vt-scroll" role="rowgroup" style={{ height }} tabIndex={0}
         onScroll={(e) => { const el = e.currentTarget; if (onNearEnd && el.scrollHeight - el.scrollTop - el.clientHeight < rowHeight * 6) onNearEnd(); }}>
-        <div style={{ height: v.getTotalSize(), position: "relative" }}>
+        <div role="presentation" style={{ height: v.getTotalSize(), position: "relative" }}>
           {v.getVirtualItems().map((vi) => {
             const r = rows[vi.index];
             return (
               <div key={rowKey(r)} role="row" className={`vt-row ${onRowClick ? "clickable" : ""}`} onClick={() => onRowClick?.(r)}
+                tabIndex={onRowClick ? 0 : undefined}
+                onKeyDown={onRowClick ? (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onRowClick(r); } } : undefined}
                 style={{ position: "absolute", top: 0, left: 0, right: 0, height: vi.size, transform: `translateY(${vi.start}px)`, gridTemplateColumns: grid }}>
                 {columns.map((c) => <div key={c.key} role="cell">{c.cell(r)}</div>)}
               </div>
