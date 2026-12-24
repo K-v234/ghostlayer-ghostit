@@ -97,7 +97,11 @@ def _restore_chains(eng, payload, age_s, now):
 
 # ---- pid -> comm cache ---------------------------------------------------------------------------------
 def _dump_pid_comm(eng):
-    return [[int(p), c] for p, c in eng._pid_comm_cache.items()]
+    out = []
+    for k, c in eng._pid_comm_cache.items():
+        k = tuple(k) if isinstance(k, tuple) else ("", "", "", k)      # a legacy bare pid
+        out.append([[k[0], k[1], k[2], int(k[3])], c])
+    return out
 
 
 def _restore_pid_comm(eng, payload, age_s, now):
@@ -106,8 +110,13 @@ def _restore_pid_comm(eng, payload, age_s, now):
     cap = int(getattr(eng, "_PID_CACHE_MAX", 5000))
     pairs = []
     for it in payload or []:
-        if isinstance(it, list) and len(it) == 2 and _num(it[0]) and isinstance(it[1], str):
-            pairs.append((int(it[0]), it[1]))
+        if not (isinstance(it, list) and len(it) == 2 and isinstance(it[1], str)):
+            continue
+        k = it[0]
+        if _num(k):                                            # older checkpoint: bare pid, no owner
+            pairs.append((("", "", "", int(k)), it[1]))
+        elif isinstance(k, list) and len(k) == 4 and all(isinstance(x, str) for x in k[:3]) and _num(k[3]):
+            pairs.append(((k[0], k[1], k[2], int(k[3])), it[1]))
     for p, c in pairs[-cap:]:
         eng._pid_comm_cache[p] = c
     return len(pairs[-cap:])
@@ -119,7 +128,8 @@ def _dump_t1110(eng):
     for ip, hist in list(eng._t1110_failures.items())[:MAX_FAIL_IPS]:
         vals = [v for v in hist if _num(v)][-MAX_FAILS_PER_IP:]
         if vals:
-            out[str(ip)] = vals
+            key = ip if isinstance(ip, tuple) else ("", "", ip)    # a legacy bare address
+            out["\x1f".join(str(x) for x in key)] = vals
     return out
 
 
@@ -132,7 +142,9 @@ def _restore_t1110(eng, payload, age_s, now):
             continue
         vals = [v for v in hist if _num(v)][-MAX_FAILS_PER_IP:]
         if vals:
-            eng._t1110_failures.setdefault(ip, []).extend(vals)
+            parts = str(ip).split("\x1f")
+            key = tuple(parts) if len(parts) == 3 else ("", "", str(ip))   # older checkpoint: bare address
+            eng._t1110_failures.setdefault(key, []).extend(vals)
             n += 1
     return n
 

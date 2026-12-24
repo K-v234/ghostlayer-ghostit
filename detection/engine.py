@@ -472,6 +472,12 @@ def send_to_pipeline(detections: list, host: str, port: int):
     log.info(f"Published {len(events)} alerts ({pub.stats_line()})")
 
 
+def _scope(e: dict) -> tuple:
+    """Who an event belongs to: (tenant, machine, boot). State keyed only by PID or source address mixed endpoints and boots
+    (AI-06/08, DET-05); every per-process or per-source cache in the engine now includes this."""
+    return (str(e.get("customer_id") or ""), str(e.get("machine_id") or ""), str(e.get("boot_id") or ""))
+
+
 class DetectionEngine:
     def __init__(self, api_base: str, poll_interval: int,
                  window: int, pipeline_host: str, pipeline_port: int):
@@ -496,11 +502,11 @@ class DetectionEngine:
         self._doh = DoHBehavioralAnalyzer()
         self._dns = DNSAnalyzer()
         self._ja4 = JA4PlusFingerprinter()
-        self._t1110_failures = {}  # src_ip -> list of failure timestamps, rolling window
+        self._t1110_failures = {}  # (tenant, machine, src_ip) -> list of failure timestamps, rolling window
         # PID -> comm cache for process-chain detection (wmic->powershell etc).
         # Populated as events flow through; capped by size since PIDs get
         # reused and we only need recent-enough mappings.
-        self._pid_comm_cache: dict[int, str] = {}
+        self._pid_comm_cache: dict[tuple, str] = {}   # (tenant, machine, boot, pid) -> comm
         self._PID_CACHE_MAX = 5000
         self._entropy_monitor = FileEntropyMonitor(pipeline_host=pipeline_host, pipeline_port=pipeline_port, publish=_publish_entropy_alert)
         self._entropy_monitor.start()
@@ -727,7 +733,7 @@ class DetectionEngine:
                         # Evict oldest ~10% when full (simple FIFO via dict order)
                         for k in list(self._pid_comm_cache.keys())[:self._PID_CACHE_MAX // 10]:
                             del self._pid_comm_cache[k]
-                    self._pid_comm_cache[e_pid] = e_comm
+                    self._pid_comm_cache[_scope(e) + (e_pid,)] = e_comm
 
                 d = check_event(e)
                 if d:
@@ -737,7 +743,7 @@ class DetectionEngine:
                 # the cache, then check if parent->child matches a known
                 # suspicious chain (wmic->powershell, word->powershell, etc).
                 e_ppid = e.get("ppid", 0)
-                parent_comm = self._pid_comm_cache.get(e_ppid, "")
+                parent_comm = self._pid_comm_cache.get(_scope(e) + (e_ppid,), "")
                 if parent_comm and e_comm:
                     try:
                         chain_alert = self._lolbin.check_process_chain(parent_comm, e_comm)
@@ -1089,7 +1095,7 @@ class DetectionEngine:
 
                     _now_t = time.time()
 
-                    _hist = self._t1110_failures.setdefault(_src_ip, [])
+                    _hist = self._t1110_failures.setdefault((_scope(e)[:2]) + (_src_ip,), [])
 
                     _hist.append(_now_t)
 
@@ -1354,9 +1360,9 @@ class DetectionEngine:
                     _feed_cortex_host(e.get("host", "unknown"), "C19_kernel",
                                        e.get("file", "")[:150])
 
-            by_pid: dict[int, list] = {}
+            by_pid: dict[tuple, list] = {}
             for e in new_events:
-                by_pid.setdefault(e.get("pid", 0), []).append(e)
+                by_pid.setdefault(_scope(e) + (e.get("pid", 0),), []).append(e)
             for evts in by_pid.values():
                 if len(evts) >= 2:
                     detections.extend(
