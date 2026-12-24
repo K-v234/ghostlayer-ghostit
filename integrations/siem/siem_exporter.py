@@ -11,6 +11,7 @@ import sys
 import os
 import time
 import socket
+import ssl
 import logging
 import argparse
 import urllib.request
@@ -30,7 +31,8 @@ class SIEMExporter:
     def __init__(self, pipeline_api: str, siem_host: str, siem_port: int,
                  protocol: str = "udp", poll_interval: int = 15,
                  format: str = "cef", splunk_hec_url: str = "",
-                 splunk_hec_token: str = "", state_file: str = ""):
+                 splunk_hec_token: str = "", state_file: str = "",
+                 ca_file: str = "", client_cert: str = "", client_key: str = ""):
         self.pipeline_api = pipeline_api
         self.siem_host = siem_host
         self.siem_port = siem_port
@@ -39,6 +41,7 @@ class SIEMExporter:
         self.format = format
         self.splunk_hec_url = splunk_hec_url
         self.splunk_hec_token = splunk_hec_token
+        self.ca_file, self.client_cert, self.client_key = ca_file, client_cert, client_key
         self._max_seen_id = 0
         # Persist the high-water mark so a restart does not re-export everything
         self.state_file = state_file
@@ -90,6 +93,15 @@ class SIEMExporter:
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 s.sendto(line.encode(), (self.siem_host, self.siem_port))
                 s.close()
+            elif self.protocol == "tls":
+                # Encrypted and the SIEM is authenticated: the certificate must verify against ca_file (or the system store)
+                # and match siem_host. A client certificate is presented when one is configured (mutual TLS).
+                ctx = ssl.create_default_context(cafile=self.ca_file or None)
+                if self.client_cert:
+                    ctx.load_cert_chain(self.client_cert, self.client_key or None)
+                with socket.create_connection((self.siem_host, self.siem_port), timeout=5) as raw:
+                    with ctx.wrap_socket(raw, server_hostname=self.siem_host) as s:
+                        s.sendall((line + "\n").encode())
             else:
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 s.settimeout(5)
@@ -155,7 +167,11 @@ def main():
     ap.add_argument("--pipeline-api", default=os.environ.get("GHOST_PIPELINE_API", "http://127.0.0.1:8000"))
     ap.add_argument("--siem-host", default="")
     ap.add_argument("--siem-port", type=int, default=514)
-    ap.add_argument("--protocol", choices=["udp", "tcp"], default="udp")
+    ap.add_argument("--protocol", choices=["udp", "tcp", "tls"], default="udp",
+                    help="udp and tcp are plain text and unauthenticated; use tls (with --ca-file) across any network you do not control")
+    ap.add_argument("--ca-file", default=os.environ.get("GHOST_SIEM_CA", ""))
+    ap.add_argument("--client-cert", default=os.environ.get("GHOST_SIEM_CLIENT_CERT", ""))
+    ap.add_argument("--client-key", default=os.environ.get("GHOST_SIEM_CLIENT_KEY", ""))
     ap.add_argument("--poll-interval", type=int, default=15)
     ap.add_argument("--format", choices=["cef", "leef", "splunk"], default="cef")
     ap.add_argument("--splunk-hec-url", default="")
@@ -178,7 +194,10 @@ def main():
         splunk_hec_url=args.splunk_hec_url,
         splunk_hec_token=args.splunk_hec_token,
         state_file=args.state_file,
+        ca_file=args.ca_file, client_cert=args.client_cert, client_key=args.client_key,
     )
+    if args.protocol != "tls" and args.format != "splunk":
+        log.warning("syslog %s is plain text and unauthenticated: alerts can be read or forged on the path; use --protocol tls", args.protocol)
     exporter.run()
 
 if __name__ == "__main__":

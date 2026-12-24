@@ -1,4 +1,4 @@
-# STATUS: 100% — India data residency enforcement, foreign IP detection, audit log
+# STATUS: detect and log only — flags foreign destinations, does NOT block them (blocking needs an egress firewall). The CIDR list is a small hand-picked subset: not a residency guarantee.
 # compliance/residency_enforcer.py
 # GhostIT C12 — DPDP Data Residency Enforcer
 # Detects and LOGS foreign data flows (does not block them). CIDR list is a small hand-picked subset.

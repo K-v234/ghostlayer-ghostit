@@ -1,0 +1,31 @@
+# SIEM-03: the SIEM exporter as a service (integrations/siem/siem_exporter.py). Off by default: add this file to the compose list.
+# Set in /etc/ghostit/.env (or the shell): GHOST_SIEM_HOST, GHOST_SIEM_PORT (default 6514), GHOST_SIEM_FORMAT (cef|leef).
+# Delivery is TLS with certificate verification: put the SIEM's CA certificate at /etc/ghostit/siem/ca.crt
+# (optional mutual TLS: client.crt and client.key in the same directory, then uncomment the two lines below).
+# Not yet run against a live SIEM from this repo: first test with a throwaway syslog-over-TLS listener.
+services:
+  siem-exporter:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.detection
+    container_name: ghostit-siem-exporter
+    env_file:
+      - /etc/ghostit/.env
+    environment:
+      GHOST_PIPELINE_API: http://ghostit-sidestores:8000
+      GHOST_SIEM_STATE: /data/siem_state.json
+      GHOST_SIEM_CA: /etc/ghostit/siem/ca.crt
+      # GHOST_SIEM_CLIENT_CERT: /etc/ghostit/siem/client.crt
+      # GHOST_SIEM_CLIENT_KEY: /etc/ghostit/siem/client.key
+    command: >
+      python3 /app/siem/siem_exporter.py
+      --siem-host ${GHOST_SIEM_HOST:?set GHOST_SIEM_HOST}
+      --siem-port ${GHOST_SIEM_PORT:-6514}
+      --protocol tls
+      --format ${GHOST_SIEM_FORMAT:-cef}
+    volumes:
+      - ghostit-data:/data
+      - ./integrations/siem:/app/siem:ro
+      - /etc/ghostit/siem:/etc/ghostit/siem:ro
+    user: "1000:1000"
+    restart: unless-stopped

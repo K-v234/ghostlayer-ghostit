@@ -3,7 +3,12 @@
 $ErrorActionPreference = "Stop"
 $names = "GhostSidecar", "GhostControl"
 foreach ($n in $names) {
-    $t = Get-ScheduledTask -TaskName $n
+    $t = Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue
+    if (-not $t) {
+        # WIN-08: this script only changes tasks that exist. First-time registration is a separate step (see docs/INSTALL.md).
+        Write-Error "Scheduled task '$n' does not exist on this machine. Register it first (tasks listed before it may already have been changed)."
+        exit 2
+    }
     $s = $t.Settings
     $s.RestartCount = 999
     $s.RestartInterval = "PT1M"                         # ISO 8601 text, not a TimeSpan
