@@ -170,9 +170,14 @@ class SupplementalTopicReader(SupplementalPoller):
     storage lane fills with /tmp and /dev/shm file opens. No pipeline, no HTTP. Each event gets a stable id (partition and
     offset) and is delivered once; a re-produced copy of the same event (event_uuid, or machine/pid/ts/file) is dropped."""
 
-    def __init__(self, consumer_factory, topic, floor=0, poll_cap=500, **kw):
+    def __init__(self, consumer_factory, topic, floor=0, poll_cap=500, tp_factory=None, **kw):
         super().__init__("topic://" + topic, floor=floor, get=lambda u, t: {}, **kw)
         self._factory, self._consumer, self.poll_cap = consumer_factory, None, poll_cap
+        self._topic, self._tp_factory = topic, tp_factory
+        # Offsets are committed by hand and only for messages the engine has already taken out of the queue (see drain): auto-commit
+        # used to acknowledge messages that were still waiting in memory, so a restart skipped them.
+        self._last_offsets = {}   # partition -> next offset, for every message the reader has finished with
+        self._handed = None       # snapshot taken by drain(): safe to commit
         self._seen_keys: OrderedDict = OrderedDict()
         self.stats.update({"malformed": 0, "duplicates": 0})
 
@@ -187,6 +192,29 @@ class SupplementalTopicReader(SupplementalPoller):
             log.warning("supplemental topic reader degraded: %d consecutive failures (%s); pausing %.0fs. "
                         "Main event stream is unaffected.", self._fails, ex, self.breaker_cooldown)
 
+    def drain(self) -> list:
+        with self._lock:
+            out = list(self._out)
+            self._out.clear()
+            self._handed = dict(self._last_offsets)  # everything recorded so far has now left the queue
+        return out
+
+    def _commit_handed(self) -> None:
+        snap, self._handed = self._handed, None
+        if not snap or self._consumer is None:
+            return
+        try:
+            tp = self._tp_factory
+            if tp is None:
+                from confluent_kafka import TopicPartition as tp
+            self._consumer.commit(offsets=[tp(self._topic, p, o) for p, o in snap.items()], asynchronous=True)
+        except Exception as ex:
+            log.warning("supplemental topic reader could not commit offsets (%s): they will be re-read", ex)
+
+    def _done(self, msg) -> None:
+        with self._lock:
+            self._last_offsets[int(msg.partition())] = int(msg.offset()) + 1
+
     def poll_once(self) -> None:
         if self.degraded:
             return
@@ -200,6 +228,7 @@ class SupplementalTopicReader(SupplementalPoller):
             except Exception as ex:
                 self._fail(ex)
                 return
+        self._commit_handed()
         for n in range(self.poll_cap):
             try:
                 msg = self._consumer.poll(0.5 if n == 0 else 0)
@@ -221,16 +250,19 @@ class SupplementalTopicReader(SupplementalPoller):
                     raise ValueError("not an object")
             except Exception:
                 self.stats["malformed"] += 1
+                self._done(msg)
                 continue
             key = e.get("event_uuid") or "%s:%s:%s:%s" % (e.get("machine_id"), e.get("pid"), e.get("ts"), e.get("file"))
             if key in self._seen_keys:
                 self.stats["duplicates"] += 1
+                self._done(msg)
                 continue
             self._seen_keys[key] = None
             if len(self._seen_keys) > self._seen_cap:
                 self._seen_keys.popitem(last=False)
             e["id"] = (int(msg.partition()) << 40) | int(msg.offset())
             self._accept(e)
+            self._done(msg)  # recorded only AFTER it is queued, so a snapshot never covers a message that is not in the queue
 
     @classmethod
     def from_env(cls, floor=0):
@@ -242,7 +274,7 @@ class SupplementalTopicReader(SupplementalPoller):
 
         def factory():
             c = Consumer({**_kafka_sasl(), "bootstrap.servers": brokers, "group.id": group,
-                          "auto.offset.reset": "latest", "enable.auto.commit": True, "session.timeout.ms": 30000})
+                          "auto.offset.reset": "latest", "enable.auto.commit": False, "session.timeout.ms": 30000})
             c.subscribe([topic])
             return c
         return cls(factory, topic, floor=floor)

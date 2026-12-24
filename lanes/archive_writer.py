@@ -95,7 +95,22 @@ def write_parquet(events, path):
     table = pa.table(rows, schema=SCHEMA)
     tmp = path + ".tmp"
     pq.write_table(table, tmp, compression="snappy", row_group_size=10_000)
+    # The file must be on disk BEFORE the rename makes it visible, and the rename itself must be on disk before the batch is acknowledged:
+    # otherwise a power loss can leave a visible but empty or truncated parquet file for events that were already committed.
+    fd = os.open(tmp, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
     os.replace(tmp, path)
+    try:
+        dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+        try:
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    except OSError:
+        pass  # directories cannot be opened for fsync on every platform
 
 
 SLOT_PIPELINE, SLOT_RAW, SLOT_ALERT = 0, 1, 2   # one slot per process that issues ids into ghost_events; 3 is spare

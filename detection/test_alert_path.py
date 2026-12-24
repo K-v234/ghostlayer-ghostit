@@ -8,12 +8,15 @@ def chk(c, m):
     if not c: print("FAIL:", m); sys.exit(1)
     ok += 1
 class Prod:
-    def __init__(s, fail=False): s.msgs = []; s.fail = fail; s.polled = 0
+    def __init__(s, fail=False, ack=False): s.msgs = []; s.fail = fail; s.polled = 0; s.ack = ack
     def produce(s, topic, value=None, key=None, on_delivery=None):
         if s.fail: raise RuntimeError("broker down")
         s.msgs.append((topic, key, value, on_delivery))
     def poll(s, t): s.polled += 1
-    def flush(s, t): pass
+    def flush(s, t):
+        if s.ack:
+            for m in s.msgs:
+                if m[3]: m[3](None, None)
 class Clock:
     t = 0.0
     def __call__(s): return s.t
@@ -37,10 +40,21 @@ os.remove(sp); p = Prod(); pub = ap.AlertPublisher(lambda: p, "alerts", sp, cloc
 pub.publish(A); p.msgs[0][3]("boom", None)
 chk(pub.stats["delivery_errors"] == 1 and pub.stats["spooled"] == 1, "spooled on delivery error")
 # 4 service retries spool when the broker is back, and empties it
-good = Prod(); c = Clock(); pub2 = ap.AlertPublisher(lambda: good, "alerts", sp, clock=c)
+good = Prod(ack=True); c = Clock(); pub2 = ap.AlertPublisher(lambda: good, "alerts", sp, clock=c)
 pub2.service()
 chk(len(good.msgs) == 1 and not os.path.exists(sp) and not os.path.exists(sp + ".retry"), "retry drained spool")
 chk(pub2.stats["retried"] == 1 and good.polled >= 0, "retry counted")
+# 4b broker accepts but never confirms: the alert must stay on disk (it was deleted before confirmation)
+with open(sp, "w") as f: f.write(json.dumps({"k": "t1", "v": json.dumps(A)}) + "\n")
+silent = Prod(); pubs = ap.AlertPublisher(lambda: silent, "alerts", sp, clock=Clock()); pubs.service()
+chk(len(silent.msgs) == 1 and len(open(sp).read().splitlines()) == 1 and not os.path.exists(sp + ".retry"), "unconfirmed alert returned to the spool")
+# 4c delivery error during retry: still on disk exactly once
+with open(sp, "w") as f: f.write(json.dumps({"k": "t1", "v": json.dumps(A)}) + "\n")
+class ErrProd(Prod):
+    def flush(s, t):
+        for m in s.msgs: m[3]("boom", None)
+ep = ErrProd(); pube = ap.AlertPublisher(lambda: ep, "alerts", sp, clock=Clock()); pube.service()
+chk(len(open(sp).read().splitlines()) == 1 and not os.path.exists(sp + ".retry"), "failed retry returned to the spool once")
 # 5 retry while broker still down re-spools (nothing lost)
 with open(sp, "w") as f: f.write(json.dumps({"k": "t1", "v": json.dumps(A)}) + "\n")
 bad = Prod(fail=True); pub3 = ap.AlertPublisher(lambda: bad, "alerts", sp, clock=Clock()); pub3.service()

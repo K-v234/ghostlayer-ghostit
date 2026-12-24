@@ -127,28 +127,36 @@ class Enricher:
         self.stats["enriched"] += 1
 
     def dead_letter(self, raw, reason):
+        """Store an alert that could not be enriched. Returns True only when it is on disk (flushed and synced). False means it is NOT
+        stored (disk full, no permission, or the file reached its cap): the caller must then not acknowledge the message."""
         self.stats["dead"] += 1
         try:
             size = os.path.getsize(self.dead_path) if os.path.exists(self.dead_path) else 0
             if size >= self.dead_cap:
                 self.stats["dead_dropped"] += 1
-                log.error("DEAD-LETTER FULL, enrichment lost: %s", str(raw)[:200])
-                return
+                log.error("DEAD-LETTER FULL, alert NOT stored (it stays unacknowledged): %s", str(raw)[:200])
+                return False
             with open(self.dead_path, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"at": time.time(), "reason": str(reason)[:300], "alert": raw}) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            return True
         except Exception as ex:
-            log.error("dead-letter write failed (%s): %s", ex, str(raw)[:200])
+            self.stats["dead_dropped"] += 1
+            log.error("dead-letter write failed (%s), alert NOT stored: %s", ex, str(raw)[:200])
+            return False
 
 
 def handle(enricher, breaker, raw, attempts=3, sleep=time.sleep):
-    """Handles one message to a final outcome (enriched / skipped / dead-lettered). Never raises."""
+    """Handles one message to a final outcome: "ok" (enriched or skipped), "dead" (safely stored in the dead-letter file), or "lost" (it could
+    not be enriched AND could not be stored: the caller must not acknowledge the message). Never raises."""
     try:
         alert = json.loads(raw)
         if not isinstance(alert, dict):
             raise ValueError("not an object")
     except Exception as ex:
-        enricher.dead_letter(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw, "unreadable: %s" % ex)
-        return "dead"
+        stored = enricher.dead_letter(raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw, "unreadable: %s" % ex)
+        return "dead" if stored else "lost"
     done, last = set(), None
     for n in range(attempts):
         while breaker.is_open():
@@ -162,26 +170,50 @@ def handle(enricher, breaker, raw, attempts=3, sleep=time.sleep):
             breaker.fail()
             enricher.stats["retries"] += 1
             sleep(min(2.0 * (n + 1), 5.0))
-    enricher.dead_letter(alert, last)
-    return "dead"
+    return "dead" if enricher.dead_letter(alert, last) else "lost"
 
 
 def redrive(enricher, breaker, path, sleep=time.sleep):
-    """Re-runs the dead-lettered alerts; the ones that still fail stay in the file."""
-    if not os.path.exists(path):
+    """Re-runs the dead-lettered alerts; the ones that still fail stay in the file. An alert that fails AND cannot be stored again is
+    kept in <path>.redriving (which is never overwritten, and is picked up first by the next run), so a redrive can never lose one."""
+    work = path + ".redriving"
+    lines = []
+    if os.path.exists(work):  # left over from an interrupted or partly failed run
+        with open(work, encoding="utf-8") as f:
+            lines += [l for l in f.read().splitlines() if l.strip()]
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            lines += [l for l in f.read().splitlines() if l.strip()]
+        if lines and os.path.exists(work):  # merge into the leftover file first, so nothing is overwritten
+            with open(work, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.remove(path)
+        elif lines:
+            os.replace(path, work)
+    if not lines:
         return 0, 0
-    with open(path, encoding="utf-8") as f:
-        lines = [l for l in f.read().splitlines() if l.strip()]
-    os.replace(path, path + ".redriving")
     before = enricher.stats["dead"]
+    kept = []
     for l in lines:
         try:
             alert = json.loads(l)["alert"]
         except Exception:
-            enricher.dead_letter(l, "unreadable dead-letter line")
+            if not enricher.dead_letter(l, "unreadable dead-letter line"):
+                kept.append(l)
             continue
-        handle(enricher, breaker, json.dumps(alert).encode() if isinstance(alert, dict) else str(alert).encode(), sleep=sleep)
-    os.remove(path + ".redriving")
+        out = handle(enricher, breaker, json.dumps(alert).encode() if isinstance(alert, dict) else str(alert).encode(), sleep=sleep)
+        if out == "lost":
+            kept.append(l)
+    if kept:
+        with open(work, "w", encoding="utf-8") as f:  # still not stored anywhere else: keep them here
+            f.write("\n".join(kept) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        log.error("%d alert(s) could not be re-stored; kept in %s", len(kept), work)
+    else:
+        os.remove(work)
     still = enricher.stats["dead"] - before
     return len(lines) - still, still
 
@@ -213,7 +245,14 @@ def main():
         while not stop:
             m = c.poll(1.0)
             if m is not None and not m.error():
-                handle(e, b, m.value())
+                if handle(e, b, m.value()) == "lost":
+                    # Neither enriched nor stored: do NOT commit. Go back to this message and try again after a pause, so a full or
+                    # broken disk holds the lane back instead of losing alerts.
+                    from confluent_kafka import TopicPartition
+                    c.seek(TopicPartition(m.topic(), m.partition(), m.offset()))
+                    log.error("alert at %s[%s]@%s not enriched and not stored: holding the lane, will retry", m.topic(), m.partition(), m.offset())
+                    time.sleep(5.0)
+                    continue
                 c.commit(message=m, asynchronous=False)
             if time.monotonic() - last >= 30:
                 last = time.monotonic()

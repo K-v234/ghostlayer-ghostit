@@ -60,6 +60,8 @@ class SIEMExporter:
             tmp = self.state_file + ".tmp"
             with open(tmp, "w") as f:
                 json.dump({"max_seen_id": self._max_seen_id}, f)
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, self.state_file)
         except OSError as e:
             log.error(f"Could not save exporter state: {e}")
@@ -75,16 +77,14 @@ class SIEMExporter:
             with urllib.request.urlopen(req, timeout=10) as r:
                 data = json.loads(r.read())
             alerts = data.get("alerts", [])
-            new = [a for a in alerts if a.get("id", 0) > self._max_seen_id]
-            if new:
-                self._max_seen_id = max(a.get("id", 0) for a in new)
-                self._save_state()
-            return new
+            # Oldest first. The high-water mark is NOT moved here: it moves only after each alert has been delivered (see run()).
+            return sorted((a for a in alerts if a.get("id", 0) > self._max_seen_id), key=lambda a: a.get("id", 0))
         except Exception as e:
             log.error(f"Pipeline fetch error: {e}")
             return []
 
-    def _send_to_siem(self, line: str):
+    def _send_to_siem(self, line: str) -> bool:
+        """True when the line was handed to the SIEM. TCP is confirmed by the connection; UDP can only confirm the local send."""
         try:
             if self.protocol == "udp":
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -96,10 +96,12 @@ class SIEMExporter:
                 s.connect((self.siem_host, self.siem_port))
                 s.sendall((line + "\n").encode())
                 s.close()
+            return True
         except Exception as e:
             log.error(f"SIEM send error: {e}")
+            return False
 
-    def _send_to_splunk_hec(self, alert: dict):
+    def _send_to_splunk_hec(self, alert: dict) -> bool:
         # Splunk uses HTTP Event Collector (HEC), not raw syslog like
         # CEF/LEEF -- a JSON POST to a Splunk-provided HEC token URL,
         # not a socket send.
@@ -116,22 +118,36 @@ class SIEMExporter:
             )
             with _urlreq.urlopen(req, timeout=5) as r:
                 r.read()
+            return True
         except Exception as e:
             log.error(f"Splunk HEC send error: {e}")
+            return False
+
+    def _deliver(self, alert: dict) -> bool:
+        if self.format == "splunk":
+            return self._send_to_splunk_hec(alert)
+        line = to_leef(alert) if self.format == "leef" else to_cef(alert)
+        return self._send_to_siem(line)
+
+    def export_once(self) -> int:
+        """Deliver the new alerts oldest first. The high-water mark moves (and is saved) only after an alert was delivered, and the first
+        failure stops the batch, so an outage delays alerts and never skips them. Returns how many were delivered."""
+        sent = 0
+        for alert in self._fetch_new_alerts():
+            if not self._deliver(alert):
+                log.error(f"SIEM delivery failed at alert id={alert.get('id')}: will retry from there on the next poll")
+                break
+            self._max_seen_id = max(self._max_seen_id, alert.get("id", 0))
+            self._save_state()
+            sent += 1
+            log.info(f"Exported ({self.format}): alert id={alert.get('id')}")
+        return sent
 
     def run(self):
         log.info(f"SIEM exporter running -- forwarding to {self.siem_host}:{self.siem_port} "
                   f"({self.protocol.upper()}), poll={self.poll_interval}s")
         while True:
-            alerts = self._fetch_new_alerts()
-            for alert in alerts:
-                if self.format == "splunk":
-                    self._send_to_splunk_hec(alert)
-                    log.info(f"Exported (splunk): alert id={alert.get('id')}")
-                else:
-                    line = to_leef(alert) if self.format == "leef" else to_cef(alert)
-                    self._send_to_siem(line)
-                    log.info(f"Exported ({self.format}): {line[:100]}...")
+            self.export_once()
             time.sleep(self.poll_interval)
 
 def main():

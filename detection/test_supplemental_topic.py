@@ -13,7 +13,8 @@ class Msg:
 
 
 class FakeConsumer:
-    def __init__(self, msgs): self.msgs = list(msgs)
+    def __init__(self, msgs): self.msgs = list(msgs); self.commits = []
+    def commit(self, offsets=None, asynchronous=False): self.commits.append(list(offsets))
     def poll(self, t):
         return self.msgs.pop(0) if self.msgs else None
 
@@ -100,6 +101,36 @@ class T(unittest.TestCase):
         r, c = mk([Msg(ev(1), 0, 1)])
         self.assertEqual(r.drain(), [])
         self.assertEqual(len(c.msgs), 1)
+
+
+class Commit(unittest.TestCase):
+    def mk(self, msgs, **kw):
+        c = FakeConsumer(msgs)
+        return SupplementalTopicReader(lambda: c, "t", clock=Clock(), tp_factory=lambda t, p, o: (t, p, o), **kw), c
+
+    def test_nothing_is_committed_for_events_still_waiting_in_the_queue(self):
+        r, c = self.mk([Msg(ev(1), 0, 10), Msg(ev(2), 0, 11)])
+        r.poll_once(); r.poll_once()
+        self.assertEqual(c.commits, [])           # queued, never taken by the engine: must be re-read after a crash
+
+    def test_offsets_are_committed_after_the_engine_took_the_events(self):
+        r, c = self.mk([Msg(ev(1), 0, 10), Msg(ev(2), 1, 7)])
+        r.poll_once(); self.assertEqual(len(r.drain()), 2)
+        r.poll_once()
+        self.assertEqual(sorted(c.commits[0]), [("t", 0, 11), ("t", 1, 8)])
+        r.poll_once(); self.assertEqual(len(c.commits), 1)  # not repeated
+
+    def test_an_event_queued_after_the_drain_is_not_covered_by_the_commit(self):
+        r, c = self.mk([Msg(ev(1), 0, 10)])
+        r.poll_once(); r.drain()
+        c.msgs.append(Msg(ev(2), 0, 11)); r.poll_once()   # commits the first, then reads the second
+        self.assertEqual(c.commits, [[("t", 0, 11)]])
+        self.assertEqual(len(r._out), 1)
+
+    def test_duplicates_and_garbage_still_advance_the_offset(self):
+        r, c = self.mk([Msg(b"nope", 0, 5), Msg(ev(1), 0, 6), Msg(ev(1), 0, 7)])
+        r.poll_once(); r.drain(); r.poll_once()
+        self.assertEqual(c.commits[0], [("t", 0, 8)])
 
 
 if __name__ == "__main__":
