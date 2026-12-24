@@ -63,6 +63,21 @@ jobs:
         working-directory: ${{ matrix.crate }}
         run: cargo test --locked
 
+  control-windows:
+    # The endpoint control agent must build and pass its tests on Windows too (state files, atomic rename, isolation code).
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-win-control-${{ hashFiles('agent/control/Cargo.lock') }}
+      - name: cargo test (Windows)
+        working-directory: agent/control
+        run: cargo test --locked
+
   ebpf-compile:
     # Compile check only: the kernel verifier cannot run on a CI runner. A program also has to be loaded on a real kernel
     # (see docs/runbooks/ebpf-argv-capture-design.md); exec_detail was rejected by the verifier once although it compiled.

@@ -176,6 +176,7 @@ mod tests {
         assert_eq!(s.get("a").unwrap().0, 1);
     }
 
+    #[cfg(unix)] // checks the 0600 file mode, which Windows does not have
     #[test]
     fn file_is_private_and_garbage_lines_are_ignored() {
         use std::os::unix::fs::PermissionsExt;
