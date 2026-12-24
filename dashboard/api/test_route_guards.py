@@ -3,7 +3,7 @@ import ast, glob, os, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VERBS = {"get", "post", "put", "patch", "delete", "api_route"}
-PUBLIC = {("GET", "/api/health"), ("POST", "/api/auth/login"), ("POST", "/api/alerts/grafana")}   # grafana: shared bearer token
+PUBLIC = {("GET", "/api/health"), ("GET", "/api/ready"), ("POST", "/api/auth/login"), ("POST", "/api/alerts/grafana")}   # grafana: shared bearer token
 SESSION_ONLY = {("POST", "/api/auth/logout"), ("GET", "/me")}
 # erasure approvals list: platform operators only, checked by hand; the route must keep calling both of these
 CUSTOM = {("GET", "/api/compliance/erasure/pending"): {"has", "_scope"}}

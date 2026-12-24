@@ -81,7 +81,7 @@ def readiness():
         with _ur.urlopen(PIPELINE_API.rstrip("/") + "/health", timeout=2) as r:
             ok = 200 <= r.status < 300
     except Exception as ex:
-        return JSONResponse({"status": "not_ready", "data_service": "unreachable", "error": type(ex).__name__}, status_code=503)
+        return JSONResponse({"status": "not_ready", "data_service": "unreachable"}, status_code=503)
     if not ok:
         return JSONResponse({"status": "not_ready", "data_service": "unhealthy"}, status_code=503)
     return {"status": "ready", "data_service": "ok"}
