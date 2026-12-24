@@ -1,0 +1,9 @@
+# DET-03: gives the detection container the JA4 known-C2 hash list. The image cannot bundle it (data/ is in .dockerignore),
+# so it is mounted read-only from the repo. After recreating detection, the log must say "JA4+ fingerprinter ready - 5 known C2 hashes"
+# (the number is the entry count of data/ja4_hashes/known_c2.json). 0 means the file was not found.
+services:
+  detection:
+    environment:
+      GHOST_JA4_DB: /ja4/known_c2.json
+    volumes:
+      - ./data/ja4_hashes:/ja4:ro
