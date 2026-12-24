@@ -601,10 +601,14 @@ void EtwProvider::ppid_worker_loop()
             // Only ProcessStart events (flagged in dispatch_event) get
             // ppid enrichment; every other event type passes through
             // unchanged, same as it did before this queue existed.
-            if (evt.reserved[0] == 1) {
+            // WIN-04: the ETW payload already carries the true parent (confirmed on Windows 11 with etw_ppid_probe:
+            // ParentProcessID read by name equals the creating shell's pid). The snapshot is only a fallback for an
+            // event where the read gave nothing or echoed the event's own pid; it used to overwrite the good value
+            // with 0 for every process that had already exited by the time the snapshot was taken.
+            if (evt.reserved[0] == 1 && (evt.ppid == 0 || evt.ppid == evt.pid)) {
                 std::lock_guard<std::mutex> mlk(snapshot_map_mutex_);
                 auto it = snapshot_map_.find(evt.pid);
-                evt.ppid = (it != snapshot_map_.end()) ? it->second : 0;
+                if (it != snapshot_map_.end() && it->second != evt.pid) evt.ppid = it->second;
             }
             // Keep a CRITICAL priority set by the detectors (canary, ETW-TI, temp image loads); everything
             // else stays "high" as before. GHOST_LAYER_ETW (0x02) belongs in the layer field, not priority.
@@ -652,12 +656,9 @@ bool EtwProvider::parse_process_event(PEVENT_RECORD record, ghost_event_t& out)
     fill_common_fields(record, out);
     out.event_type = GHOST_EVT_PROCESS_CREATE;
 
-    // KNOWN ISSUE (queued): ParentProcessID reads succeed but return the
-    // event's own PID rather than the true parent. Two fix attempts
-    // (snapshot-based lookup, both synchronous and background-thread
-    // versions) both broke process_exec capture entirely and were
-    // reverted. Needs proper debugging with a live debugger attached,
-    // not further blind live patching. See memory/issue tracker.
+    // WIN-04 (resolved): ParentProcessID read by name with ArrayIndex 0 returns the true parent. This was
+    // confirmed live with tools/etw_ppid_probe.cpp (child 8688, parent 17336, ETW value 17336). The worker uses
+    // the process snapshot only when this value is missing or equals the event's own pid.
     if (event_id == 1) {
         out.ppid = static_cast<uint32_t>(read_property_ulong(record, L"ParentProcessID"));
     }
