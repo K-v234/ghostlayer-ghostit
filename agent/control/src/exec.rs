@@ -217,6 +217,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))] // probe_collector and restart_collector are not supported actions on Windows (separate collector)
     #[tokio::test]
     async fn probe_tells_a_working_collector_from_a_dead_or_stalled_one() {
         let v = Arc::new(Vitals::new());
@@ -234,6 +235,7 @@ mod tests {
         assert_eq!(js(&r)["probe_event_seen"], false);
     }
 
+    #[cfg(not(windows))] // probe_collector and restart_collector are not supported actions on Windows (separate collector)
     #[tokio::test]
     async fn restart_reattaches_proves_it_with_a_probe_and_is_rate_limited() {
         let v = Arc::new(Vitals::new());
@@ -248,6 +250,7 @@ mod tests {
         assert_eq!(js(&again)["restarted"], false);
     }
 
+    #[cfg(not(windows))] // probe_collector and restart_collector are not supported actions on Windows (separate collector)
     #[tokio::test]
     async fn restart_that_does_not_produce_events_is_reported_as_failed() {
         let v = Arc::new(Vitals::new());

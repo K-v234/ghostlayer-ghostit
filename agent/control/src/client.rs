@@ -544,7 +544,7 @@ mod tests {
         let (o, j) = run1(&cmd("c6", &env_text("c6", "report_status", "2026-01-01T00:15:00Z", "laptop-7")), &mut s).await;
         assert_eq!(o, Outcome::Succeeded as i32);
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
-        assert_eq!((v["agent_version"].as_str(), v["platform"].as_str()), (Some("1.0"), Some("linux")));
+        assert_eq!((v["agent_version"].as_str(), v["platform"].as_str()), (Some("1.0"), Some(if cfg!(windows) { "windows" } else { "linux" })));
     }
 
     fn env_pv(id: &str, action: &str, exp: &str, pv: i64, verification: &str) -> String {
@@ -614,8 +614,14 @@ mod tests {
         let log = d.path().join("e.log");
         let mut s = Executed::open(&log).unwrap();
         assert_eq!(run1(&good("f1", 7), &mut s).await.0, Outcome::Succeeded as i32);
-        for i in 0..20_500 {
-            s.record(&format!("filler{i}"), 1, "{}").unwrap(); // pushes the log past its compaction point
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&log).unwrap(); // one write, not 20,500 synced ones: fast on Windows too
+            let mut text = String::new();
+            for i in 0..20_500 {
+                text.push_str(&format!("filler{i}\t1\t{{}}\n")); // pushes the log past its compaction point
+            }
+            f.write_all(text.as_bytes()).unwrap();
         }
         let mut again = Executed::open(&log).unwrap(); // reopening compacts the log
         assert_eq!(again.policy_floor(), 7);
