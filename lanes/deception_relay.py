@@ -61,10 +61,10 @@ def stamp(raw, tenant):
         alert["relay_claimed_customer_id"] = str(claimed)[:128]
     original = str(alert.get("alert_id") or "")
     if not original:
-        original = hashlib.sha1(json.dumps(alert, sort_keys=True, default=str).encode()).hexdigest()
+        original = hashlib.sha1(json.dumps(alert, sort_keys=True, default=str).encode(), usedforsecurity=False).hexdigest()
     alert["customer_id"] = tenant
     alert["relayed_by"] = "deception-relay"
-    alert["alert_id"] = "dcp-" + hashlib.sha1((tenant + "|" + original).encode()).hexdigest()[:16]
+    alert["alert_id"] = "dcp-" + hashlib.sha1((tenant + "|" + original).encode(), usedforsecurity=False).hexdigest()[:16]
     return json.dumps(alert, separators=(",", ":"), default=str).encode(), None
 
 
