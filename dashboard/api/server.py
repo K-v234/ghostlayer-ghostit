@@ -73,6 +73,20 @@ def health_check():
     return {"status": "ok"}
 
 
+@app.get("/api/ready")
+def readiness():
+    """Ready only when the data service this dashboard reads from answers. /api/health only says the process is up."""
+    import urllib.request as _ur
+    try:
+        with _ur.urlopen(PIPELINE_API.rstrip("/") + "/health", timeout=2) as r:
+            ok = 200 <= r.status < 300
+    except Exception as ex:
+        return JSONResponse({"status": "not_ready", "data_service": "unreachable", "error": type(ex).__name__}, status_code=503)
+    if not ok:
+        return JSONResponse({"status": "not_ready", "data_service": "unhealthy"}, status_code=503)
+    return {"status": "ready", "data_service": "ok"}
+
+
 ALERT_TOKEN = os.environ.get("GHOST_ALERT_WEBHOOK_TOKEN", "")
 ALERT_LOG = os.environ.get("GHOST_ALERT_LOG", "/data/grafana_alerts.jsonl")
 
