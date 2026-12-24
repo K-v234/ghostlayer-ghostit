@@ -1291,6 +1291,11 @@ def threat_mesh_broadcast(origin_deployment: str, fingerprint: str, tactic: str,
     except ImportError:
         _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
         from threat_mesh import ThreatMesh
+    allowed = [o.strip() for o in os.environ.get("GHOST_MESH_ALLOWED_ORIGINS", "").split(",") if o.strip()]
+    if allowed and origin_deployment not in allowed:
+        # Optional guard: with this list set, a report under any other deployment name is refused. (The shared internal secret alone
+        # cannot prove WHICH deployment is speaking; per-deployment credentials are the real fix.)
+        return JSONResponse({"status": "refused", "reason": "origin_not_allowed"}, status_code=403)
     mesh = ThreatMesh()
     result = mesh.broadcast_immunity(origin_deployment, fingerprint, tactic,
                                        technique, comm_pattern, resource_pattern, confidence)

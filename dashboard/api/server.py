@@ -11,7 +11,7 @@ import bcrypt, duckdb
 from fastapi import FastAPI, HTTPException, Depends, Request, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 import urllib.request as _ur
 
@@ -124,10 +124,7 @@ def _load_sessions() -> dict:
 def _save_sessions(sessions: dict):
     try:
         serialisable = {k: {**v, "expires": v["expires"].isoformat()} for k,v in sessions.items()}
-        fd = os.open(SESSION_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as f:
-            json.dump(serialisable, f)
-        os.chmod(SESSION_FILE, 0o600)
+        write_json_atomic(SESSION_FILE, serialisable)   # temp file, fsync, rename: a crash cannot leave a half-written session file
     except Exception as e:
         log.error("session file save failed: %s", e)
 
@@ -138,6 +135,7 @@ import authz
 import safe_input
 import dash_cache
 import alert_log
+from atomic_file import write_json_atomic
 sys.path.insert(0, os.path.expanduser("~/ghostlayer/playbooks"))
 from incident_playbooks import get_playbook_summary
 security = HTTPBearer(auto_error=False)
@@ -491,7 +489,8 @@ def get_incidents(limit: int = 50, session=Depends(_verify_session)):
             return dashboard_queries.incidents_payload(conn, limit, tenant=_tenant)
     except Exception as ex:
         log.error(f"incidents error: {ex}")
-        return {"total": 0, "incidents": [], "error": "incidents unavailable"}
+        # A failed query must NOT look like "no incidents": answer 503 so the screen shows an error, not an empty list.
+        return JSONResponse({"error": "incidents unavailable"}, status_code=503)
 
 @app.get("/api/incidents/{incident_id}/explain")
 def explain_incident(incident_id: str, session=Depends(_verify_session)):
