@@ -17,6 +17,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 
 from archive_writer import write_parquet, SlotIdAllocator, SLOT_RAW
+from seen_journal import SeenJournal
 
 log = logging.getLogger("raw-archive-writer")
 PARTITION_EOF = -191
@@ -53,12 +54,16 @@ def choose_offsets(parts, own, seed):
 
 class RawArchiveWriter:
     def __init__(self, consumer, root, sink, decode, to_event, clock=time.time,
-                 max_events=5000, max_age=20.0, poll_batch=2000, seen_cap=200000):
+                 max_events=5000, max_age=20.0, poll_batch=2000, seen_cap=200000, journal=None):
         self.consumer, self.root, self.sink = consumer, root, sink
         self.decode, self.to_event, self.clock = decode, to_event, clock
         self.max_events, self.max_age, self.poll_batch = max_events, max_age, poll_batch
         self._seen = OrderedDict()
         self._seen_cap = seen_cap
+        self._journal = SeenJournal(journal, seen_cap) if journal else None
+        if self._journal:
+            for i in self._journal.load():
+                self._seen[i] = True
         self._pending, self._pending_ids = [], set()
         self._first = None
         self._ids = SlotIdAllocator(SLOT_RAW)
@@ -101,6 +106,8 @@ class RawArchiveWriter:
         events = [self._build(ev, now) for ev in self._pending]
         path = self._path(now)
         write_parquet(events, path)                 # durable copy first; failure keeps the batch and does not commit
+        if self._journal:
+            self._journal.append(sorted(self._pending_ids))   # durable before the offset commit
         for i in self._pending_ids:
             self._seen[i] = True
         while len(self._seen) > self._seen_cap:
@@ -200,7 +207,8 @@ def main():
     c.subscribe(topics, on_assign=on_assign)
     w = RawArchiveWriter(c, root, event_sink, decode, to_pipeline_event,
                          max_events=int(os.environ.get("GHOST_ARCHIVE_MAX_EVENTS", "5000")),
-                         max_age=float(os.environ.get("GHOST_ARCHIVE_MAX_AGE", "20")))
+                         max_age=float(os.environ.get("GHOST_ARCHIVE_MAX_AGE", "20")),
+                         journal=os.environ.get("GHOST_ARCHIVE_SEEN_FILE") or os.path.join(root, ".seen_events"))
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
