@@ -8,3 +8,9 @@ services:
       GHOST_GW_REPLAY_STATE: /var/lib/ghostit/gateway/replay.state
     volumes:
       - /var/lib/ghostit/gateway:/var/lib/ghostit/gateway
+
+# REL-02: a state file that exists but is unreadable or has damaged lines makes the gateway REFUSE TO START (an empty window would
+# publish re-sent batches twice). To accept the loss once: start with GHOST_GW_REPLAY_RESET=1; the bad file is kept next to it as
+# replay.bad-<unixtime>. Remove the variable again afterwards.
+# REL-07: GHOST_GW_METRICS_TOKEN=<secret> makes /metrics require "Authorization: Bearer <secret>" (Prometheus: authorization.credentials_file).
+# Without it the gateway logs a warning when metrics listen on a non-loopback address: keep port 9445 inside the container network.
