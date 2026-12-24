@@ -372,6 +372,103 @@ class Approval(Base):
         self.assertEqual(e.resume(r.recovery_id, Sim()).outcome, "aborted")
 
 
+class ResumeRevalidation(Base):
+    """An approval is permission for the situation the operator saw. Resume repeats every safety check against the situation now
+    (audit register P0-10, 11, 12; GCRF-02, 03, 04)."""
+
+    def approved(self, m=None, adapter=None, **kw):
+        m = publish(m or manifest(approval_tier="human", risk_envelope={"max_blast_radius": 1, "autonomy_tier": 1}))
+        e = engine(**kw)
+        r = e.run("t", "r", adapter or Sim())
+        self.assertEqual(r.outcome, "awaiting_approval")
+        self.assertTrue(store.approve(r.recovery_id, "operator"))
+        return e, r.recovery_id, m
+
+    def refused(self, e, rid, adapter, why):
+        res = e.resume(rid, adapter)
+        self.assertEqual(res.outcome, "aborted", res.reason)
+        self.assertIn(why, res.reason)
+        self.assertEqual(store.get_recovery(rid)["state"], "aborted")
+        self.assertEqual(adapter.calls, [], "no action may run when the approval is refused")
+
+    def test_unchanged_situation_still_runs_the_approved_repair(self):
+        e, rid, _ = self.approved()
+        a = Sim()
+        self.assertEqual(e.resume(rid, a).outcome, "committed")
+        self.assertEqual(a.calls, ["stage_config", "restart_service"])
+
+    def test_a_different_diagnosis_voids_the_approval(self):
+        e, rid, _ = self.approved()
+        self.refused(e, rid, Sim(classification="misconfiguration"), "diagnosis changed")
+
+    def test_compromise_found_after_approval_is_never_repaired(self):
+        e, rid, _ = self.approved()
+        self.refused(e, rid, Sim(classification="tampering"), "diagnosis changed")
+
+    def test_the_causal_pattern_must_still_be_present(self):
+        e, rid, _ = self.approved()
+        self.refused(e, rid, Sim(signals=("something_else",)), "causal pattern")
+
+    def test_blast_radius_that_grew_voids_the_approval(self):
+        e, rid, _ = self.approved()
+        self.refused(e, rid, Sim(impact={"criticality_score": 10, "blast_radius_count": 2, "unknown_dependencies": False}), "blast radius grew")
+
+    def test_blast_radius_the_operator_approved_is_allowed(self):
+        big = {"criticality_score": 10, "blast_radius_count": 5, "unknown_dependencies": False}
+        e, rid, _ = self.approved(adapter=Sim(impact=big))
+        self.assertEqual(e.resume(rid, Sim(impact=big)).outcome, "committed")
+
+    def test_new_unknown_dependencies_void_the_approval(self):
+        e, rid, _ = self.approved()
+        self.refused(e, rid, Sim(impact={"criticality_score": 10, "blast_radius_count": 1, "unknown_dependencies": True}), "unknown dependencies")
+
+    def test_criticality_that_grew_voids_the_approval(self):
+        e, rid, _ = self.approved()
+        self.refused(e, rid, Sim(impact={"criticality_score": 90, "blast_radius_count": 1, "unknown_dependencies": False}), "criticality grew")
+
+    def test_a_signer_removed_from_trust_voids_the_approval(self):
+        e, rid, _ = self.approved()
+        e.trust = {}                                        # the signer was withdrawn after approval
+        self.refused(e, rid, Sim(), "signature no longer verifies")
+
+    def test_unreadable_trust_file_fails_closed(self):
+        from unittest import mock
+        e, rid, _ = self.approved()
+        e._pinned_trust = False                             # production: trust is re-read from disk on resume
+        with mock.patch.object(C, "load_trust", side_effect=OSError("no such file")):
+            self.refused(e, rid, Sim(), "trust could not be loaded")
+
+    def test_fresh_trust_from_disk_is_the_one_used(self):
+        from unittest import mock
+        e, rid, _ = self.approved()
+        e._pinned_trust = False
+        with mock.patch.object(C, "load_trust", return_value={}):          # disk says: signer no longer trusted
+            self.refused(e, rid, Sim(), "signature no longer verifies")
+
+    def test_capsule_bytes_changed_after_approval(self):
+        e, rid, _ = self.approved()
+        sql("UPDATE gcrf_capsules SET manifest = jsonb_set(manifest, '{recovery_budget,cooldown_seconds}', '5')")
+        self.refused(e, rid, Sim(), "differs from the one that was approved")
+
+    def test_an_old_approval_without_a_recorded_digest_is_not_used(self):
+        e, rid, _ = self.approved()
+        sql("UPDATE gcrf_recoveries SET fingerprint = fingerprint - 'capsule_sha256'")
+        self.refused(e, rid, Sim(), "differs from the one that was approved")
+
+    def test_capsule_that_expired_meanwhile(self):
+        import time
+        from datetime import datetime, timedelta, timezone
+        soon = (datetime.now(timezone.utc) + timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        e, rid, _ = self.approved(manifest(approval_tier="human", risk_envelope={"max_blast_radius": 1, "autonomy_tier": 1}, expires_at=soon))
+        time.sleep(3)
+        self.refused(e, rid, Sim(), "expired")
+
+    def test_governor_limits_apply_at_resume_too(self):
+        e, rid, _ = self.approved()
+        e.limits = governor.Limits(global_per_hour=100, tenant_per_hour=0, breaker_failures=3, breaker_open_s=900)
+        self.refused(e, rid, Sim(), "governor limits")
+
+
 class AntiAbuse(Base):
     def _age(self, seconds):
         sql("UPDATE gcrf_recoveries SET started_at = started_at - make_interval(secs => %s)", float(seconds))

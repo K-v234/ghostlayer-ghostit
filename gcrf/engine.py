@@ -128,6 +128,7 @@ def actions_enabled():
 
 class Engine:
     def __init__(self, trust=None, limits=None, simulate=None, autonomy_tier=None, holder=None, isolation_approval=None):
+        self._pinned_trust = trust is not None            # a caller-supplied trust map is used as given; otherwise it is re-read from disk on resume
         self.trust = C.load_trust() if trust is None else trust
         self.limits = limits or governor.Limits()
         self.simulate = (not actions_enabled()) if simulate is None else simulate
@@ -187,6 +188,7 @@ class Engine:
                                  "no signed capsule matches this causal pattern (%s)" % ",".join(sorted(diag.signals)))
             return Result("no_capsule", rid or "", "no matching capsule")
 
+        fp["capsule_sha256"] = C.digest(m)               # the approval is for THIS manifest; resume refuses a different one
         ok, why = governor.admit(tenant, resource, m, self.limits)
         if not ok:
             if why == "escalate":
@@ -215,22 +217,83 @@ class Engine:
             return Result("awaiting_approval", rid, "; ".join(needs))
         return self._execute(rid, tenant, resource, adapter, m, obs, diag)
 
+    def _fresh_trust(self):
+        """Signer trust as it is NOW (an approval can outlive a revoked signer). None when it cannot be read: fail closed."""
+        if self._pinned_trust:
+            return self.trust
+        try:
+            return C.load_trust()
+        except Exception as e:                       # unreadable or missing trust file: never fall back to the startup copy
+            log.error("GCRF resume: signer trust could not be loaded (%s)", e)
+            return None
+
     def resume(self, rid, adapter):
-        """Continue a recovery an operator approved."""
+        """Continue a recovery an operator approved. An approval is permission for the situation the operator saw, so everything the first
+        run checked is checked again against the situation now, and against what was approved: the same capsule bytes, a signature that
+        verifies under CURRENT trust, the same diagnosis, no greater impact, and the governor's limits. Any doubt ends the recovery (aborted)."""
         rec = store.get_recovery(rid)
         if not rec or rec["state"] != "approved":
             return Result("not_approved", rid)
-        m = next((r["manifest"] for r in store.active_capsules() if r["manifest"]["capsule_id"] == rec["capsule_id"]
-                  and r["manifest"]["version"] == rec["capsule_version"]), None)
-        if m is None:
-            store.finish(rid, "aborted", "capsule was revoked before approval was used")
-            return Result("aborted", rid, "capsule revoked")
-        diag = Diagnosis(**{k: (set(v) if k == "signals" else v) for k, v in rec["fingerprint"]["diagnosis"].items()})
-        obs = adapter.observe(rec["resource"])
+
+        def stop(reason):
+            log.warning("GCRF resume of %s refused: %s", rid, reason)
+            store.finish(rid, "aborted", reason)
+            return Result("aborted", rid, reason)
+
+        resource, tenant = rec["resource"], rec["tenant_id"]
+        row = next((r for r in store.active_capsules() if r["manifest"]["capsule_id"] == rec["capsule_id"]
+                    and r["manifest"]["version"] == rec["capsule_version"]), None)
+        if row is None:
+            return stop("capsule was revoked before approval was used")
+        m, fp = row["manifest"], (rec["fingerprint"] or {})
+        trust = self._fresh_trust()
+        if trust is None:
+            return stop("signer trust could not be loaded: the approval is not used")
+        try:
+            C.validate(m)
+            digest = C.digest(m)
+            if digest != row["manifest_sha256"] or not fp.get("capsule_sha256") or digest != fp["capsule_sha256"]:
+                return stop("capsule differs from the one that was approved")
+            if not C.verify(m, row["signatures"], trust):
+                return stop("capsule signature no longer verifies under the current signer trust")
+            if C.is_expired(m):
+                return stop("capsule expired before the approval was used")
+        except C.CapsuleError as e:
+            return stop("capsule invalid: %s" % e)
+
+        obs = adapter.observe(resource)
         if not obs.get("diverged"):
-            store.finish(rid, "aborted", "divergence resolved before the approved repair started")
-            return Result("aborted", rid, "resolved")
-        return self._execute(rid, rec["tenant_id"], rec["resource"], adapter, m, obs, diag)
+            return stop("divergence resolved before the approved repair started")
+        diag = adapter.diagnose(resource, obs)                       # the diagnosis NOW, not the one stored at approval time
+        approved = (fp.get("diagnosis") or {}).get("classification")
+        if diag.classification != approved:
+            return stop("diagnosis changed from %s to %s: the approval no longer applies" % (approved, diag.classification))
+        if diag.classification in BAD_CLASSES:
+            return stop("tampering or compromise: no repair on an approval")
+        if not adapter.scope_matches(m["scope"], resource):
+            return stop("capsule scope no longer matches the resource")
+        if diag.classification not in m["scope"].get("classifications", ["benign_failure", "misconfiguration"]):
+            return stop("capsule scope does not cover the diagnosis")
+        if not set(m["causal_signature"]) <= set(diag.signals):
+            return stop("the causal pattern the capsule was approved for is no longer present")
+        if not {a["type"] for a in m["actions"]} <= adapter.supported_actions():
+            return stop("the adapter no longer supports every action of the capsule")
+        if not all(adapter.precondition(p, resource, obs, diag) for p in m["preconditions"]):
+            return stop("a capsule precondition no longer holds")
+
+        imp, was = adapter.impact(resource), (fp.get("impact") or {})
+        env = m.get("risk_envelope", {})
+        if imp.get("unknown_dependencies") and not was.get("unknown_dependencies"):
+            return stop("unknown dependencies appeared after the approval")
+        if imp.get("blast_radius_count", 0) > was.get("blast_radius_count", env.get("max_blast_radius", 1)):
+            return stop("blast radius grew from %s to %s after the approval" % (was.get("blast_radius_count"), imp.get("blast_radius_count")))
+        if imp.get("criticality_score", 0) > was.get("criticality_score", imp.get("criticality_score", 0)):
+            return stop("criticality grew after the approval")
+
+        ok, why = governor.admit(tenant, resource, m, self.limits)
+        if not ok:
+            return stop("governor limits now refuse the repair (%s)" % why)
+        return self._execute(rid, tenant, resource, adapter, m, obs, diag)
 
     def _isolate_only(self, tenant, resource, adapter, diag, obs, fp):
         if store.recent_state(resource, ("simulated", "isolated"), 900):
