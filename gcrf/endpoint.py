@@ -18,6 +18,7 @@ from control import commands
 
 from . import outcomes, store
 from .engine import Adapter, Diagnosis, Witness
+from .registry import REGISTRY
 from .executor import ActionFailed, ChannelError
 from .telemetry import TelemetryError
 
@@ -44,7 +45,7 @@ class EndpointAdapter(Adapter):
 
     # ---- capability --------------------------------------------------------------------------------
     def supported_actions(self):
-        return {"restart_collector"} if self.channel is not None else set()
+        return REGISTRY.advertised(self.component, {"restart_collector"}) if self.channel is not None else set()
 
     def scope_matches(self, scope, resource):
         return True

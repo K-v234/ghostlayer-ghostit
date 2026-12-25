@@ -582,7 +582,8 @@ class LagAdapter(Base):
         d = a.diagnose("r", obs)
         self.assertEqual(d.signals, {"consumer_lag_high", "consumer_stalled"})   # committed offset did not move
         sel = engine().select_capsule(a, "r", obs, d)
-        self.assertEqual(sel["capsule_id"], "gcrf.pipeline.consumer_lag.recover")
+        # WI-GC-02: restart_consumer has no executor, so the adapter no longer advertises it and the capsule is never selected
+        self.assertIsNone(sel)
 
     def test_critical_lane_lag_blocks_the_repair(self):
         p = FakeProbe()
@@ -599,7 +600,7 @@ class LagAdapter(Base):
         self.assertFalse(o["diverged"])
         self.assertIn("probe_error", o)
 
-    def test_real_mode_without_an_executor_fails_closed_and_changes_nothing(self):
+    def test_a_capsule_whose_action_has_no_executor_is_not_run_and_changes_nothing(self):
         publish(json_capsule())
         p = FakeProbe()
         p.lag = 5000
@@ -607,8 +608,7 @@ class LagAdapter(Base):
         for _ in range(3):
             a.observe("r")
         r = engine().run("t", "consumer:grp:topic", a)
-        self.assertEqual(r.outcome, "rolled_back")
-        self.assertIn("no executor", r.reason)
+        self.assertEqual(r.outcome, "no_capsule")      # nothing was selected, so nothing ran; the operator is told
 
     def test_witnesses_distinguish_recovery_from_an_offset_gap(self):
         p = FakeProbe()
