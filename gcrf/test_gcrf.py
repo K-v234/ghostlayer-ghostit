@@ -544,6 +544,67 @@ class AntiAbuse(Base):
         self.assertEqual(store.get_recovery(rid)["state"], "interrupted")
 
 
+class KillSwitches(Base):
+    """WI-GC-05: a switch forces observation only; unreadable means refuse; one thrown mid-run stops the action."""
+    def setUp(self):
+        super().setUp()
+        import tempfile
+        self.kd = tempfile.mkdtemp()
+        self._old = os.environ.get("GCRF_KILL_DIR")
+        os.environ["GCRF_KILL_DIR"] = self.kd
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("GCRF_KILL_DIR", None)
+        else:
+            os.environ["GCRF_KILL_DIR"] = self._old
+
+    def _touch(self, name):
+        open(os.path.join(self.kd, name), "w").close()
+
+    def _run(self, tenant="t", resource="svc:agent"):
+        publish(manifest())
+        a = Sim()
+        return a, engine().run(tenant, resource, a)
+
+    def test_no_switch_means_the_repair_runs(self):
+        a, r = self._run()
+        self.assertEqual(r.outcome, "committed")
+
+    def test_global_tenant_and_resource_switches_each_force_simulation(self):
+        for name in ("all", "tenant.t", "resource.svc_agent"):
+            Base.setUp(self)                      # fresh database: the cooldown from the previous attempt must not apply
+            for f in os.listdir(self.kd):
+                os.remove(os.path.join(self.kd, f))
+            self._touch(name)
+            a, r = self._run()
+            self.assertEqual(r.outcome, "simulated", name)
+            self.assertEqual(a.calls, [], name)
+            self.assertTrue(store.get_recovery(r.recovery_id)["simulated"], name)
+
+    def test_a_switch_for_another_tenant_or_resource_does_not_block(self):
+        self._touch("tenant.other")
+        self._touch("resource.svc_other")
+        a, r = self._run()
+        self.assertEqual(r.outcome, "committed")
+
+    def test_unreadable_switch_directory_refuses_to_act(self):
+        os.environ["GCRF_KILL_DIR"] = os.path.join(self.kd, "not_a_dir")
+        open(os.environ["GCRF_KILL_DIR"], "w").close()           # a file where the directory should be
+        a, r = self._run()
+        self.assertEqual(r.outcome, "simulated")
+        self.assertEqual(a.calls, [])
+
+    def test_a_switch_thrown_after_the_lease_stops_the_action(self):
+        publish(manifest())
+        a = Sim()
+        orig = a.checkpoint
+        a.checkpoint = lambda res: (self._touch("all"), orig(res))[1]     # the operator throws the switch during stage 5
+        r = engine().run("t", "svc:agent", a)
+        self.assertEqual(r.outcome, "simulated")
+        self.assertEqual(a.calls, [])
+
+
 class FakeProbe:
     def __init__(self):
         self.lag, self.committed, self.members, self.crit_lag, self.down = 0, {0: 100}, 1, 0, False

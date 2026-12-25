@@ -15,7 +15,7 @@ from psycopg.types.json import Jsonb
 import ghostit_db as G
 from control import commands
 
-from . import history, outcomes, store
+from . import history, killswitch, outcomes, store
 from .engine import Ctx, Diagnosis
 
 log = logging.getLogger("gcrf.desk")
@@ -218,8 +218,9 @@ def execute_approved(adapters, simulate):
         if pair is None:
             _finish(pid, "failed", {"error": "no adapter is configured for %s" % resource})
             continue
-        if simulate:
-            _finish(pid, "simulated", {"note": "simulation: approved, nothing was sent to the agent"})
+        killed, kill_why = killswitch.blocked(p["tenant_id"], resource)
+        if simulate or killed:
+            _finish(pid, "simulated", {"note": ("kill switch: " + kill_why) if killed and not simulate else "simulation: approved, nothing was sent to the agent"})
             log.critical("GCRF (simulation) would isolate %s on the approval of %s", resource, p["decided_by"])
             continue
         adapter = pair[1]

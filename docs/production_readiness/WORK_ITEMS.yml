@@ -333,7 +333,10 @@ items:
   test_command: fail-closed tests
   acceptance: all uncertain states refuse
   evidence_path: artifacts/acceptance/WI-GC-05/
-  status: open
+  status: partly-done
+  note: 'gcrf/killswitch.py: files in GCRF_KILL_DIR (all, tenant.<id>, resource.<name>) force observation only; unreadable or not-a-directory refuses; checked at the start and again right before the action
+    (engine._sim) and for approved isolations (isolation_desk). 5 engine tests (fail on old code) + 5 unit tests. docker-compose.gcrf.yml mounts /etc/ghostit/gcrf-kill read-only; runbook docs/runbooks/gcrf-kill-switch.md.
+    Trust missing/empty already means no capsule verifies. Open: live test of the mount and of a switch thrown during a real (lab) repair; policy expiry and signed-policy audit record checks.'
 - id: WI-GC-06
   phase: 4
   severity: high
