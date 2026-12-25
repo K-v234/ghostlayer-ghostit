@@ -205,7 +205,10 @@ items:
   test_command: python detection tests
   acceptance: same outputs on corpus
   evidence_path: artifacts/acceptance/WI-PL-01/
-  status: open
+  status: partly-done
+  note: 'Step 1 done: detection/test_engine_golden.py replays a fixed 42-event corpus through the real DetectionEngine.run_once and compares 6 alerts (R003, R004, R015, C14_LOLBIN, C14_LOLBIN_CHAIN, MITRE_T1027)
+    with a frozen golden file; deterministic over repeated runs. Corpus does not yet cover ransomware, DNS/JA4, T1110 or entropy paths. Open: split run_once into named stages with this test unchanged, widen
+    the corpus first.'
 - id: WI-PL-02
   phase: 3
   severity: high
