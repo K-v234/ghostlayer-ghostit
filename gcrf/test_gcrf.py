@@ -605,6 +605,36 @@ class KillSwitches(Base):
         self.assertEqual(a.calls, [])
 
 
+class Preview(Base):
+    """WI-GC-07: the operator preview is read-only and shows evidence, impact, actions, rollback and verification."""
+    def test_preview_of_a_simulated_recovery_and_of_one_waiting_for_a_human(self):
+        from gcrf import preview as PV
+        publish(manifest())
+        r = engine(simulate=True).run("t", "svc:agent", Sim(impact={"criticality_score": 80, "blast_radius_count": 1, "unknown_dependencies": True}))
+        before = (sql("SELECT count(*) AS n FROM gcrf_recoveries")[0]["n"], sql("SELECT count(*) AS n FROM gcrf_leases")[0]["n"])
+        with G.connect(DSN) as c:
+            p = PV.preview(c, r.recovery_id)
+        after = (sql("SELECT count(*) AS n FROM gcrf_recoveries")[0]["n"], sql("SELECT count(*) AS n FROM gcrf_leases")[0]["n"])
+        self.assertEqual(before, after)                                   # writes nothing
+        self.assertEqual(p["evidence"]["diagnosis"]["classification"], "benign_failure")
+        self.assertEqual(p["impact"]["criticality_score"], 80)
+        self.assertEqual([a["type"] for a in p["actions"]], ["stage_config", "restart_service"])
+        self.assertEqual(p["verification"], ["probe_ok", "heartbeat_fresh"])
+        self.assertEqual(p["rollback"], "restore_previous_config")
+        self.assertTrue(any("unknown dependencies" in n for n in p["approval_needed"]))
+        self.assertTrue(any("no owner" in g for g in p["gaps"]))
+        self.assertTrue(any("no registered executor" in g for g in p["gaps"]))      # the sim component has none: said, not hidden
+        text = PV.render(p)
+        self.assertIn("A human must approve because", text)
+        self.assertIn("restore_previous_config", text)
+
+    def test_preview_of_an_unknown_recovery_is_refused(self):
+        from gcrf import preview as PV
+        with G.connect(DSN) as c:
+            with self.assertRaises(PV.PreviewError):
+                PV.preview(c, "00000000-0000-0000-0000-000000000000")
+
+
 class FakeProbe:
     def __init__(self):
         self.lag, self.committed, self.members, self.crit_lag, self.down = 0, {0: 100}, 1, 0, False
