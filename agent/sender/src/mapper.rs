@@ -153,7 +153,7 @@ mod loss_report_tests {
     #[test]
     fn telemetry_loss_notice_takes_the_critical_lane_and_keeps_its_numbers() {
         let v = json!({"type": "telemetry_loss", "comm": "ghost-agent", "pid": 9, "uid": 0, "lane": "critical", "timestamp": 1.0e9,
-                       "interval_s": 30, "ring_standard": 12, "channel_standard": 0, "critical_waits": 3});
+                       "interval_s": 30, "ring_standard": 12, "channel_standard": 0, "critical_waits": 3, "cmdline": "new: ring_standard=12"});
         assert!(is_critical(&v));
         let rec = crate::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "e".into(), time_ns: 1, event: v };
         let e = map_event(&rec, "linux");
@@ -161,5 +161,6 @@ mod loss_report_tests {
         assert_eq!(e.priority, Priority::Critical as i32);
         assert_eq!(e.attributes.get("ring_standard").map(String::as_str), Some("12"));
         assert_eq!(e.attributes.get("critical_waits").map(String::as_str), Some("3"));
+        assert_eq!(e.process.as_ref().map(|p| p.cmdline.as_str()), Some("new: ring_standard=12"), "the numbers must reach the stored args column");
     }
 }
