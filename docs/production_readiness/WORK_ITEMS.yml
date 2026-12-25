@@ -21,7 +21,8 @@ items:
   test_command: cargo test -p ghost-agent events; cargo test (gateway); golden fixtures
   acceptance: same event replayed 10x keeps one event_id; two identical distinct events differ
   evidence_path: artifacts/acceptance/WI-ID-01/
-  status: open
+  status: partly-done
+  note: Deterministic ids (Linux and Windows fallback) and Windows source name (src) built and unit-tested; see EVENT_CONTRACT.md. Gateway/store dedupe is WI-DL-01; live proof pending an owner window.
 - id: WI-ID-02
   phase: 1
   severity: critical
@@ -33,6 +34,7 @@ items:
   acceptance: restart and replay reuse ids, no reuse across boot
   evidence_path: artifacts/acceptance/WI-ID-02/
   status: open
+  note: Sequence already survives restarts inside a boot (outbox reads the log); covered by new restart test. Needs a decision whether anything beyond that is required.
 - id: WI-ID-03
   phase: 1
   severity: critical

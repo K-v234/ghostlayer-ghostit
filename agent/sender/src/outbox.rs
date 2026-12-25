@@ -68,6 +68,7 @@ struct Inner {
     max_live: usize,
     max_bytes: usize,               // cap on the whole queue (window + spilled), GHOST_OUTBOX_MAX_MB
     live_bytes: usize,              // whole queue
+    sensor: String,                 // namespace of the event id, see `event_id_for`
 }
 
 pub struct Outbox {
@@ -86,6 +87,26 @@ fn now_ns() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0)
+}
+
+/// Sensor namespace used when the program does not name one.
+pub const DEFAULT_SENSOR: &str = "agent";
+const EVENT_ID_MAX: usize = 64; // the gateway refuses longer ids
+
+/// Stable identity of one event: `<sensor>.<boot_id>.<sequence>`. The same (sensor, boot, sequence) always gives the same id, so a record
+/// that is read back from the outbox, retried or re-sent keeps its id; two different events never share one, because the sequence is
+/// strictly increasing inside a boot and a restart inside the same boot continues it. The id is NOT derived from the payload: two
+/// identical events at different sequences are different events. If the text would exceed the gateway limit (a boot id longer than
+/// the standard 36 characters) a random id is used instead and the determinism is lost for that event; this never happens with the
+/// Linux boot id or the UUID the Windows sidecar generates.
+pub fn event_id_for(sensor: &str, boot: &str, seq: u64) -> String {
+    let id = format!("{sensor}.{boot}.{seq}");
+    if id.len() <= EVENT_ID_MAX { id } else { uuid::Uuid::new_v4().to_string() }
+}
+
+/// True for an id the gateway accepts and a consumer can store: 1 to 64 bytes of ASCII letters, digits, `.`, `_`, `-`.
+pub fn valid_event_key(k: &str) -> bool {
+    !k.is_empty() && k.len() <= EVENT_ID_MAX && k.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// Identifies one boot of this machine; changes on every reboot.
@@ -230,6 +251,7 @@ impl Outbox {
                 recs, sizes, mem_bytes, mem_max, spilled, cursor, file_len, next_seq, file, acked_hw, dead_lines,
                 compact_min: 20_000, max_live: 5_000_000,
                 max_bytes: max_bytes_from_env(), live_bytes,
+                sensor: DEFAULT_SENSOR.to_string(),
             }),
             dropped: AtomicU64::new(0),
             rejected: AtomicU64::new(0),
@@ -238,6 +260,11 @@ impl Outbox {
     }
 
     pub fn boot_id(&self) -> &str { &self.boot_id }
+    /// Names the sensor namespace of the event ids (for example `ebpf`, `etw`). Call once at start, before the first push; at most 8 bytes.
+    pub fn set_sensor(&self, sensor: &str) {
+        assert!(!sensor.is_empty() && sensor.len() <= 8 && !sensor.contains('.'), "bad sensor name");
+        self.inner.lock().unwrap().sensor = sensor.to_string();
+    }
     /// Records queued in total (memory window + spilled to the log).
     /// Locks the queue and notes a long wait (`what` says who waited).
     fn lock_timed(&self, what: &str) -> std::sync::MutexGuard<'_, Inner> {
@@ -274,6 +301,16 @@ impl Outbox {
     /// `durable=false` (standard): group commit - in the OS page cache until the next
     /// `sync()` - and dropped (counted, returns Ok(0)) when the whole queue is at its cap.
     pub fn push_with(&self, event: Value, durable: bool) -> std::io::Result<u64> {
+        self.push_keyed(event, durable, None)
+    }
+
+    /// Like `push_with`, with an identity chosen by the SOURCE of the event. A source that can send the same event again (the Windows
+    /// collector replays its unconfirmed window after a broken connection) names each event once, when it is created, and puts that
+    /// name on every copy: all copies then carry the same `event_id`, so a consumer can tell a replay from a new event. The
+    /// sequence number stays new for every push (the gateway's ordering and acknowledgement depend on it).
+    /// A key that is empty, longer than 64 bytes or has characters outside `[A-Za-z0-9._-]` is refused: the event gets the normal id.
+    pub fn push_keyed(&self, event: Value, durable: bool, key: Option<String>) -> std::io::Result<u64> {
+        let key = key.filter(|k| valid_event_key(k));
         let mut g = self.lock_timed("push");
         if !durable && (g.recs.len() + g.spilled >= g.max_live || g.live_bytes >= g.max_bytes) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -282,7 +319,7 @@ impl Outbox {
         let rec = Stored {
             boot_id: self.boot.clone(),
             seq: g.next_seq,
-            event_id: uuid::Uuid::new_v4().to_string(),
+            event_id: key.unwrap_or_else(|| event_id_for(&g.sensor, &self.boot, g.next_seq)),
             time_ns: now_ns(),
             event_json: event.to_string(),
         };
@@ -688,5 +725,95 @@ mod failure_tests {
         drop(ob);
         let again = Outbox::open(d.path(), "b2").unwrap();
         assert_eq!(again.len(), 2, "both records survive a restart: {}", std::fs::read_to_string(&path).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod event_identity_tests {
+    use super::*;
+    use serde_json::json;
+
+    const BOOT: &str = "0a1b2c3d-0000-4000-8000-123456789abc";
+
+    #[test]
+    fn id_is_sensor_boot_sequence_and_fits_the_gateway_limit() {
+        let id = event_id_for("ebpf", BOOT, u64::MAX);
+        assert_eq!(id, format!("ebpf.{BOOT}.{}", u64::MAX));
+        assert!(id.len() <= 64, "{} bytes", id.len());
+        assert_eq!(event_id_for("etw", BOOT, 7), event_id_for("etw", BOOT, 7), "same input, same id");
+    }
+
+    #[test]
+    fn identical_payloads_get_different_ids() {
+        let d = tempfile::tempdir().unwrap();
+        let ob = Outbox::open(d.path(), BOOT).unwrap();
+        ob.set_sensor("ebpf");
+        let e = json!({"type": "exec", "pid": 1, "comm": "same"});
+        ob.push(e.clone()).unwrap();
+        ob.push(e).unwrap();
+        let b = ob.peek_batch(10);
+        assert_eq!(b.len(), 2);
+        assert_ne!(b[0].event_id, b[1].event_id, "two identical but distinct events are two events");
+    }
+
+    #[test]
+    fn retry_and_restart_keep_the_id() {
+        let d = tempfile::tempdir().unwrap();
+        let first: Vec<String>;
+        {
+            let ob = Outbox::open(d.path(), BOOT).unwrap();
+            ob.set_sensor("etw");
+            for i in 0..5 { ob.push(json!({"i": i})).unwrap(); }
+            first = ob.peek_batch(10).iter().map(|r| r.event_id.clone()).collect();
+            let again: Vec<String> = ob.peek_batch(10).iter().map(|r| r.event_id.clone()).collect();
+            assert_eq!(first, again, "a re-read for a retry keeps the ids");
+        }
+        let ob = Outbox::open(d.path(), BOOT).unwrap(); // restart in the same boot
+        let after: Vec<String> = ob.peek_batch(10).iter().map(|r| r.event_id.clone()).collect();
+        assert_eq!(first, after, "ids read back from the log are the stored ones");
+        ob.set_sensor("etw");
+        ob.push(json!({"i": 5})).unwrap();
+        let all: Vec<String> = ob.peek_batch(10).iter().map(|r| r.event_id.clone()).collect();
+        let mut uniq = all.clone(); uniq.sort(); uniq.dedup();
+        assert_eq!(all.len(), 6);
+        assert_eq!(uniq.len(), 6, "a restart inside the boot continues the sequence, no id is reused");
+    }
+
+    #[test]
+    fn a_source_key_is_kept_on_every_copy_and_bad_keys_are_ignored() {
+        let d = tempfile::tempdir().unwrap();
+        let ob = Outbox::open(d.path(), BOOT).unwrap();
+        ob.set_sensor("etw");
+        let e = json!({"type": "process_exec", "pid": 4});
+        ob.push_keyed(e.clone(), false, Some("etw.1777.42".into())).unwrap();
+        ob.push_keyed(e.clone(), false, Some("etw.1777.42".into())).unwrap(); // the replayed copy
+        ob.push_keyed(e.clone(), false, Some("bad key\n".into())).unwrap();
+        ob.push_keyed(e, false, Some("x".repeat(65))).unwrap();
+        let b = ob.peek_batch(10);
+        assert_eq!(b[0].event_id, "etw.1777.42");
+        assert_eq!(b[1].event_id, "etw.1777.42", "a replay carries the same id");
+        assert_ne!(b[0].seq, b[1].seq, "but the gateway still sees a new sequence");
+        assert!(b[2].event_id.starts_with("etw.") && b[2].event_id.contains(BOOT), "invalid key: normal deterministic id");
+        assert!(b[3].event_id.len() <= 64);
+    }
+
+    #[test]
+    fn a_new_boot_never_reuses_an_id_even_at_the_same_sequence() {
+        assert_ne!(event_id_for("ebpf", BOOT, 1), event_id_for("ebpf", "ffffffff-0000-4000-8000-000000000000", 1));
+        assert_ne!(event_id_for("ebpf", BOOT, 1), event_id_for("etw", BOOT, 1), "sensor namespaces differ");
+    }
+
+    #[test]
+    fn too_long_a_boot_id_falls_back_to_a_valid_random_id() {
+        let long = "x".repeat(60);
+        let id = event_id_for("ebpf", &long, 1);
+        assert!(id.len() <= 64 && !id.contains(&long));
+    }
+
+    #[test]
+    #[should_panic]
+    fn sensor_name_with_a_dot_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        Outbox::open(d.path(), BOOT).unwrap().set_sensor("a.b");
     }
 }

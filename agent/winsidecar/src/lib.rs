@@ -266,7 +266,18 @@ pub fn normalize(line: &str) -> Result<Value, Skip> {
     Ok(Value::Object(m))
 }
 
-fn push(outbox: &Outbox, ev: Value, st: &mut Stats, tracker: &mut AckTracker) {
+/// The collector stamps every event with `src` ("<collector start>.<counter>") when the event is created, and keeps it on every replay.
+/// The sidecar turns it into the event id (`etw.<src>`), so a replayed line carries the id of its first copy. A missing or malformed
+/// `src` (an old collector, a summary made here) gives the normal outbox id.
+pub fn source_event_id(ev: &mut Value) -> Option<String> {
+    let src = ev.as_object_mut()?.remove("src")?;
+    let src = src.as_str().filter(|s| !s.is_empty())?;
+    let id = format!("etw.{src}");
+    ghostit_sender::outbox::valid_event_key(&id).then_some(id)
+}
+
+fn push(outbox: &Outbox, mut ev: Value, st: &mut Stats, tracker: &mut AckTracker) {
+    let key = source_event_id(&mut ev);
     let critical = mapper::is_critical(&ev);
     // push_with can fsync: keep it off the async worker threads where the runtime allows it.
     let multi = matches!(
@@ -274,7 +285,7 @@ fn push(outbox: &Outbox, ev: Value, st: &mut Stats, tracker: &mut AckTracker) {
         Ok(tokio::runtime::RuntimeFlavor::MultiThread)
     );
     let t = Instant::now();
-    let res = if multi { tokio::task::block_in_place(|| outbox.push_with(ev, critical)) } else { outbox.push_with(ev, critical) };
+    let res = if multi { tokio::task::block_in_place(|| outbox.push_keyed(ev, critical, key)) } else { outbox.push_keyed(ev, critical, key) };
     let took = t.elapsed();
     st.max_push_ms = st.max_push_ms.max(took.as_millis() as u64);
     if took >= SLOW_PUSH {
@@ -552,6 +563,36 @@ mod tests {
         assert!(mapper::is_critical(&v));
         let v = normalize(r#"{"ts":1,"type":"canary_hit","priority":"critical"}"#).unwrap();
         assert!(mapper::is_critical(&v));
+    }
+
+    #[test]
+    fn source_id_becomes_the_event_id_and_is_not_forwarded() {
+        let mut v = serde_json::json!({"type":"x","src":"1777.42"});
+        assert_eq!(source_event_id(&mut v).as_deref(), Some("etw.1777.42"));
+        assert!(v.get("src").is_none());
+        for bad in [serde_json::json!({"src":""}), serde_json::json!({"src":"a b"}), serde_json::json!({"src":7}), serde_json::json!({"src":"x".repeat(70)}), serde_json::json!({})] {
+            let mut b = bad;
+            assert_eq!(source_event_id(&mut b), None, "{b}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_replayed_line_keeps_its_event_id_a_new_line_gets_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ob = Outbox::open(dir.path(), "win-test").unwrap();
+        ob.set_sensor("etw");
+        // line 1 sent, connection broke, the collector replays it, then sends line 2; one line has no src (old collector)
+        let a = r#"{"ts":1790000000000000000,"src":"900.1","type":"process_exec","pid":4,"comm":"a.exe"}"#;
+        let b = r#"{"ts":1790000000000000001,"src":"900.2","type":"process_exec","pid":5,"comm":"b.exe"}"#;
+        let old = r#"{"ts":1790000000000000002,"type":"process_exec","pid":6,"comm":"c.exe"}"#;
+        let data = format!("{a}\n{a}\n{b}\n{old}\n");
+        let st = handle_conn(data.as_bytes(), &ob).await;
+        assert_eq!(st.accepted, 4);
+        let ids: Vec<String> = ob.peek_batch(10).iter().map(|r| r.event_id.clone()).collect();
+        assert_eq!(ids[0], "etw.900.1");
+        assert_eq!(ids[1], "etw.900.1", "the replay carries the first copy's id");
+        assert_eq!(ids[2], "etw.900.2");
+        assert!(ids[3].starts_with("etw.win-test."), "no src: the deterministic outbox id, got {}", ids[3]);
     }
 
     #[tokio::test]

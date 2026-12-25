@@ -19,6 +19,7 @@
 #include <fstream>
 #include <functional>
 #include "ack_window.h"
+#include "source_stamp.h"
 
 // Config file: C:\ProgramData\GhostIT\ghost_config.ini
 // [pipeline]
@@ -116,6 +117,8 @@ private:
     // opening a new socket before the previous one (from the "losing"
     // thread) was ever tracked for cleanup.
     std::mutex         reconnect_mutex_;
+    // Names each event once, at creation ("src" in the line). A replay sends the stored line again, so it keeps its name.
+    ghost_src::SourceStamper stamper_{(uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()};
     std::atomic<bool>  connected_;
     std::atomic<bool>  running_;
     std::atomic<int>   missed_hb_;

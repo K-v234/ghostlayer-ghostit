@@ -54,6 +54,7 @@ async fn real() -> Result<(), String> {
     let outbox = Arc::new(
         Outbox::open_with_floor(Path::new(&dir), &boot_id(Path::new(&dir)), floor).map_err(|e| format!("outbox: {e}"))?,
     );
+    outbox.set_sensor("etw");
     let cfg = sender::Config {
         endpoint: env("GHOST_GW_URL")?,
         domain: env("GHOST_GW_DOMAIN")?,
