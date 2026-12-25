@@ -76,6 +76,16 @@ static std::pair<std::string,int> read_pipeline_config(
 static std::string read_api_key_from_config(const std::string& default_key)
 {
     std::string key = default_key;
+    // sidecar.key (written by scripts/windows/register_tasks.ps1, readable only by SYSTEM and Administrators) wins over the ini value;
+    // the sidecar reads the same file (GHOST_SIDECAR_KEY_FILE), so both sides always agree and no secret sits in the ini.
+    {
+        std::ifstream kf("C:\\ProgramData\\GhostIT\\sidecar.key");
+        std::string k;
+        if (kf.is_open() && std::getline(kf, k)) {
+            while (!k.empty() && (k.back() == '\r' || k.back() == ' ' || k.back() == '\t')) k.pop_back();
+            if (!k.empty()) return k;
+        }
+    }
     std::ifstream f("C:\\ProgramData\\GhostIT\\ghost_config.ini");
     if (!f.is_open()) return key;
     std::string line;

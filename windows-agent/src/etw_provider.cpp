@@ -125,6 +125,13 @@ static bool sample_file_entropy_nt(const std::wstring& nt_name, float& out_entro
     const std::wstring win32 = L"\\\\?\\GLOBALROOT" + nt_name;
     WIN32_FILE_ATTRIBUTE_DATA fad;
     if (!GetFileAttributesExW(win32.c_str(), GetFileExInfoStandard, &fad)) return false;
+    // Older MinGW headers (Ubuntu 22.04 CI) do not define these two Windows 10 attribute bits.
+#ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
+#define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x00040000
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+#define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x00400000
+#endif
     const DWORD skip = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN |
                        FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_REPARSE_POINT;
     if (fad.dwFileAttributes & skip) return false;

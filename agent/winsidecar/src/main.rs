@@ -73,6 +73,16 @@ async fn real() -> Result<(), String> {
             let _ = ob.sync();
         }
     });
+    let key = winsidecar::resolve_key(
+        std::env::var("GHOST_SIDECAR_KEY").ok(),
+        std::env::var("GHOST_SIDECAR_KEY_FILE").ok(),
+        std::env::var("GHOST_SIDECAR_REQUIRE_KEY").map(|v| v == "1").unwrap_or(false),
+        |p| std::fs::read_to_string(p),
+    )?;
+    if key.is_none() {
+        eprintln!("ghostit-winsidecar: WARNING: no sidecar key is configured, so any local process can send events to {listen}. Set GHOST_SIDECAR_KEY_FILE and GHOST_SIDECAR_REQUIRE_KEY=1 (scripts/windows/register_tasks.ps1 does this).");
+    }
+    let key: Arc<Option<String>> = Arc::new(key);
     let listener = TcpListener::bind(listen).await.map_err(|e| format!("bind {listen}: {e}"))?;
     eprintln!("ghostit-winsidecar: listening on {listen}, outbox {dir}");
     let gate = Arc::new(Semaphore::new(16));
@@ -83,9 +93,10 @@ async fn real() -> Result<(), String> {
             Err(_) => continue, // too many collectors: drop the connection
         };
         let ob = outbox.clone();
+        let key = key.clone();
         tokio::spawn(async move {
-            let st = winsidecar::handle_conn_duplex(sock, &ob).await;
-            if st.oversize || st.invalid > 0 || st.failed > 0 {
+            let st = winsidecar::handle_conn_duplex_keyed(sock, &ob, key.as_deref()).await;
+            if st.oversize || st.invalid > 0 || st.failed > 0 || st.unauthenticated {
                 eprintln!("ghostit-winsidecar: connection closed: {st:?}");
             }
             drop(permit);

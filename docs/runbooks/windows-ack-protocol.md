@@ -31,3 +31,11 @@ Event lines are counted from 1 on every connection. Heartbeats, the key line and
 **Not covered.** The collector's socket and thread code only runs on Windows: it is compile-checked here and proven by the live test above. Events the collector never receives from ETW (kernel buffer overflow) are a different problem.
 
 **Rollback.** `update_agent.ps1` keeps `<name>.exe.prev` for both programs; either can go back alone.
+
+## Sidecar key (WIN-05, WIN-06)
+
+The sidecar listens on loopback only, but without a key any local process could send it events. `ghostit-winsidecar` now reads its key from `GHOST_SIDECAR_KEY` (the value) or `GHOST_SIDECAR_KEY_FILE` (a file; an unreadable or empty file is an error, never "no key"). With `GHOST_SIDECAR_REQUIRE_KEY=1` it refuses to start without a key of at least 16 characters; without a key it still starts but prints a warning on every start.
+
+`scripts/windows/register_tasks.ps1` creates `C:\ProgramData\GhostIT\sidecar.key` (64 random hex characters, limited to SYSTEM and Administrators, kept if it already exists) and writes `GHOST_SIDECAR_KEY_FILE` and `GHOST_SIDECAR_REQUIRE_KEY=1` into the sidecar launcher. The collector reads the same file first (before `api_key` in `ghost_config.ini`) and sends it as its first line. `-NoSidecarKey` skips all of it.
+
+A machine registered before this change (the lab PC) keeps working unchanged. To turn it on there: create the key file the same way, add the two lines to `run-sidecar.cmd`, then update both programs (new collector first or together; an old collector sends the ini key, which will not match).

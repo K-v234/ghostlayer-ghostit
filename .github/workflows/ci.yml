@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [gateway, agent/sender, agent/control, pqcrypto, agent/rust]
+        crate: [gateway, agent/sender, agent/control, agent/winsidecar, pqcrypto, agent/rust]
     steps:
       - uses: actions/checkout@v4
       - name: System packages
@@ -62,6 +62,48 @@ jobs:
       - name: cargo test
         working-directory: ${{ matrix.crate }}
         run: cargo test --locked
+
+  windows-collector:
+    # WIN-01: the C++ ETW collector is cross-compiled with mingw-w64 (the same way releases are built) so a change that no longer
+    # builds is caught here, and the parts without Windows code run as plain host tests.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources; sudo apt-get update -qq && sudo apt-get install -y -qq mingw-w64 cmake make g++
+      - name: Use the posix-thread MinGW compiler (std::mutex and std::thread need it)
+        run: |
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+      - name: Cross-compile GhostITAgent.exe
+        run: |
+          mkdir -p /tmp/winbuild && cd /tmp/winbuild
+          cmake "$GITHUB_WORKSPACE/windows-agent" -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/windows-agent/cmake/mingw-w64.cmake" -DCMAKE_BUILD_TYPE=Release
+          make -j2
+          test -s bin/GhostITAgent.exe
+      - name: Host tests (no Windows code)
+        run: |
+          g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_account_cache.cpp windows-agent/src/account_cache.cpp -o /tmp/t_account && /tmp/t_account
+          g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_ack_window.cpp -o /tmp/t_ack && /tmp/t_ack
+
+  windows-ack-protocol:
+    # WIN-07: the collector's real protocol code against the real sidecar, with the sidecar killed (kill -9) in the middle of a stream.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-winsidecar-ack-${{ hashFiles('agent/winsidecar/Cargo.lock') }}
+      - name: Build the test servers
+        working-directory: agent/winsidecar
+        run: cargo build --locked --examples
+      - name: Run the cross-language kill test
+        run: |
+          g++ -std=c++17 -O1 -I windows-agent/src windows-agent/tests/ack_protocol_harness.cpp -o /tmp/ackh
+          /tmp/ackh agent/winsidecar/target/debug/examples/ack_server agent/winsidecar/target/debug/examples/ack_dump 8
 
   control-windows:
     # The endpoint control agent must build and pass its tests on Windows too (state files, atomic rename, isolation code).

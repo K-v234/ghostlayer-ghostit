@@ -7,8 +7,11 @@
 #                        -ControlUrl https://10.0.0.5:9444 -TrustPath ...
 #   (the same line without -DryRun does it)
 #
-# It writes no key, certificate or password: the launchers only hold PATHS to files that must already exist. It refuses to replace an
-# existing launcher or task unless you add -Force. -DryRun checks everything and changes nothing.
+# It writes no certificate or password: the launchers only hold PATHS to files that must already exist. The one secret it creates is
+# the sidecar key (sidecar.key, 64 random hex characters, limited to SYSTEM and Administrators): the collector sends it as its first
+# line and the sidecar requires it (GHOST_SIDECAR_REQUIRE_KEY=1), so no other local process can inject events (WIN-05, WIN-06).
+# An existing sidecar.key is kept, never rotated here. -NoSidecarKey skips all of this (the sidecar then warns at every start).
+# It refuses to replace an existing launcher or task unless you add -Force. -DryRun checks everything and changes nothing.
 # NOT yet run on a Windows machine at the time of writing: use -DryRun first and read what it says.
 param(
     [Parameter(Mandatory)][string]$GatewayUrl,
@@ -22,6 +25,7 @@ param(
     [string]$ControlDomain = "",
     [string]$SidecarListen = "127.0.0.1:9100",
     [string]$Root = "C:\ProgramData\GhostIT",
+    [switch]$NoSidecarKey,
     [switch]$DryRun,
     [switch]$Force
 )
@@ -30,6 +34,7 @@ $bin = Join-Path $Root "bin"
 $outboxDir = Join-Path $Root "outbox-v2"      # the sidecar's durable queue (its default)
 $logDir = Join-Path $Root "outbox"            # sidecar.out / sidecar.err
 $ctlDir = Join-Path $Root "control"           # controld state and logs
+$keyFile = Join-Path $Root "sidecar.key"      # shared by the collector and the sidecar
 if (-not $ControlDomain) { $ControlDomain = $Domain }
 
 $problems = New-Object System.Collections.Generic.List[string]
@@ -69,7 +74,9 @@ $sidecarCmd = @(
     "set `"GHOST_GW_CERT=$CertPath`"",
     "set `"GHOST_GW_KEY=$KeyPath`"",
     "set `"GHOST_OUTBOX_DIR=$outboxDir`"",
-    "set `"GHOST_SIDECAR_LISTEN=$SidecarListen`"",
+"set `"GHOST_SIDECAR_LISTEN=$SidecarListen`"",
+    $(if ($NoSidecarKey) { "rem no sidecar key configured (-NoSidecarKey)" } else { "set `"GHOST_SIDECAR_KEY_FILE=$keyFile`"" }),
+    $(if ($NoSidecarKey) { "rem key not required" } else { "set `"GHOST_SIDECAR_REQUIRE_KEY=1`"" }),
     "`"$(Join-Path $bin 'ghostit-winsidecar.exe')`" >> `"$(Join-Path $logDir 'sidecar.out')`" 2>> `"$(Join-Path $logDir 'sidecar.err')`""
 )
 $controlCmd = @(
@@ -89,6 +96,7 @@ if ($DryRun) {
     Write-Host "DRY RUN: nothing was changed. All checks passed. It would:"
     Write-Host "  - create folders: $outboxDir, $logDir, $ctlDir"
     Write-Host "  - write $($launchers['GhostSidecar']) and $($launchers['GhostControl']) (paths only, no secrets)"
+    if ($NoSidecarKey) { Write-Host "  - NOT create a sidecar key (-NoSidecarKey): any local process could send events to the sidecar" } elseif (Test-Path -LiteralPath $keyFile) { Write-Host "  - keep the existing sidecar key $keyFile" } else { Write-Host "  - create the sidecar key $keyFile (random, limited to SYSTEM and Administrators)" }
     Write-Host "  - limit $bin to SYSTEM and Administrators (the tasks run these files as SYSTEM)"
     Write-Host "  - register tasks GhostSidecar and GhostControl (SYSTEM, at boot, highest) and start them"
     Write-Host "  - run harden_tasks.ps1 if it is next to this script"
@@ -96,6 +104,17 @@ if ($DryRun) {
 }
 
 foreach ($d in @($outboxDir, $logDir, $ctlDir)) { New-Item -ItemType Directory -Force $d | Out-Null }
+if (-not $NoSidecarKey -and -not (Test-Path -LiteralPath $keyFile)) {
+    $raw = New-Object byte[] 32
+    $rng = New-Object System.Security.Cryptography.RNGCryptoServiceProvider
+    $rng.GetBytes($raw)
+    $rng.Dispose()
+    $hex = (($raw | ForEach-Object { $_.ToString("x2") }) -join "")
+    Set-Content -LiteralPath $keyFile -Value $hex -Encoding ASCII
+    & icacls.exe $keyFile /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" | Out-Null
+    if ($LASTEXITCODE -ne 0) { Remove-Item -LiteralPath $keyFile -Force; throw "icacls failed on $keyFile: the key file was removed again" }
+    "sidecar key created: $keyFile"
+}
 Set-Content -LiteralPath $launchers["GhostSidecar"] -Value $sidecarCmd -Encoding ASCII
 Set-Content -LiteralPath $launchers["GhostControl"] -Value $controlCmd -Encoding ASCII
 
