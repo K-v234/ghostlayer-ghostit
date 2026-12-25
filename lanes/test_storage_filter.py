@@ -56,6 +56,22 @@ class Process(unittest.TestCase):
         self.assertEqual(len(sent), 3); self.assertEqual(stats["forwarded"], 3); self.assertEqual(stats["filtered"], 2)
         self.assertTrue(all(e["_archived"] for e in sent))
 
+    def test_an_event_that_cannot_be_converted_is_counted_and_skipped_not_fatal(self):
+        """WI-PL-02: before, one such event raised out of process_once, the lane exited, and the same batch came back forever."""
+        class Ev:
+            def __init__(self, d): self.d, self.tenant_id, self.event_id = d, "t1", "e"
+        evs = [Ev({"score": 50}), Ev(None), Ev({"score": 60})]
+        class Src:
+            def fetch_events(self): return evs
+        sent = []
+        class Fwd:
+            def send(self, tenant, events): sent.extend(events); return True
+        sl.to_pipeline_event = lambda ev: dict(ev.d)   # dict(None) raises TypeError for the middle event
+        stats = {"forwarded": 0, "no_key": 0, "filtered": 0}
+        sl.process_once(Src(), Fwd(), stats)
+        self.assertEqual(stats["poison"], 1)
+        self.assertEqual(len(sent), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
