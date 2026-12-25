@@ -20,9 +20,10 @@ class SlowForest:
 
 class IForestAsync(unittest.TestCase):
     def setUp(self):
-        self.d = tempfile.mkdtemp(); self.old = M.MODEL_PATH; M.MODEL_PATH = os.path.join(self.d, "m.pkl")
+        self.d = tempfile.mkdtemp(); os.environ["GHOST_MODEL_HMAC_KEY_FILE"] = os.path.join(self.d, "k.key"); self.old = M.MODEL_PATH; M.MODEL_PATH = os.path.join(self.d, "m.pkl")
         self.oldcls = M.IsolationForest; SlowForest.fits = 0
     def tearDown(self):
+        os.environ.pop("GHOST_MODEL_HMAC_KEY_FILE", None)
         M.MODEL_PATH = self.old; M.IsolationForest = self.oldcls
     def fill(self, g, n=60):
         g.training_data = [[vec(i)[f] for f in BEHAVIORAL_FEATURES] for i in range(n)]
@@ -30,6 +31,8 @@ class IForestAsync(unittest.TestCase):
     def test_loaded_model_is_single_threaded(self):
         m = IsolationForest(n_estimators=10, random_state=1, n_jobs=-1).fit(np.random.rand(80, len(BEHAVIORAL_FEATURES)))
         with open(M.MODEL_PATH, "wb") as fh: pickle.dump(m, fh)
+        from detection.behavioral import model_integrity as MI
+        MI.sign(M.MODEL_PATH)        # an unsigned file is refused by design (DET-10)
         g = M.GhostIsolationForest()
         self.assertIsNotNone(g.model); self.assertEqual(g.model.n_jobs, 1)
     def test_train_sets_single_thread_model_and_atomic_save(self):
