@@ -42,3 +42,18 @@ NOT fixed yet (open work items):
 | mingw cross build of `GhostITAgent.exe` | the collector change compiles. The socket and thread code is NOT run here |
 
 Not tested: the collector on Windows, a kill/replay run with `src` on the lab PC, upgrade order on a live install. The lab check (owner window) is `scripts/windows/test_sidecar_ack.ps1`, then count rows per `event_id`.
+
+## De-duplication rule (WI-DL-01, partly implemented)
+
+A consumer decides "I have seen this event" with the key **tenant / endpoint / event_id** (`lanes/seen_journal.py: event_key`), never the bare id. Tenant and endpoint come from the client certificate (the gateway sets them), so an agent cannot choose them. Before this change the key was the bare id, so two endpoints that produced the same id would have lost a real event silently; with the Windows names (`etw.<start ms>.<n>`) that is unlikely but possible in a fleet.
+
+Where it applies: the raw archive writer (the path that feeds Parquet and ClickHouse) and the detection/lane `TopicSource`. Both drop the repeat before it is stored or analysed and count it. The raw archive writer counts per endpoint (`stats["duplicates_by_endpoint"]`, up to 1,000 endpoints) so a replay storm is visible.
+
+Limits (stated, not hidden):
+- The memory is the newest `GHOST_ARCHIVE_SEEN_CAP` events (default 200,000) and the same number in a journal file that survives restarts. A repeat that arrives after more than that many other events have been written is stored again. The cap must exceed an endpoint's peak events per replay window; the real size comes from the load curves of WI-DL-04. At the 25 Dec heavy-load rate (about 80,000 events a minute from one host) 200,000 is about 2.5 minutes.
+- The journal written before this change holds bare ids. After the first restart on the new code those entries no longer match, so repeats of events older than the restart are not recognised once. The window refills from then on.
+- `TopicSource` keeps its 50,000-event memory in RAM only (it does not survive a restart): it protects the detection and lane consumers from a short burst, not from a long replay.
+- Alert, incident and graph consumers are NOT yet covered (WI-DL-01 continues; WI-CA-02 for the graph).
+- ClickHouse itself is not made unique: rows already stored keep their duplicates. To measure: `select tenant, endpoint, event_uuid, count() from ... having count() > 1` once the endpoint column exists, or per machine: `select machine_id, event_uuid, count() c from ghostit.ghost_events where event_uuid != '' group by machine_id, event_uuid having c > 1`.
+
+Tests: `lanes/test_raw_archive_writer.py` (new checks: same id on two endpoints and two tenants all kept; 100 copies leave one row and 99 counted; the journal recognises the event after a restart; the bounded window forgets after the cap), run with the existing 24 checks: 29 pass. `lanes/test_seen_journal.py` 8, `lanes/test_lanes.py`, `test_event_identity.py`, `test_storage_filter.py`, `test_archive_writer.py` (28), `test_ransomware_lane.py`, `detection/test_shed_alert.py` (12) and `test_supplemental_topic.py` still pass. Not run: the live broker, the sink into ClickHouse, a restart of the real container.

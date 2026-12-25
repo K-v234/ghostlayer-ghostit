@@ -7,6 +7,14 @@ newest `cap` ids are read back. A torn last line (crash mid-append) is ignored. 
 import os
 
 
+def event_key(ev):
+    """What identifies one logical event for de-duplication: tenant / endpoint / event_id.
+    The id alone is not enough: ids are only unique within one endpoint (the Windows collector names events `etw.<start ms>.<n>`), and
+    two endpoints that happen to produce the same id must both be kept. Tenant and endpoint are set by the gateway from the client
+    certificate, never by the agent. An event with no endpoint falls back to tenant + id."""
+    return "%s/%s/%s" % (getattr(ev, "tenant_id", "") or "", getattr(ev, "endpoint_id", "") or "", ev.event_id)
+
+
 class SeenJournal:
     def __init__(self, path, cap):
         self.path, self.cap, self._lines = path, int(cap), 0
