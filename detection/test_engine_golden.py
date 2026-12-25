@@ -36,6 +36,22 @@ def corpus():
         c.append(ev(20 + j, comm="vim", type="file_write", file="/home/u/doc%d.txt" % j, path="/home/u/doc%d.txt" % j))
     for j in range(12):
         c.append(ev(50 + j, comm="encryptor", type="file_rename", file="/home/u/doc%d.txt.locked" % j, path="/home/u/doc%d.txt.locked" % j))
+    # secret hunting: one process opens several distinct credential files (exfiltration detector)
+    for j, f in enumerate(["/home/u/.ssh/id_rsa", "/home/u/.aws/credentials", "/home/u/project/.env", "/home/u/finance/q3.sql", "/home/u/backup/customer.bak", "/home/u/mail/archive.pst"]):
+        c.append(ev(100 + j, pid=7000, comm="stealer", type="open", file=f, path=f))
+    # lateral movement: one process, several private hosts on remote-admin ports (internal fan-out)
+    for j in range(5):
+        c.append(ev(120 + j, pid=7100, comm="sweeper", type="connect", daddr="10.0.0.%d" % (10 + j), dport=445, args=""))
+    # brute force: many failed logins from one source (T1110)
+    for j in range(15):
+        c.append(ev(140 + j, comm="sshd", type="auth_failure", daddr="198.51.100.7", args="Failed password"))
+    # DNS: a long random-looking name (DNS analyzer)
+    c.append(ev(170, comm="beacon", type="dns_query", file="x7k2q9vb3nz8m1c4j5h6g2w9e4r7t1y.update-check.xyz"))
+    # mass write-then-rename with a ransom extension from one process (event ransomware detector)
+    for j in range(40):
+        f = "/home/u/data/file%d.docx" % j
+        c.append(ev(200 + 2 * j, pid=7200, comm="cryptor", type="file_write", file=f, path=f))
+        c.append(ev(201 + 2 * j, pid=7200, comm="cryptor", type="file_rename", file=f + ".locked", path=f + ".locked"))
     return c
 
 
