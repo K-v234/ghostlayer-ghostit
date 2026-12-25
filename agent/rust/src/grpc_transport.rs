@@ -25,6 +25,7 @@ pub fn start() -> Result<Arc<Outbox>> {
         .map(|d| d.as_micros() as u64)
         .unwrap_or(1);
     let outbox = Arc::new(Outbox::open_with_floor(Path::new(&dir), &linux_boot_id(), floor)?);
+    outbox.set_sensor("ebpf");
     let cfg = sender::Config {
         endpoint: env("GHOST_GW_URL")?,
         domain: env("GHOST_GW_DOMAIN")?,

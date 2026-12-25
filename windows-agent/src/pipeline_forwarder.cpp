@@ -149,8 +149,10 @@ void PipelineForwarder::stop()
     std::cout << "[GhostIT C9] PipelineForwarder stopped.\n";
 }
 
-bool PipelineForwarder::send_event(const std::string& json_event)
+bool PipelineForwarder::send_event(const std::string& event)
 {
+    // Name the event here, once. Everything after this (the unconfirmed window, the offline buffer, the replay) moves this exact text.
+    const std::string json_event = stamper_.stamp(event);
     switch (send_tracked(json_event)) {
         case Sent::Yes:  return true;
         case Sent::Held: return false;   // already in the offline buffer together with the other unconfirmed events
