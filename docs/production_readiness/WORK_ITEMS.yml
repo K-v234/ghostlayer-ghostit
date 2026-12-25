@@ -1,0 +1,667 @@
+version: 1
+baseline: 4406c363c2e354c2320f40f09baf8a5b9a8598c9
+items:
+- id: WI-P0-01
+  phase: 0
+  severity: high
+  area: docs
+  title: Phase 0 baseline, matrices, backlog
+  depends_on: []
+  test_command: python3 scripts/production_readiness/validate_work_items.py
+  acceptance: files exist, graph valid
+  evidence_path: artifacts/acceptance/WI-P0-01/
+  status: done
+- id: WI-ID-01
+  phase: 1
+  severity: critical
+  area: agent+gateway
+  title: Canonical event envelope v1 (schema, event_id from endpoint+boot+source sequence+sensor)
+  depends_on:
+  - WI-P0-01
+  test_command: cargo test -p ghost-agent events; cargo test (gateway); golden fixtures
+  acceptance: same event replayed 10x keeps one event_id; two identical distinct events differ
+  evidence_path: artifacts/acceptance/WI-ID-01/
+  status: open
+- id: WI-ID-02
+  phase: 1
+  severity: critical
+  area: agent
+  title: Persist/recover source sequence across restarts, same IDs on outbox replay
+  depends_on:
+  - WI-ID-01
+  test_command: cd agent/rust && cargo test --release
+  acceptance: restart and replay reuse ids, no reuse across boot
+  evidence_path: artifacts/acceptance/WI-ID-02/
+  status: open
+- id: WI-ID-03
+  phase: 1
+  severity: critical
+  area: windows
+  title: Windows event ids and ProcessStartKey process-instance key; link exits
+  depends_on:
+  - WI-ID-01
+  test_command: mingw build + host test of serializer; scripts/windows/test_sidecar_ack.ps1 (lab, owner window)
+  acceptance: exit joins exact instance; PID reuse test
+  evidence_path: artifacts/acceptance/WI-ID-03/
+  status: open
+  blocked_by: needs lab PC window for live proof
+- id: WI-ID-04
+  phase: 1
+  severity: high
+  area: contract
+  title: Linux and Windows event-name mapping layer, original_type kept
+  depends_on:
+  - WI-ID-01
+  test_command: golden fixture tests
+  acceptance: every canonical name mapped both platforms
+  evidence_path: artifacts/acceptance/WI-ID-04/
+  status: open
+- id: WI-ID-05
+  phase: 1
+  severity: high
+  area: gateway
+  title: Tenant/endpoint mismatch quarantined, not stored under wrong tenant
+  depends_on:
+  - WI-ID-01
+  test_command: cd gateway && cargo test --release
+  acceptance: mismatch rejected and counted
+  evidence_path: artifacts/acceptance/WI-ID-05/
+  status: open
+- id: WI-ID-06
+  phase: 1
+  severity: medium
+  area: contract
+  title: Schema compatibility rules and prior-version fixtures
+  depends_on:
+  - WI-ID-01
+  test_command: fixture suite
+  acceptance: old fixtures still ingest
+  evidence_path: artifacts/acceptance/WI-ID-06/
+  status: open
+- id: WI-DL-01
+  phase: 2
+  severity: critical
+  area: platform
+  title: End-to-end idempotency on event_id (gateway, storage writers, alerts, incidents), durable dedupe state
+  depends_on:
+  - WI-ID-02
+  - WI-ID-05
+  test_command: ephemeral compose + replay 1/2/10/100x
+  acceptance: logical count stable; duplicates counted
+  evidence_path: artifacts/acceptance/WI-DL-01/
+  status: open
+- id: WI-DL-02
+  phase: 2
+  severity: critical
+  area: windows
+  title: Investigate 3 of 400 missing process exits, per-event reconciliation report
+  depends_on:
+  - WI-ID-03
+  test_command: reconciliation script on trace fixture
+  acceptance: zero unexplained missing exits in chosen workload
+  evidence_path: artifacts/acceptance/WI-DL-02/
+  status: open
+  blocked_by: live reproduction needs lab PC
+- id: WI-DL-03
+  phase: 2
+  severity: critical
+  area: windows
+  title: Windows ETW loss counters to the durable central lane (delta, reset, wrap, quiet period)
+  depends_on:
+  - WI-ID-01
+  test_command: host test + lab check
+  acceptance: loss event visible in store after induced loss
+  evidence_path: artifacts/acceptance/WI-DL-03/
+  status: open
+  blocked_by: live proof needs lab PC
+- id: WI-DL-04
+  phase: 2
+  severity: critical
+  area: agent
+  title: 'Linux standard-lane backpressure: queue budgets, drop reasons, load curves'
+  depends_on:
+  - WI-ID-02
+  test_command: scripts/ops/load_test_critical_lane.sh on disposable host
+  acceptance: documented envelope; curves recorded
+  evidence_path: artifacts/acceptance/WI-DL-04/
+  status: open
+  blocked_by: needs a disposable Linux host, not the lab VM
+- id: WI-DL-05
+  phase: 2
+  severity: high
+  area: agent
+  title: Loss reports cannot be starved by overload (own durable lane)
+  depends_on:
+  - WI-DL-04
+  test_command: unit + load
+  acceptance: report arrives under load
+  evidence_path: artifacts/acceptance/WI-DL-05/
+  status: open
+- id: WI-DL-06
+  phase: 2
+  severity: high
+  area: windows+agent
+  title: Explain net_connect ppid == pid (159/1032) with trace fixtures
+  depends_on:
+  - WI-ID-03
+  test_command: trace fixture regression test
+  acceptance: root cause stated, regression test
+  evidence_path: artifacts/acceptance/WI-DL-06/
+  status: open
+- id: WI-DL-07
+  phase: 2
+  severity: high
+  area: detection
+  title: Verify behavioural feature mapping; real auth_failure_rate; real byte counters or mark unavailable
+  depends_on:
+  - WI-ID-04
+  test_command: python detection/behavioral tests
+  acceptance: no hard-coded value presented as measured
+  evidence_path: artifacts/acceptance/WI-DL-07/
+  status: open
+- id: WI-DL-08
+  phase: 2
+  severity: medium
+  area: platform
+  title: Sequence-gap, duplicate-rate, last-event-age, sensor-health metrics and dashboard
+  depends_on:
+  - WI-DL-01
+  test_command: metrics tests
+  acceptance: visible per endpoint
+  evidence_path: artifacts/acceptance/WI-DL-08/
+  status: open
+- id: WI-DL-09
+  phase: 2
+  severity: medium
+  area: tests
+  title: Integrity-protected replay corpus with expected ids
+  depends_on:
+  - WI-ID-01
+  test_command: corpus verify script
+  acceptance: hash-checked corpus
+  evidence_path: artifacts/acceptance/WI-DL-09/
+  status: open
+- id: WI-PL-01
+  phase: 3
+  severity: high
+  area: detection
+  title: Split detection/engine.py loop into named stages with contracts
+  depends_on:
+  - WI-DL-01
+  test_command: python detection tests
+  acceptance: same outputs on corpus
+  evidence_path: artifacts/acceptance/WI-PL-01/
+  status: open
+- id: WI-PL-02
+  phase: 3
+  severity: high
+  area: detection
+  title: Exception isolation, quarantine, bounded retry with jitter, poison-event handling, replay command keeping ids
+  depends_on:
+  - WI-PL-01
+  test_command: fault-injection tests per stage
+  acceptance: no infinite retry; consumer continues
+  evidence_path: artifacts/acceptance/WI-PL-02/
+  status: open
+- id: WI-PL-03
+  phase: 3
+  severity: high
+  area: platform
+  title: Offsets/checkpoints advance only after durable success; restart at every commit boundary
+  depends_on:
+  - WI-PL-01
+  test_command: ephemeral compose restart tests
+  acceptance: no loss, no double commit
+  evidence_path: artifacts/acceptance/WI-PL-03/
+  status: open
+- id: WI-PL-04
+  phase: 3
+  severity: high
+  area: platform
+  title: Readiness/liveness for every service; tenant-safe metrics and alerts
+  depends_on:
+  - WI-PL-02
+  test_command: health tests; check_runbooks.py
+  acceptance: each alert has a runbook
+  evidence_path: artifacts/acceptance/WI-PL-04/
+  status: open
+- id: WI-GC-01
+  phase: 4
+  severity: critical
+  area: gcrf
+  title: Central ActionRegistry; advertise only actions with executor, preconditions, rollback, tests
+  depends_on:
+  - WI-PL-04
+  test_command: python -m unittest gcrf tests
+  acceptance: no placeholder action selectable
+  evidence_path: artifacts/acceptance/WI-GC-01/
+  status: open
+- id: WI-GC-02
+  phase: 4
+  severity: critical
+  area: gcrf
+  title: 'Fix ConsumerLagAdapter: implement or remove restart_consumer, pause_deep_lane, replay_from_committed'
+  depends_on:
+  - WI-GC-01
+  test_command: adapter tests (10 outcome classes per action)
+  acceptance: supported_actions equals executable actions
+  evidence_path: artifacts/acceptance/WI-GC-02/
+  status: open
+- id: WI-GC-03
+  phase: 4
+  severity: high
+  area: gcrf
+  title: 'Remaining adapters in order: collector, stateless worker restart, consumer recovery, archive retry, agent self-watch repair, bounded storage pressure'
+  depends_on:
+  - WI-GC-02
+  test_command: per-adapter suite + disposable-lab test
+  acceptance: each has evidence file
+  evidence_path: artifacts/acceptance/WI-GC-03/
+  status: open
+  blocked_by: live tests need a disposable lab target and owner window
+- id: WI-GC-04
+  phase: 4
+  severity: critical
+  area: gcrf+causal
+  title: 'One action authority: sidestores must not use the retired engine; decision.py recommends only'
+  depends_on:
+  - WI-GC-01
+  test_command: test that old env vars cannot execute
+  acceptance: no execution path outside GCRF
+  evidence_path: artifacts/acceptance/WI-GC-04/
+  status: open
+- id: WI-GC-05
+  phase: 4
+  severity: high
+  area: gcrf
+  title: Global, tenant and resource kill switches; unreadable trust or missing key forces observation only
+  depends_on:
+  - WI-GC-01
+  test_command: fail-closed tests
+  acceptance: all uncertain states refuse
+  evidence_path: artifacts/acceptance/WI-GC-05/
+  status: open
+- id: WI-GC-06
+  phase: 4
+  severity: high
+  area: gcrf
+  title: Operator-configured criticality and ownership; unknown means no T2
+  depends_on:
+  - WI-GC-01
+  test_command: policy tests
+  acceptance: unknown dependency blocks repair
+  evidence_path: artifacts/acceptance/WI-GC-06/
+  status: open
+- id: WI-GC-07
+  phase: 4
+  severity: medium
+  area: gcrf
+  title: Dry-run previews and operator explanations
+  depends_on:
+  - WI-GC-02
+  test_command: dashboard tests
+  acceptance: preview shows evidence, impact, rollback
+  evidence_path: artifacts/acceptance/WI-GC-07/
+  status: open
+- id: WI-CA-01
+  phase: 5
+  severity: high
+  area: causal
+  title: Entity key tenant+endpoint+boot+process-instance; remove bare pid keys
+  depends_on:
+  - WI-ID-03
+  test_command: collision tests (two tenants, two hosts, two boots, PID reuse)
+  acceptance: no collision
+  evidence_path: artifacts/acceptance/WI-CA-01/
+  status: open
+- id: WI-CA-02
+  phase: 5
+  severity: high
+  area: causal
+  title: Edge provenance, TTL/compaction, durable replay-safe checkpoints, tenant erasure of graph state
+  depends_on:
+  - WI-CA-01
+  - WI-DL-01
+  test_command: graph restart tests
+  acceptance: no duplicate edges after replay
+  evidence_path: artifacts/acceptance/WI-CA-02/
+  status: open
+- id: WI-CA-03
+  phase: 5
+  severity: medium
+  area: causal
+  title: Service/dependency context and explainability payloads
+  depends_on:
+  - WI-CA-02
+  - WI-GC-06
+  test_command: tests
+  acceptance: explanation rebuilt from event ids
+  evidence_path: artifacts/acceptance/WI-CA-03/
+  status: open
+- id: WI-DE-01
+  phase: 6
+  severity: critical
+  area: detection
+  title: Feature contract audit (17 features), tag estimates
+  depends_on:
+  - WI-DL-07
+  test_command: feature tests
+  acceptance: each feature has source, unit, window, missing behaviour
+  evidence_path: artifacts/acceptance/WI-DE-01/
+  status: open
+- id: WI-DE-02
+  phase: 6
+  severity: critical
+  area: detection
+  title: Labelled replay corpus and ATT&CK validation harness for claimed techniques
+  depends_on:
+  - WI-DL-09
+  test_command: harness run, deterministic outputs
+  acceptance: expected outputs per fixture
+  evidence_path: artifacts/acceptance/WI-DE-02/
+  status: open
+  blocked_by: needs licensed labelled telemetry for breadth
+- id: WI-DE-03
+  phase: 6
+  severity: high
+  area: detection
+  title: Label store with provenance and metrics with denominators and intervals
+  depends_on:
+  - WI-DE-02
+  test_command: metrics tests
+  acceptance: no percentage without denominator
+  evidence_path: artifacts/acceptance/WI-DE-03/
+  status: open
+- id: WI-DE-04
+  phase: 6
+  severity: medium
+  area: detection
+  title: Regression fixtures required for every rule change (CI check)
+  depends_on:
+  - WI-DE-02
+  test_command: CI job
+  acceptance: rule PR without fixture fails
+  evidence_path: artifacts/acceptance/WI-DE-04/
+  status: open
+- id: WI-ML-01
+  phase: 7
+  severity: high
+  area: model
+  title: Single lifecycle (learn.py); guard or remove train.py synthetic-sign path
+  depends_on:
+  - WI-DE-01
+  test_command: 'tests: synthetic refused for signing'
+  acceptance: production signing refuses synthetic data
+  evidence_path: artifacts/acceptance/WI-ML-01/
+  status: open
+- id: WI-ML-02
+  phase: 7
+  severity: high
+  area: model
+  title: Model registry and highest-version state on a persistent volume; manifest fields; both signatures verified; real rollback
+  depends_on:
+  - WI-ML-01
+  test_command: restore and downgrade tests
+  acceptance: recreate preserves state; downgrade refused
+  evidence_path: artifacts/acceptance/WI-ML-02/
+  status: open
+- id: WI-IN-01
+  phase: 8
+  severity: critical
+  area: deploy
+  title: Deployment profiles and a versioned manifest; validator and dry-run plan (dev, pilot-single-node, production)
+  depends_on:
+  - WI-P0-01
+  test_command: validator test over OVERLAY_INVENTORY
+  acceptance: manifest resolves all required variables
+  evidence_path: artifacts/acceptance/WI-IN-01/
+  status: open
+- id: WI-IN-02
+  phase: 8
+  severity: critical
+  area: deploy
+  title: ghostit-server install|status|upgrade|rollback|backup|restore|uninstall; start.sh becomes a wrapper
+  depends_on:
+  - WI-IN-01
+  test_command: disposable VM install test
+  acceptance: clean install from bundle
+  evidence_path: artifacts/acceptance/WI-IN-02/
+  status: open
+  blocked_by: needs a disposable clean Linux machine
+- id: WI-IN-03
+  phase: 8
+  severity: critical
+  area: deploy
+  title: TLS reverse proxy for dashboard; 9444 private by default; gateway restricted; firewall dry-run and rollback
+  depends_on:
+  - WI-IN-01
+  test_command: port-scan test from outside network
+  acceptance: only approved ports reachable
+  evidence_path: artifacts/acceptance/WI-IN-03/
+  status: open
+  blocked_by: needs a second network host
+- id: WI-IN-04
+  phase: 8
+  severity: high
+  area: agent
+  title: Signed Linux release bundle, install/upgrade/rollback on second and third independent machines
+  depends_on:
+  - WI-IN-02
+  test_command: fresh VM test
+  acceptance: three independent endpoints enrolled
+  evidence_path: artifacts/acceptance/WI-IN-04/
+  status: open
+  blocked_by: needs physical or separate VMs
+- id: WI-IN-05
+  phase: 8
+  severity: high
+  area: windows
+  title: Reproducible Windows package pipeline, installer, enrol, uninstall, upgrade
+  depends_on:
+  - WI-ID-03
+  test_command: clean Windows 10/11 run
+  acceptance: install/upgrade/uninstall pass
+  evidence_path: artifacts/acceptance/WI-IN-05/
+  status: open
+  blocked_by: needs clean Windows machines
+- id: WI-IN-06
+  phase: 8
+  severity: high
+  area: windows
+  title: Authenticode signing integration; unsigned dev package clearly marked
+  depends_on:
+  - WI-IN-05
+  test_command: signature verification on clean host
+  acceptance: signature valid
+  evidence_path: artifacts/acceptance/WI-IN-06/
+  status: open
+  blocked_by: 'BLOCKED: owner must provide an Authenticode certificate'
+- id: WI-SEC-01
+  phase: 9
+  severity: critical
+  area: ci
+  title: 'Security scanners: pinned and verified tools, SARIF output, tool failure separated from clean result, block new critical/high'
+  depends_on:
+  - WI-P0-01
+  test_command: CI run with a broken tool
+  acceptance: failure not reported as pass
+  evidence_path: artifacts/acceptance/WI-SEC-01/
+  status: open
+- id: WI-SEC-02
+  phase: 9
+  severity: high
+  area: repo
+  title: Enable Dependabot alerts (owner switch), full-history secret scan, SBOMs and image digests
+  depends_on:
+  - WI-SEC-01
+  test_command: scan report
+  acceptance: report in artifacts
+  evidence_path: artifacts/acceptance/WI-SEC-02/
+  status: open
+  blocked_by: Dependabot alerts switch needs the repository owner
+- id: WI-SEC-03
+  phase: 9
+  severity: high
+  area: security
+  title: Secure-by-default config review of all profiles (ports, privilege, mounts, CORS)
+  depends_on:
+  - WI-IN-01
+  test_command: profile lint test
+  acceptance: no open default
+  evidence_path: artifacts/acceptance/WI-SEC-03/
+  status: open
+- id: WI-SEC-04
+  phase: 9
+  severity: high
+  area: security
+  title: KMS/HSM provider interface; SoftHSM labelled dev only; PQ transport threat-model doc
+  depends_on:
+  - WI-SEC-03
+  test_command: interface tests
+  acceptance: claims restricted to tested transport
+  evidence_path: artifacts/acceptance/WI-SEC-04/
+  status: open
+  blocked_by: 'BLOCKED for hardware proof: owner must provision a managed KMS or HSM'
+- id: WI-SEC-05
+  phase: 9
+  severity: high
+  area: security
+  title: External penetration-test scope and remediation tracker
+  depends_on:
+  - WI-SEC-03
+  test_command: document review
+  acceptance: scope agreed
+  evidence_path: artifacts/acceptance/WI-SEC-05/
+  status: open
+  blocked_by: 'BLOCKED: owner must engage an independent tester'
+- id: WI-PR-01
+  phase: 9
+  severity: critical
+  area: data
+  title: Data catalog for every store (purpose, tenant key, sensitivity, retention, erasure)
+  depends_on:
+  - WI-P0-01
+  test_command: catalog completeness test against schemas
+  acceptance: every table and topic listed
+  evidence_path: artifacts/acceptance/WI-PR-01/
+  status: open
+- id: WI-PR-02
+  phase: 9
+  severity: critical
+  area: data
+  title: Durable per-store erasure workflow with evidence; retention for fl_, gcrf_, outcomes, DuckDB, topics, object versions
+  depends_on:
+  - WI-PR-01
+  - WI-CA-02
+  test_command: failure/retry tests
+  acceptance: cannot report complete if a store failed
+  evidence_path: artifacts/acceptance/WI-PR-02/
+  status: open
+- id: WI-PR-03
+  phase: 9
+  severity: high
+  area: data
+  title: Cross-tenant read/write test suite; residency labelled advisory
+  depends_on:
+  - WI-PR-01
+  test_command: integration suite
+  acceptance: no cross-tenant access
+  evidence_path: artifacts/acceptance/WI-PR-03/
+  status: open
+- id: WI-PR-04
+  phase: 9
+  severity: high
+  area: legal
+  title: Privacy notice and DPA completion; breach automation stays off
+  depends_on:
+  - WI-PR-01
+  test_command: document review
+  acceptance: drafts completed
+  evidence_path: artifacts/acceptance/WI-PR-04/
+  status: open
+  blocked_by: 'BLOCKED: qualified counsel review is an owner action'
+- id: WI-DR-01
+  phase: 10
+  severity: critical
+  area: ops
+  title: Source-of-truth map and recovery order; RPO/RTO targets (unpublished until measured)
+  depends_on:
+  - WI-IN-01
+  - WI-PR-01
+  test_command: document review
+  acceptance: map covers every store
+  evidence_path: artifacts/acceptance/WI-DR-01/
+  status: open
+- id: WI-DR-02
+  phase: 10
+  severity: critical
+  area: ops
+  title: Off-host encrypted copy for Postgres, archive, ClickHouse path, replay state, GCRF state, config, model registry
+  depends_on:
+  - WI-DR-01
+  test_command: copy and verify test
+  acceptance: hash verified on far side
+  evidence_path: artifacts/acceptance/WI-DR-02/
+  status: open
+  blocked_by: 'BLOCKED: owner must choose a second host or object store and key custody'
+- id: WI-DR-03
+  phase: 10
+  severity: critical
+  area: ops
+  title: Full spare-VM rebuild from release manifest and off-host data; measured RTO/RPO
+  depends_on:
+  - WI-DR-02
+  - WI-IN-02
+  test_command: timed drill
+  acceptance: reconnect, no duplicates, GCRF in safe mode
+  evidence_path: artifacts/acceptance/WI-DR-03/
+  status: open
+  blocked_by: needs a spare VM
+- id: WI-DR-04
+  phase: 10
+  severity: high
+  area: ops
+  title: 'Fault injection: broker, Postgres, ClickHouse, object store, disk full, cert expiry, clock skew, key loss'
+  depends_on:
+  - WI-PL-04
+  - WI-DR-03
+  test_command: scripted drills on disposable stack
+  acceptance: runbook and evidence per scenario
+  evidence_path: artifacts/acceptance/WI-DR-04/
+  status: open
+- id: WI-EC-01
+  phase: 11
+  severity: high
+  area: platform
+  title: Tenant and infrastructure metering; cost-to-serve report
+  depends_on:
+  - WI-DL-08
+  test_command: reconciliation test
+  acceptance: totals match source within tolerance
+  evidence_path: artifacts/acceptance/WI-EC-01/
+  status: open
+- id: WI-EC-02
+  phase: 11
+  severity: high
+  area: bench
+  title: Benchmark at 5, 20, 50, 100, 500 endpoint cohorts; service limits and quotas
+  depends_on:
+  - WI-EC-01
+  - WI-DL-04
+  test_command: benchmark report
+  acceptance: curves recorded, safety margin stated
+  evidence_path: artifacts/acceptance/WI-EC-02/
+  status: open
+  blocked_by: needs real or synthetic load hosts and billing data
+- id: WI-EC-03
+  phase: 11
+  severity: medium
+  area: product
+  title: Customer operations, tiers and entitlements (never disable protection on billing failure)
+  depends_on:
+  - WI-EC-02
+  test_command: design review
+  acceptance: documented failure behaviour
+  evidence_path: artifacts/acceptance/WI-EC-03/
+  status: open
+  blocked_by: 'BLOCKED for pricing: needs real hosting bills'

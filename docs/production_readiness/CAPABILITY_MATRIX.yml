@@ -1,0 +1,46 @@
+# Machine-readable capability matrix, baseline 4406c363 (25 Dec 2026).
+# status: live | tested | simulation | built-not-wired | not-built | retired
+# evidence: implemented | unit-tested | integration-tested | lab-verified | independent-environment-verified | customer-proven
+# "lab-verified" = seen working on the one lab VM or lab PC. Nothing here is independent-environment-verified or customer-proven.
+version: 1
+baseline: 4406c363c2e354c2320f40f09baf8a5b9a8598c9
+capabilities:
+  - {id: CAP-linux-agent, name: Linux eBPF agent (capture, outbox, enrol, signed release), status: live, evidence: lab-verified, entry: agent/rust/src/main.rs, limits: "one VM; second machine and in-place upgrade untested"}
+  - {id: CAP-linux-critical-lane, name: Critical lane (fsynced outbox, waiting), status: live, evidence: lab-verified, entry: agent/rust/src/events.rs, limits: "300/300 at tested loads; no formal capacity envelope"}
+  - {id: CAP-linux-loss-report, name: Linux telemetry-loss report (AG-01), status: live, evidence: lab-verified, entry: agent/rust/src/lossreport.rs, limits: "reports loss, does not prevent it; numbers carried in args column"}
+  - {id: CAP-auth-tail, name: SSH failure source (T1110), status: tested, evidence: integration-tested, entry: agent/rust/src/auth_tail.rs, limits: "needs an auth log file; journald-only hosts have none"}
+  - {id: CAP-windows-collector, name: Windows ETW collector, status: live, evidence: lab-verified, entry: windows-agent/src/etw_provider.cpp, limits: "one lab PC; no installer; no code signing; replay creates duplicate rows; 3 of 400 exits missing"}
+  - {id: CAP-windows-sidecar-ack, name: Windows acknowledged delivery (WIN-07), status: live, evidence: lab-verified, entry: agent/winsidecar/src/lib.rs, limits: "at-least-once; duplicates stored under new ids"}
+  - {id: CAP-windows-loss-report, name: Windows telemetry-loss report to platform, status: not-built, evidence: implemented, entry: windows-agent/src/etw_provider.cpp, limits: "ETW counters only in collector.log"}
+  - {id: CAP-gateway, name: Gateway mTLS ingest and replay window, status: live, evidence: lab-verified, entry: gateway/src/main.rs, limits: "dedupe is per-endpoint sequence, not event id"}
+  - {id: CAP-pq-transport, name: Hybrid X25519MLKEM768 in TLS, status: live, evidence: lab-verified, entry: gateway/src/main.rs, limits: "lab claim only; no PQ certificates; pqcrypto/ crate unused"}
+  - {id: CAP-broker-lanes, name: Redpanda lanes (storage, ransomware, archive, enricher), status: live, evidence: lab-verified, entry: lanes/, limits: "single node"}
+  - {id: CAP-detection-rules, name: Rule detectors (C9/C10/C14/C15/C20, T1110), status: live, evidence: lab-verified, entry: detection/engine.py, limits: "no measured TP or FP rate; 1,611-line loop only partly crash-isolated"}
+  - {id: CAP-behavioral-model, name: Isolation-forest behavioural scoring, status: live, evidence: lab-verified, entry: detection/behavioral/, limits: "some features estimated or hard-coded; retrains on container recreate"}
+  - {id: CAP-correlator, name: Incident correlator (tenant-keyed), status: live, evidence: integration-tested, entry: alert-engine/correlator.py, limits: "two-tenant test only"}
+  - {id: CAP-gcrf-sim, name: GCRF recovery decisions, status: simulation, evidence: lab-verified, entry: gcrf/engine.py, limits: "actions off; ConsumerLagAdapter advertises actions with no executor"}
+  - {id: CAP-isolation, name: Two-person network isolation with proof, status: live, evidence: lab-verified, entry: agent/control/, limits: "one Linux VM namespace test, one Windows PC; no independent machines"}
+  - {id: CAP-collector-restart, name: Collector probe and restart repair, status: live, evidence: lab-verified, entry: scripts/acceptance_live/part_e_collector_heal.sh, limits: "same-host namespace"}
+  - {id: CAP-autonomy, name: Graduated autonomy policy, status: simulation, evidence: unit-tested, entry: gcrf/autonomy.py, limits: "off by decision"}
+  - {id: CAP-legacy-response, name: causal-engine autonomous_response executor, status: retired, evidence: unit-tested, entry: causal-engine/autonomous_response.py, limits: "refuses to act, but sidestores server_v2.py still imports it for history"}
+  - {id: CAP-causal-graph, name: Causal graph and world model, status: built-not-wired, evidence: implemented, entry: causal-engine/, limits: "PID-keyed state; GraphSAGE unvalidated"}
+  - {id: CAP-snn, name: Spiking network shadow, status: built-not-wired, evidence: unit-tested, entry: snn/, limits: "decision recorded: do not promote"}
+  - {id: CAP-model-lifecycle, name: Model build, sign, reload, status: tested, evidence: unit-tested, entry: model_pipeline/learn.py, limits: "two lifecycles; train.py can sign synthetic data"}
+  - {id: CAP-federated, name: Federated learning, status: tested, evidence: unit-tested, entry: fl/, limits: "never ran a real round; eps cap is a lab value"}
+  - {id: CAP-mesh, name: Threat mesh per-deployment credentials, status: live, evidence: lab-verified, entry: pipeline/mesh_auth.py, limits: "rejections proven; authenticated positive broadcast not proven"}
+  - {id: CAP-dashboard, name: Dashboard API and operator console, status: live, evidence: lab-verified, entry: dashboard/, limits: "plain HTTP on loopback; no documented TLS front end"}
+  - {id: CAP-verdicts, name: Operator verdicts and suppression proposer, status: live, evidence: lab-verified, entry: gcrf/, limits: "zero real verdicts"}
+  - {id: CAP-backup-pg, name: PostgreSQL encrypted backup with restore test, status: live, evidence: lab-verified, entry: scripts/backup_postgres.sh, limits: "same disk as data"}
+  - {id: CAP-offhost-backup, name: Off-host backup copy, status: tested, evidence: unit-tested, entry: scripts/ops/offhost_copy.sh, limits: "target undecided; not enabled"}
+  - {id: CAP-archive-replication, name: Archive replication to object store, status: tested, evidence: unit-tested, entry: scripts/archive_replicate.py, limits: "timer not enabled"}
+  - {id: CAP-full-rebuild, name: Spare-machine rebuild, status: not-built, evidence: implemented, entry: scripts/ops/rebuild_readiness.sh, limits: "readiness check only; never timed"}
+  - {id: CAP-server-install, name: One-command versioned server install, status: not-built, evidence: implemented, entry: start.sh, limits: "stale script; 95 overlay files; no manifest"}
+  - {id: CAP-windows-installer, name: Windows installer and signing, status: not-built, evidence: implemented, entry: scripts/windows/register_tasks.ps1, limits: "dry-run only; no Authenticode certificate"}
+  - {id: CAP-breach-notify, name: Breach notification, status: tested, evidence: unit-tested, entry: compliance/, limits: "off by default; legal review pending"}
+  - {id: CAP-erasure, name: Per-tenant erasure, status: tested, evidence: integration-tested, entry: db/, limits: "excludes backups, in-flight data, unattributed telemetry"}
+  - {id: CAP-residency, name: Residency enforcer, status: built-not-wired, evidence: implemented, entry: compliance/, limits: "logs, does not block"}
+  - {id: CAP-siem, name: SIEM export, status: tested, evidence: unit-tested, entry: integrations/, limits: "not run against a live SIEM"}
+  - {id: CAP-metering, name: Tenant usage and cost metering, status: not-built, evidence: implemented, entry: "", limits: "none found"}
+  - {id: CAP-deception-canary, name: Canary tokens, status: live, evidence: lab-verified, entry: deception/canary/, limits: "alerts reach incidents"}
+  - {id: CAP-honeypot, name: SSH honeypot with egress filter, status: tested, evidence: integration-tested, entry: deception/honeypots/, limits: "egress filter live on lab; no acceptance test of rotation"}
+  - {id: CAP-parked, name: "Firecracker, MTD, WireGuard announce, DoH, GraphSAGE, email phishing", status: built-not-wired, evidence: implemented, entry: deception/, limits: "parked; not claimed"}
