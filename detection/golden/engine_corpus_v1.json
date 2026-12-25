@@ -10,6 +10,16 @@
   "title": "T1027: Obfuscated Files or Information"
  },
  {
+  "confidence": 70,
+  "evidence_ids": [
+   "e170"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C14_DNS",
+  "severity": "high",
+  "title": "DNS threat: x7k2q9vb3nz8m1c4j5h6g2w9e4r7t1y.update-check.xyz"
+ },
+ {
   "confidence": 75,
   "evidence_ids": [
    "e002"
@@ -28,6 +38,26 @@
   "rule_id": "R004",
   "severity": "high",
   "title": "Interpreter Outbound Connection"
+ },
+ {
+  "confidence": 80,
+  "evidence_ids": [
+   "e122"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C21_INTERNAL_FANOUT",
+  "severity": "high",
+  "title": "Internal fan-out: 3 private hosts on admin ports in 3600s"
+ },
+ {
+  "confidence": 80,
+  "evidence_ids": [
+   "e144"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "MITRE_T1110",
+  "severity": "high",
+  "title": "T1110: Brute Force"
  },
  {
   "confidence": 90,
@@ -50,6 +80,16 @@
   "title": "Credential File Access"
  },
  {
+  "confidence": 90,
+  "evidence_ids": [
+   "e104"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C20_EXFILTRATION",
+  "severity": "critical",
+  "title": "Bulk file access: 5 distinct files in 60s"
+ },
+ {
   "confidence": 95,
   "evidence_ids": [
    "e004"
@@ -58,5 +98,15 @@
   "rule_id": "C14_LOLBIN_CHAIN",
   "severity": "CRITICAL",
   "title": "Suspicious process chain: WMIC spawning PowerShell"
+ },
+ {
+  "confidence": 95,
+  "evidence_ids": [
+   "e249"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C15_EVT_RANSOMWARE",
+  "severity": "critical",
+  "title": "Ransomware pattern: 25 files renamed with a new extension in 30s"
  }
 ]

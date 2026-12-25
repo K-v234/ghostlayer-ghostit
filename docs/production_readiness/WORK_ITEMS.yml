@@ -206,9 +206,9 @@ items:
   acceptance: same outputs on corpus
   evidence_path: artifacts/acceptance/WI-PL-01/
   status: partly-done
-  note: 'Step 1 done: detection/test_engine_golden.py replays a fixed 42-event corpus through the real DetectionEngine.run_once and compares 6 alerts (R003, R004, R015, C14_LOLBIN, C14_LOLBIN_CHAIN, MITRE_T1027)
-    with a frozen golden file; deterministic over repeated runs. Corpus does not yet cover ransomware, DNS/JA4, T1110 or entropy paths. Open: split run_once into named stages with this test unchanged, widen
-    the corpus first.'
+  note: 'Step 1+2 done: detection/test_engine_golden.py replays a fixed corpus (about 230 events) through the real DetectionEngine.run_once and compares 11 alerts (R003, R004, R015, C14_LOLBIN, C14_LOLBIN_CHAIN,
+    C14_DNS, C15_EVT_RANSOMWARE, C20_EXFILTRATION, C21_INTERNAL_FANOUT, MITRE_T1027, MITRE_T1110) with a frozen golden file; identical over repeated runs. Not yet covered: identity (pass-the-hash, impossible
+    travel), memory exploit, DoH, JA4, EMA ransomware. Open: cover those, then split run_once into named stages with this test unchanged.'
 - id: WI-PL-02
   phase: 3
   severity: high
