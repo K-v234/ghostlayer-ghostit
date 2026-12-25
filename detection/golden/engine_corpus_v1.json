@@ -40,6 +40,26 @@
   "title": "Interpreter Outbound Connection"
  },
  {
+  "confidence": 75,
+  "evidence_ids": [
+   "e300"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C10_IDENTITY",
+  "severity": "high",
+  "title": "Identity: pass_the_hash_indicator"
+ },
+ {
+  "confidence": 75,
+  "evidence_ids": [
+   "e660"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C14_DOH",
+  "severity": "high",
+  "title": "DoH C2 indicator: 1.1.1.1"
+ },
+ {
   "confidence": 80,
   "evidence_ids": [
    "e122"
@@ -58,6 +78,16 @@
   "rule_id": "MITRE_T1110",
   "severity": "high",
   "title": "T1110: Brute Force"
+ },
+ {
+  "confidence": 85,
+  "evidence_ids": [
+   "e566"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C9_MEMORY_EXPLOIT",
+  "severity": "high",
+  "title": "Suspicious executable-memory activity: victimd"
  },
  {
   "confidence": 90,
