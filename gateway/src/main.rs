@@ -416,25 +416,40 @@ impl Gateway {
     /// Keep the replay window (per endpoint: boot id and highest durable sequence) in `path`. It is loaded now and saved by
     /// a `ReplaySaver` (the server calls it every second). Without this, a gateway restart forgets every window and an agent that
     /// re-sends a batch it had not seen acknowledged gets it published a second time.
-    pub fn with_replay_state(mut self, path: std::path::PathBuf) -> Self {
-        match std::fs::read_to_string(&path) {
+    pub fn with_replay_state(mut self, path: std::path::PathBuf, reset: bool) -> Result<Self, String> {
+        // REL-02: a state file that exists but cannot be read, or has damaged lines, must NOT be treated as "nothing seen yet": that
+        // would let every agent's re-sent batch be published a second time. The gateway refuses to start instead; the operator either
+        // fixes the file or starts with GHOST_GW_REPLAY_RESET=1, which keeps the bad file aside (as evidence) and starts empty.
+        let problem: Option<String> = match std::fs::read_to_string(&path) {
             Ok(text) => {
-                let mut seen = self.seen.lock().unwrap();
-                for l in text.lines() {
-                    let mut p = l.split('\t');
-                    if let (Some(k), Some(b), Some(n), None) = (p.next(), p.next(), p.next(), p.next()) {
-                        if let Ok(n) = n.parse::<u64>() {
-                            seen.insert(k.to_string(), (b.to_string(), n));
-                        }
+                let (entries, bad) = parse_replay_state(&text);
+                if bad == 0 {
+                    let mut seen = self.seen.lock().unwrap();
+                    for (k, b, n) in entries {
+                        seen.insert(k, (b, n));
                     }
+                    log(&format!("replay state loaded: {} endpoint(s) from {}", seen.len(), path.display()));
+                    None
+                } else {
+                    Some(format!("{bad} damaged line(s) in {}", path.display()))
                 }
-                log(&format!("replay state loaded: {} endpoint(s) from {}", seen.len(), path.display()));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => log(&format!("replay state {} unreadable ({e}): starting empty", path.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(format!("{} is unreadable ({e})", path.display())),
+        };
+        if let Some(why) = problem {
+            if !reset {
+                return Err(format!("replay state: {why}. Not starting, because an empty replay window would publish re-sent batches twice. Fix the file, or start once with GHOST_GW_REPLAY_RESET=1 to keep it aside and begin empty."));
+            }
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let aside = path.with_extension(format!("bad-{stamp}"));
+            match std::fs::rename(&path, &aside) {
+                Ok(()) => log(&format!("replay state: {why}; GHOST_GW_REPLAY_RESET=1: kept as {} and starting empty", aside.display())),
+                Err(e) => log(&format!("replay state: {why}; GHOST_GW_REPLAY_RESET=1: could not move it aside ({e}); starting empty and it will be overwritten")),
+            }
         }
         self.replay_path = Some(path);
-        self
+        Ok(self)
     }
 
     /// A handle that saves the replay window; the server keeps one and calls `persist()` every second.
@@ -617,6 +632,43 @@ pub fn tls_config(cert_pem: Vec<u8>, key_pem: Vec<u8>, client_ca_pem: Vec<u8>) -
 
 
 /// Prometheus text exposition of the gateway counters (read-only).
+/// Parses the replay state file: `endpoint<TAB>boot_id<TAB>sequence` per line. Returns the entries and how many non-empty lines were damaged.
+pub fn parse_replay_state(text: &str) -> (Vec<(String, String, u64)>, usize) {
+    let mut out = Vec::new();
+    let mut bad = 0;
+    for l in text.lines() {
+        if l.trim().is_empty() {
+            continue;
+        }
+        let mut p = l.split('\t');
+        match (p.next(), p.next(), p.next(), p.next()) {
+            (Some(k), Some(b), Some(n), None) if !k.is_empty() && !b.is_empty() => match n.parse::<u64>() {
+                Ok(n) => out.push((k.to_string(), b.to_string(), n)),
+                Err(_) => bad += 1,
+            },
+            _ => bad += 1,
+        }
+    }
+    (out, bad)
+}
+
+/// REL-07: when GHOST_GW_METRICS_TOKEN is set, /metrics needs `Authorization: Bearer <token>` (Prometheus: `authorization.credentials_file`).
+pub fn metrics_authorized(request_head: &str, token: Option<&str>) -> bool {
+    let Some(want) = token.filter(|t| !t.is_empty()) else { return true };
+    for line in request_head.lines().skip(1) {
+        if let Some((name, value)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("authorization") {
+                let v = value.trim();
+                if v.len() > 7 && v[..7].eq_ignore_ascii_case("bearer ") {
+                    let got = v[7..].trim();
+                    return got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn render_metrics(s: &Stats) -> String {
     let g = |c: &AtomicU64| c.load(Ordering::Relaxed);
     let rows: [(&str, &str, u64); 10] = [
@@ -638,22 +690,33 @@ pub fn render_metrics(s: &Stats) -> String {
     out
 }
 
-async fn serve_metrics(listen: SocketAddr, stats: Arc<Stats>) {
+async fn serve_metrics(listen: SocketAddr, stats: Arc<Stats>, token: Option<String>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let l = match tokio::net::TcpListener::bind(listen).await {
         Ok(l) => l,
         Err(e) => { log(&format!("metrics listener not started: {e}")); return; }
     };
-    log(&format!("metrics on http://{listen}/metrics"));
+    log(&format!("metrics on http://{listen}/metrics{}", if token.is_some() { " (bearer token required)" } else { "" }));
+    if token.is_none() && !listen.ip().is_loopback() {
+        log(&format!("WARNING: metrics on {listen} are served without authentication or TLS. Keep this port inside the container network (do not publish it), or set GHOST_GW_METRICS_TOKEN."));
+    }
     loop {
         let Ok((mut sock, _)) = l.accept().await else { continue };
         let st = stats.clone();
+        let token = token.clone();
         tokio::spawn(async move {
             let mut buf = [0u8; 1024];
             let n = tokio::time::timeout(Duration::from_secs(3), sock.read(&mut buf)).await.ok().and_then(|r| r.ok()).unwrap_or(0);
             let head = String::from_utf8_lossy(&buf[..n]);
-            let (code, body) = if head.starts_with("GET /metrics ") { ("200 OK", render_metrics(&st)) } else { ("404 Not Found", "not found\n".to_string()) };
-            let resp = format!("HTTP/1.1 {code}\r\nContent-Type: text/plain; version=0.0.4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let (code, body) = if !head.starts_with("GET /metrics ") {
+                ("404 Not Found", "not found\n".to_string())
+            } else if !metrics_authorized(&head, token.as_deref()) {
+                ("401 Unauthorized", "unauthorized\n".to_string())
+            } else {
+                ("200 OK", render_metrics(&st))
+            };
+            let extra = if code.starts_with("401") { "WWW-Authenticate: Bearer\r\n" } else { "" };
+            let resp = format!("HTTP/1.1 {code}\r\nContent-Type: text/plain; version=0.0.4\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
             let _ = sock.write_all(resp.as_bytes()).await;
         });
     }
@@ -701,7 +764,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .with_otel(otel::Otel::from_env())
     .with_revocations(revoked::Revocations::from_env());
     let gateway = match std::env::var("GHOST_GW_REPLAY_STATE").ok().filter(|p| !p.is_empty()) {
-        Some(p) => gateway.with_replay_state(std::path::PathBuf::from(p)),
+        Some(p) => gateway
+            .with_replay_state(std::path::PathBuf::from(p), std::env::var("GHOST_GW_REPLAY_RESET").map(|v| v == "1").unwrap_or(false))?,
         None => {
             log("GHOST_GW_REPLAY_STATE is not set: the replay window is kept in memory only and is lost on restart");
             gateway
@@ -719,7 +783,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     let stats = gateway.stats.clone();
-    tokio::spawn(serve_metrics(env_or("GHOST_GW_METRICS_LISTEN", "0.0.0.0:9445".to_string()).parse()?, stats.clone()));
+    tokio::spawn(serve_metrics(
+        env_or("GHOST_GW_METRICS_LISTEN", "0.0.0.0:9445".to_string()).parse()?,
+        stats.clone(),
+        std::env::var("GHOST_GW_METRICS_TOKEN").ok().filter(|t| !t.is_empty()),
+    ));
     tokio::spawn(async move {
         let mut last = 0u64;
         loop {
@@ -818,7 +886,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("replay.state");
         let _ = std::fs::remove_file(&path);
-        let mk = || Gateway::new(Arc::new(MemPub::default()), Config { max_batch: 10, max_inflight: 4, partitions: 3 }).with_replay_state(path.clone());
+        let mk = || Gateway::new(Arc::new(MemPub::default()), Config { max_batch: 10, max_inflight: 4, partitions: 3 }).with_replay_state(path.clone(), false).unwrap();
         let a = mk();
         a.seen.lock().unwrap().insert("t1/ep1".into(), ("boot-9".into(), 42));
         a.replay_dirty.store(true, Ordering::Release);
@@ -827,12 +895,20 @@ mod tests {
         assert_eq!(b.seen.lock().unwrap().get("t1/ep1"), Some(&("boot-9".to_string(), 42)));
         // nothing changed since: no rewrite needed
         assert!(b.replay_saver().persist().is_ok());
-        // a damaged line is skipped, the good one is kept
+        // REL-02: a damaged state file makes the gateway refuse to start (an empty window would publish re-sent batches twice)
         std::fs::write(&path, "garbage\nt2/ep2\tboot-1\t7\nt3/ep3\tboot-1\tnotanumber\n").unwrap();
-        let c = mk();
-        let seen = c.seen.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen.get("t2/ep2"), Some(&("boot-1".to_string(), 7)));
+        let mk_try = |reset| Gateway::new(Arc::new(MemPub::default()), Config { max_batch: 10, max_inflight: 4, partitions: 3 }).with_replay_state(path.clone(), reset);
+        let err = mk_try(false).err().expect("damaged state must be refused");
+        assert!(err.contains("GHOST_GW_REPLAY_RESET"), "{err}");
+        assert!(path.exists(), "the damaged file must stay untouched when refusing");
+        // explicit reset: kept aside as evidence, starts empty
+        let c = mk_try(true).unwrap();
+        assert!(c.seen.lock().unwrap().is_empty());
+        assert!(!path.exists());
+        let aside = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().contains("bad-"));
+        assert!(aside, "the damaged file must be kept aside");
+        // a missing file is a normal first start
+        assert!(mk_try(false).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1257,6 +1333,27 @@ mod tests {
 
 #[cfg(test)]
 mod metrics_tests {
+    #[test]
+    fn replay_state_parser_counts_damage() {
+        let (e, bad) = super::parse_replay_state("a\tb\t1\n\nc\td\tx\nonly-two\tfields\na\tb\t1\textra\n");
+        assert_eq!(e.len(), 1);
+        assert_eq!(bad, 3);
+    }
+
+    #[test]
+    fn metrics_token_is_enforced() {
+        use super::metrics_authorized as ok;
+        let h = |a: &str| format!("GET /metrics HTTP/1.1\r\nHost: x\r\n{a}\r\n\r\n");
+        assert!(ok(&h(""), None));
+        assert!(ok(&h(""), Some("")));
+        assert!(!ok(&h(""), Some("s3cret-token-value")));
+        assert!(ok(&h("Authorization: Bearer s3cret-token-value"), Some("s3cret-token-value")));
+        assert!(ok(&h("authorization: bearer s3cret-token-value"), Some("s3cret-token-value")));
+        assert!(!ok(&h("Authorization: Bearer s3cret-token-valuX"), Some("s3cret-token-value")));
+        assert!(!ok(&h("Authorization: Bearer s3cret"), Some("s3cret-token-value")));
+        assert!(!ok(&h("Authorization: Basic s3cret-token-value"), Some("s3cret-token-value")));
+    }
+
     use super::*;
     #[test]
     fn renders_counters() {
