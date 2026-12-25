@@ -47,6 +47,14 @@ def corpus():
         c.append(ev(140 + j, comm="sshd", type="auth_failure", daddr="198.51.100.7", args="Failed password"))
     # DNS: a long random-looking name (DNS analyzer)
     c.append(ev(170, comm="beacon", type="dns_query", file="x7k2q9vb3nz8m1c4j5h6g2w9e4r7t1y.update-check.xyz"))
+    # service account (uid 33) starts a shell (identity: pass-the-hash style misuse)
+    c.append(ev(300, comm="apache2", type="exec", uid=33, file="/bin/bash", path="/bin/bash", pid=7300))
+    # one process makes hundreds of executable-memory changes (memory exploit scorer)
+    for j in range(300):
+        c.append(ev(310 + j, pid=7400, comm="victimd", type="mmap_exec", args=""))
+    # a burst of HTTPS connections to a public DoH resolver (DoH analyzer, frequency check)
+    for j in range(15):
+        c.append(ev(650 + j, comm="beacon", type="connect", daddr="1.1.1.1", dport=443, args=""))
     # mass write-then-rename with a ransom extension from one process (event ransomware detector)
     for j in range(40):
         f = "/home/u/data/file%d.docx" % j
