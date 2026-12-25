@@ -100,7 +100,10 @@ class IncidentBridge:
         self._recent = {}
         self._seen = collections.OrderedDict()
         self.stats = {"seen": 0, "malformed": 0, "matched": 0, "replayed": 0, "dedup": 0, "ingested": 0,
-                      "suppressed": 0, "errors": 0, "kafka_errors": 0, "loop_errors": 0}
+                      "suppressed": 0, "errors": 0, "kafka_errors": 0, "loop_errors": 0, "retries": 0, "abandoned": 0}
+        self._batch_failed = False
+        self._retries = 0
+        self._max_retries = int(os.environ.get("GHOST_BRIDGE_MAX_RETRIES", "3"))
         self._stop = threading.Event()
         self._thread = None
 
@@ -140,6 +143,10 @@ class IncidentBridge:
         except Exception as ex:
             self.stats["errors"] += 1
             log.warning("incident bridge: ingest failed for %s: %s", f["rule"], ex)
+            # forget this alert so the re-read of the batch (run_once) is not dropped as a replay or a duplicate
+            self._seen.pop(rk, None)
+            self._recent.pop(dk, None)
+            self._batch_failed = True
             return None
         if iid:
             self.stats["ingested"] += 1
@@ -149,13 +156,41 @@ class IncidentBridge:
         return iid
 
     def run_once(self, consumer, timeout=1.0):
+        """Handle one batch. The offsets are committed only when every alert was either handled or deliberately dropped: a batch with
+        an ingest failure is read again (GHOST_BRIDGE_MAX_RETRIES, default 3), then given up and counted, so an alert is never
+        lost silently and one bad alert cannot stall the topic."""
         n = 0
+        self._batch_failed = False
+        starts = {}
         for m in consumer.consume(200, timeout) or []:
             if m.error():
                 self.stats["kafka_errors"] += 1
                 continue
+            try:
+                starts.setdefault((m.topic(), m.partition()), m.offset())
+                starts[(m.topic(), m.partition())] = min(starts[(m.topic(), m.partition())], m.offset())
+            except Exception:
+                pass                                   # a message without offsets cannot be rewound
             self.handle(m.value())
             n += 1
+        if self._batch_failed and starts and self._retries < self._max_retries:
+            try:
+                from confluent_kafka import TopicPartition
+            except Exception:
+                TopicPartition = lambda t, p, o: (t, p, o)
+            try:
+                for (t, p), off in starts.items():
+                    consumer.seek(TopicPartition(t, p, off))
+                self._retries += 1
+                self.stats["retries"] += 1
+                log.warning("incident bridge: batch had an ingest failure; re-reading it (attempt %d of %d)", self._retries, self._max_retries)
+                return n
+            except Exception as ex:
+                log.error("incident bridge: rewind failed (%s); committing the batch", ex)
+        if self._batch_failed:
+            self.stats["abandoned"] += 1
+            log.error("incident bridge: giving up on alerts that failed to ingest (counted as abandoned)")
+        self._retries = 0
         if n:
             consumer.commit(asynchronous=False)
         return n
