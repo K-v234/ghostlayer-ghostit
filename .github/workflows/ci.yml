@@ -6,6 +6,13 @@ on:
   pull_request:
 
 jobs:
+  replay-corpus:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Replay corpus matches its manifest (sha256 and expected ids)
+        run: python3 scripts/production_readiness/replay_corpus.py verify
+
   python-tests:
     runs-on: ubuntu-22.04
     timeout-minutes: 30

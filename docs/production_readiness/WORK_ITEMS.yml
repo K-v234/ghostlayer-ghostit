@@ -204,7 +204,10 @@ items:
   test_command: corpus verify script
   acceptance: hash-checked corpus
   evidence_path: artifacts/acceptance/WI-DL-09/
-  status: open
+  status: done-unit-tested
+  note: 'testdata/replay/windows_collector_v1.jsonl (126 lines: 120 events, 2 replayed lines, no-src, empty-src, a damaged line, a critical telemetry_loss) with MANIFEST.json (sha256 and expected ids, recomputed
+    from the file). CI job replay-corpus runs scripts/production_readiness/replay_corpus.py verify; sidecar test the_replay_corpus_yields_exactly_the_expected_ids checks ids, order, counts. Open: a Linux
+    corpus (needs real agent output), corpus run through gateway and storage (integration).'
 - id: WI-PL-01
   phase: 3
   severity: high

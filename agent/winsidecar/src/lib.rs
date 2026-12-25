@@ -591,6 +591,33 @@ mod tests {
         }
     }
 
+    /// WI-DL-09: the hash-checked corpus in testdata/replay (verified by scripts/production_readiness/replay_corpus.py) goes through the
+    /// sidecar and must come out with exactly the ids and counts the manifest lists, in order.
+    #[tokio::test]
+    async fn the_replay_corpus_yields_exactly_the_expected_ids() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/replay");
+        let man: Value = serde_json::from_str(&std::fs::read_to_string(root.join("MANIFEST.json")).unwrap()).unwrap();
+        let name = "windows_collector_v1.jsonl";
+        let bytes = std::fs::read(root.join(name)).unwrap();
+        // integrity (sha256 of the file against the manifest) is checked by scripts/production_readiness/replay_corpus.py verify,
+        // which CI runs before this test; here the expected ids come from the manifest.
+        let exp = &man["expected"][name];
+        let dir = tempfile::tempdir().unwrap();
+        let ob = Outbox::open(dir.path(), "win-test").unwrap();
+        ob.set_sensor("etw");
+        let mut data = b"hello-key-line\n".to_vec();
+        data.extend_from_slice(&bytes);
+        let st = handle_conn(&data[..], &ob).await;
+        assert_eq!(st.accepted as u64, exp["stored"].as_u64().unwrap());
+        let got: Vec<String> = ob.peek_batch(1_000_000).iter().map(|r| r.event_id.clone()).collect();
+        let keyed: Vec<String> = got.iter().filter(|i| !i.starts_with("etw.win-test.")).cloned().collect();
+        let want: Vec<String> = exp["keyed_ids"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect();
+        assert_eq!(keyed, want, "ids and their order must match the manifest");
+        assert_eq!(got.len() - keyed.len(), exp["unkeyed"].as_u64().unwrap() as usize);
+        let distinct: std::collections::HashSet<&String> = keyed.iter().collect();
+        assert_eq!(distinct.len() as u64, exp["distinct_keyed_ids"].as_u64().unwrap());
+    }
+
     #[tokio::test]
     async fn a_replayed_line_keeps_its_event_id_a_new_line_gets_a_new_one() {
         let dir = tempfile::tempdir().unwrap();
