@@ -1081,6 +1081,7 @@ fn cgx_tick<M: MapCore>(st: &mut cgx::State, cg: Option<&M>, drops: Option<&M>) 
             if let Ok(Some(v)) = m.lookup(&(i as u32).to_ne_bytes(), MapFlags::ANY) {
                 if let Ok(b) = <[u8; 8]>::try_from(v.as_slice()) {
                     let n = u64::from_ne_bytes(b);
+                    crate::lossreport::RING[i].store(n, std::sync::atomic::Ordering::Relaxed);
                     if n > st.last_drops[i] {
                         warn!(ring = *ring, dropped = n - st.last_drops[i], total = n, "ring buffer overflow: events were lost in the kernel");
                         st.last_drops[i] = n;
@@ -1372,6 +1373,12 @@ fn send_std(t: &mpsc::SyncSender<serde_json::Value>, v: serde_json::Value) {
             warn!(total = n, since_last_report = n - prev, "standard channel full: events dropped inside the agent");
         }
     }
+}
+
+/// (events dropped in the full standard channel, times the critical reader had to wait), for the loss report to the platform.
+pub fn channel_loss_totals() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (STD_CHAN_DROPS.load(Relaxed), CRIT_WAITS.load(Relaxed))
 }
 
 /// Most critical events forwarded in one round before the standard lane gets its turn.
