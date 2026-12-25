@@ -142,3 +142,24 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
         privacy_class: String::new(),
     }
 }
+
+#[cfg(test)]
+mod loss_report_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The agent's `telemetry_loss` notice (agent/rust/src/lossreport.rs) must take the durable lane: a lost-events report that
+    /// can itself be dropped under pressure would hide exactly the pressure it reports.
+    #[test]
+    fn telemetry_loss_notice_takes_the_critical_lane_and_keeps_its_numbers() {
+        let v = json!({"type": "telemetry_loss", "comm": "ghost-agent", "pid": 9, "uid": 0, "lane": "critical", "timestamp": 1.0e9,
+                       "interval_s": 30, "ring_standard": 12, "channel_standard": 0, "critical_waits": 3});
+        assert!(is_critical(&v));
+        let rec = crate::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "e".into(), time_ns: 1, event: v };
+        let e = map_event(&rec, "linux");
+        assert_eq!(e.event_type, "telemetry_loss");
+        assert_eq!(e.priority, Priority::Critical as i32);
+        assert_eq!(e.attributes.get("ring_standard").map(String::as_str), Some("12"));
+        assert_eq!(e.attributes.get("critical_waits").map(String::as_str), Some("3"));
+    }
+}

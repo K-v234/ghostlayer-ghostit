@@ -11,6 +11,7 @@ use tracing_subscriber::EnvFilter;
 
 mod config;
 mod coalesce;
+mod lossreport;
 mod ratelimit;
 mod events;
 mod auth_tail;
@@ -56,6 +57,9 @@ async fn main() -> Result<()> {
 
     // SSH failed-login source for the T1110 detector (reads the auth log; off with GHOST_AUTH_TAIL=0)
     auth_tail::spawn(pipeline.outbox());
+
+    // Tells the platform when this endpoint loses telemetry (kernel ring overflow, full channels); silent while nothing is lost
+    lossreport::spawn(pipeline.outbox());
 
     // Command channel (blueprint 05 C): runs only when GHOST_CONTROL_URL is set
     ghostit_control::spawn_from_env(env!("CARGO_PKG_VERSION"));
