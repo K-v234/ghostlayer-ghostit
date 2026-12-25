@@ -24,7 +24,9 @@ class Log:
         if out: self.pos = out[-1].offset() + 1
         return out
     def commit(self, asynchronous=False): self.committed = self.pos
-    def seek(self, tp): self.pos = tp[2]; self.seeks.append(tp)
+    def seek(self, tp):
+        off = tp.offset if hasattr(tp, "offset") else tp[2]      # the real confluent_kafka TopicPartition when it is installed
+        self.pos = off; self.seeks.append(off)
     def close(self): pass
 
 
@@ -69,7 +71,7 @@ class Rewind(unittest.TestCase):
         s.fetch_events(); s.fetch_events()                 # batch 1 (offsets 11, 12) committed by the second fetch
         self.assertEqual(c.committed, 13)
         s.cycle_failed()
-        self.assertEqual(c.seeks[-1][2], 13)               # back to the start of the batch in flight, not before
+        self.assertEqual(c.seeks[-1], 13)               # back to the start of the batch in flight, not before
 
 
 if __name__ == "__main__":
