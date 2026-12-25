@@ -1,7 +1,5 @@
 # service  reason it has no healthcheck yet. A NEW service must get a healthcheck or an entry here with a real reason.
 # Every line below is open work under WI-PL-04, not an accepted state.
-gateway open: WI-PL-04 (no probe written yet)
 objstore open: WI-PL-04 (no probe written yet)
-redpanda open: WI-PL-04 (no probe written yet)
 siem-exporter open: WI-PL-04 (no probe written yet)
 tempo open: WI-PL-04 (no probe written yet)
