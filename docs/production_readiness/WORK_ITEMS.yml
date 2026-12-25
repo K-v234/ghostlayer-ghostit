@@ -85,7 +85,9 @@ items:
   test_command: fixture suite
   acceptance: old fixtures still ingest
   evidence_path: artifacts/acceptance/WI-ID-06/
-  status: open
+  status: done-unit-tested
+  note: 'Three frozen v1 fixtures in gateway/tests/fixtures (full Windows event, minimal Linux event, newer sender with an unknown field). Rust test decodes, re-encodes byte-identically and validates them;
+    Python lanes test decodes the same files. A field number/type change now fails CI. Not covered: fixtures from a real older agent build; schema_version 2 plan.'
 - id: WI-DL-01
   phase: 2
   severity: critical
