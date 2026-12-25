@@ -34,6 +34,8 @@ jobs:
                   print("BAD", f, e); bad += 1
           sys.exit(1 if bad else 0)
           PY
+      - name: Every service has a healthcheck or a written reason (WI-PL-04)
+        run: python3 scripts/production_readiness/gen_health_inventory.py --check-known
 
   python-static:
     runs-on: ubuntu-22.04

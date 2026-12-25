@@ -250,7 +250,10 @@ items:
   test_command: health tests; check_runbooks.py
   acceptance: each alert has a runbook
   evidence_path: artifacts/acceptance/WI-PL-04/
-  status: open
+  status: partly-done
+  note: 'Inventory and guard done: docs/production_readiness/HEALTH_INVENTORY.md (24 services: 14 have a healthcheck, 10 do not: alert-enricher, archive-writer, archive-writer-raw, gateway, objstore, ransomware-lane,
+    redpanda, siem-exporter, storage-lane, tempo). CI step fails when a NEW service has neither a healthcheck nor a line in known_no_healthcheck.txt. Open: write the 10 probes (gateway and redpanda first),
+    tenant-safe metrics review, alert-to-runbook check (check_runbooks.py).'
 - id: WI-GC-01
   phase: 4
   severity: critical
