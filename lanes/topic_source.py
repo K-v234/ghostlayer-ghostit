@@ -2,7 +2,9 @@
 
 Two consumers, critical lane first. Offsets are committed when the NEXT fetch
 starts, so a crash during processing re-reads the batch (at-least-once) while a
-cycle that finished normally is never re-read. Duplicates published by the
+cycle that finished normally is never re-read. A cycle that FAILED inside the running process calls cycle_failed():
+the batch is read again from its first offset (bounded: GHOST_TOPIC_MAX_RETRIES, default 3, then it is skipped and
+counted as abandoned, so one poison batch cannot stall the lane forever). Duplicates published by the
 gateway's retries are dropped by event_id.
 """
 import logging
@@ -39,13 +41,17 @@ class TopicSource:
         self._dedupe = deduper or Deduper()
         self._ids = IdAllocator()
         self._pending = []
+        self._batch_keys = []            # dedupe keys of the batch in flight (forgotten when the batch is re-read)
+        self._batch_start = []           # [(consumer, topic, partition, first offset)] of the batch in flight
+        self._retries = 0
+        self._max_retries = int(os.environ.get("GHOST_TOPIC_MAX_RETRIES", "3"))
         # Load policy: if the STANDARD lane is more than max_lag events behind, jump to the
         # newest events instead of analysing stale noise while attacks wait. Skipped events
         # stay in the topic and in storage. The critical lane is never skipped.
         self._max_lag = max_lag
         self._lag_check_s = lag_check_s
         self._last_lag_check = 0.0
-        self.stats = {"events": 0, "duplicates": 0, "malformed": 0, "shed": 0}
+        self.stats = {"events": 0, "duplicates": 0, "malformed": 0, "shed": 0, "rewinds": 0, "abandoned": 0}
         self.on_shed = None      # called as on_shed(lag, total_shed, partition) after every shed; must never break the lane
 
     @classmethod
@@ -112,10 +118,40 @@ class TopicSource:
             except Exception as e:
                 log.error("offset commit failed: %s", e)
         self._pending = []
+        self._batch_keys, self._batch_start, self._retries = [], [], 0
+
+    def cycle_failed(self):
+        """The analysis of the batch just returned raised. Go back to the first offset of every partition read, forget the
+        batch's dedupe keys so the re-read events are accepted, and do NOT commit. After GHOST_TOPIC_MAX_RETRIES failed
+        attempts the batch is given up (counted, logged) and the lane moves on."""
+        if not self._pending:
+            return
+        self._retries += 1
+        if self._retries > self._max_retries:
+            self.stats["abandoned"] += len(self._batch_keys)
+            log.error("batch failed %d times: skipping %d events (offsets will be committed)", self._retries - 1, len(self._batch_keys))
+            self._retries = self._max_retries      # the next fetch commits and resets
+            return
+        try:
+            from confluent_kafka import TopicPartition
+        except Exception:                                # tests use plain tuples
+            TopicPartition = lambda t, p, o: (t, p, o)
+        for c, topic, part, off in self._batch_start:
+            try:
+                c.seek(TopicPartition(topic, part, off))
+            except Exception as e:
+                log.error("rewind of %s[%s] to %s failed: %s", topic, part, off, e)
+        for k in self._batch_keys:
+            self._dedupe.forget(k)
+        self.stats["rewinds"] += 1
+        self._batch_keys, self._batch_start = [], []
+        self._pending = []                                # nothing to commit: the batch will be read again
+        log.warning("analysis cycle failed: re-reading the batch (attempt %d of %d)", self._retries, self._max_retries)
 
     def fetch_events(self, timeout=0.5):
         """Return decoded, de-duplicated protobuf events (critical lane first)."""
-        self._commit_previous()
+        if not (self._pending == [] and self._retries):   # right after a rewind keep the retry count
+            self._commit_previous()
         # lag check runs for every lane BEFORE reading, so a busy critical lane that fills
         # the batch cannot starve the standard lane of its check
         for name, c in self._consumers:
@@ -132,6 +168,7 @@ class TopicSource:
                         log.error("consumer error: %s", m.error())
                     continue
                 got = True
+                self._note_offset(c, m)
                 ev = decode(m.value())
                 if ev is None:
                     self.stats["malformed"] += 1
@@ -139,12 +176,26 @@ class TopicSource:
                 if self._dedupe.seen_before(event_key(ev)):
                     self.stats["duplicates"] += 1
                     continue
+                self._batch_keys.append(event_key(ev))
                 out.append(ev)
             if got:
                 self._pending.append(c)
             remaining -= len(msgs)
         self.stats["events"] += len(out)
         return out
+
+    def _note_offset(self, c, m):
+        """Remember the lowest offset read per partition in this batch (the rewind target)."""
+        try:
+            t, p, o = m.topic(), m.partition(), m.offset()
+        except Exception:
+            return
+        for i, (cc, tt, pp, oo) in enumerate(self._batch_start):
+            if cc is c and tt == t and pp == p:
+                if o < oo:
+                    self._batch_start[i] = (cc, tt, pp, o)
+                return
+        self._batch_start.append((c, t, p, o))
 
     def fetch(self, timeout=0.5):
         """Detector-shaped events (the shape the polling path returns)."""
