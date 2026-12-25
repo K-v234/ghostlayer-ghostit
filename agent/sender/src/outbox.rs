@@ -16,6 +16,23 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
+/// A lock wait, an fsync or a compaction that takes this long is written to stderr (at most one line a second, with the number of
+/// lines held back). It is how a stalled intake shows up in the log: the sidecar's reader waits on this lock for every event.
+const SLOW: std::time::Duration = std::time::Duration::from_millis(250);
+static LAST_SLOW_MS: AtomicU64 = AtomicU64::new(0);
+static HELD_BACK: AtomicU64 = AtomicU64::new(0);
+
+fn slow_note(what: &str, took: std::time::Duration) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let last = LAST_SLOW_MS.load(Ordering::Relaxed);
+    if now.saturating_sub(last) < 1000 || LAST_SLOW_MS.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        HELD_BACK.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let held = HELD_BACK.swap(0, Ordering::Relaxed);
+    eprintln!("ghostit-sender: outbox slow: {what} took {} ms ({held} similar line(s) held back)", took.as_millis());
+}
+
 #[derive(Clone, Debug)]
 pub struct Record {
     pub boot_id: String,
@@ -222,6 +239,17 @@ impl Outbox {
 
     pub fn boot_id(&self) -> &str { &self.boot_id }
     /// Records queued in total (memory window + spilled to the log).
+    /// Locks the queue and notes a long wait (`what` says who waited).
+    fn lock_timed(&self, what: &str) -> std::sync::MutexGuard<'_, Inner> {
+        let t = std::time::Instant::now();
+        let g = self.inner.lock().unwrap();
+        let w = t.elapsed();
+        if w >= SLOW {
+            slow_note(&format!("waiting for the outbox lock in {what}"), w);
+        }
+        g
+    }
+
     pub fn len(&self) -> usize { let g = self.inner.lock().unwrap(); g.recs.len() + g.spilled }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
     /// Standard events dropped because the outbox hit its size cap.
@@ -246,7 +274,7 @@ impl Outbox {
     /// `durable=false` (standard): group commit - in the OS page cache until the next
     /// `sync()` - and dropped (counted, returns Ok(0)) when the whole queue is at its cap.
     pub fn push_with(&self, event: Value, durable: bool) -> std::io::Result<u64> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_timed("push");
         if !durable && (g.recs.len() + g.spilled >= g.max_live || g.live_bytes >= g.max_bytes) {
             self.dropped.fetch_add(1, Ordering::Relaxed);
             return Ok(0);
@@ -290,7 +318,14 @@ impl Outbox {
 
     /// Flushes buffered (non-durable) pushes to disk. Call every few tens of ms.
     pub fn sync(&self) -> std::io::Result<()> {
-        self.inner.lock().unwrap().file.sync_data()
+        let g = self.lock_timed("sync");
+        let t = std::time::Instant::now();
+        let r = g.file.sync_data();
+        let took = t.elapsed();
+        if took >= SLOW {
+            slow_note("fsync of the outbox file (the lock is held meanwhile)", took);
+        }
+        r
     }
 
     /// Moves spilled records from the log into the window while there is room. Order is preserved.
@@ -328,7 +363,7 @@ impl Outbox {
 
     /// Oldest records that share one boot_id (a batch must not mix boots). Only these are parsed.
     pub fn peek_batch(&self, max: usize) -> Vec<Record> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_timed("peek_batch");
         if g.recs.is_empty() {
             if let Err(e) = self.refill(&mut g) {
                 eprintln!("ghostit-sender: outbox refill failed: {e}");
@@ -351,7 +386,8 @@ impl Outbox {
 
     /// Removes records of `boot_id` with seq <= through. Nothing else is touched.
     pub fn ack_through(&self, boot_id: &str, through: u64) -> std::io::Result<usize> {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_timed("ack_through");
+        let t_all = std::time::Instant::now();
         let before = g.recs.len();
         {
             let inner = &mut *g;
@@ -382,7 +418,16 @@ impl Outbox {
         }
         let total = g.recs.len() + g.spilled;
         if g.dead_lines > g.compact_min && g.dead_lines > total {
+            let t = std::time::Instant::now();
             self.compact(&mut g)?;
+            let took = t.elapsed();
+            if took >= SLOW {
+                slow_note(&format!("compaction of the outbox log (queue {total} records)"), took);
+            }
+        }
+        let took = t_all.elapsed();
+        if took >= SLOW {
+            slow_note("ack_through while holding the lock", took);
         }
         Ok(removed)
     }

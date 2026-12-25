@@ -109,6 +109,20 @@ int main() {
         CHECK(replay.size() == 2 && replay[0] == "e4" && replay[1] == "e5");
     }
 
+    // --- oldest_age_ms: for the log, 0 when nothing waits
+    {
+        AckWindow w;
+        auto t0 = AckWindow::Clock::now();
+        CHECK(w.oldest_age_ms(t0) == 0);
+        w.add("a", t0);
+        w.add("b", t0 + std::chrono::milliseconds(500));
+        CHECK(w.oldest_age_ms(t0 + std::chrono::milliseconds(1500)) == 1500);   // measured from the OLDEST line
+        w.ack(1);
+        CHECK(w.oldest_age_ms(t0 + std::chrono::milliseconds(1500)) == 1000);
+        w.ack(2);
+        CHECK(w.oldest_age_ms(t0 + std::chrono::milliseconds(1500)) == 0);
+    }
+
     if (failures == 0) std::printf("ok\n");
     return failures == 0 ? 0 : 1;
 }

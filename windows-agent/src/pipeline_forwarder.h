@@ -87,6 +87,8 @@ private:
     void ack_loop();
     void poll_acks();
     bool wait_for_window_room();
+    std::string window_state_locked() const;   // ack_mutex_ held: "window=N sent=N acked=N oldest_ms=N since_ack_ms=N" for the log
+    void log_delivery_stats();                 // one line now and then while events wait for acknowledgements
     bool has_buffered_events() const;
     bool connect_with_backoff();
     bool tcp_send(const std::string& data);
@@ -125,6 +127,9 @@ private:
     bool                      ack_mode_ = false;          // this connection's sidecar answered #HELLO
     ghost_ack::AckWindow      window_{ACK_WINDOW_MAX_EVENTS, ACK_WINDOW_MAX_BYTES};
     ghost_ack::LineSplitter   rx_split_{256};
+    std::chrono::steady_clock::time_point last_ack_at_{};     // when the last #ACK was read on this connection (ack_mutex_)
+    uint64_t                  acks_seen_ = 0;                  // #ACK lines read since the process started (ack_mutex_)
+    std::chrono::steady_clock::time_point last_stats_at_{};   // ack thread only
     std::mutex                flush_mutex_;
     int                backoff_ms_;
     std::mutex         buffer_mutex_;

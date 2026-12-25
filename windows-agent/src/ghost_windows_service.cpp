@@ -15,6 +15,8 @@
 //   SCM STOP → shutdown_components() → clean exit.
 
 #include "ghost_windows_service.h"
+#include "file_log.h"
+#include <cstdlib>
 
 #include <iostream>
 #include <sstream>
@@ -529,6 +531,14 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    // No args — SCM is starting us as a service
+    // No args — SCM is starting us as a service. Nobody sees a service's console, so its messages go to a log file (two files of at most
+    // 20 MB). GHOST_AGENT_LOG_FILE changes the place; the value "off" keeps the old behaviour (no file).
+    {
+        const char* env = std::getenv("GHOST_AGENT_LOG_FILE");
+        const std::string path = (env && *env) ? env : "C:\\ProgramData\\GhostIT\\logs\\collector.log";
+        if (path != "off" && !ghost_log::install(path)) {
+            std::cerr << "[GhostIT SVC] WARNING: cannot open the log file " << path << "; messages are lost\n";
+        }
+    }
     return GhostWindowsService::instance().run_as_service() ? 0 : 1;
 }

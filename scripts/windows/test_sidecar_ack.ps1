@@ -3,10 +3,12 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\test_sidecar_ack.ps1 [-Count 400] [-KillAfterMs 3000] [-DownSeconds 8] [-NoKill]
 # It copies cmd.exe to the name ghostload_parent.exe and uses it to start a second copy (ghostload_marker.exe) -Count times in a
 # batch loop. The platform names a process start after the PARENT (the creator), so every start is recorded as
-# comm='ghostload_parent.exe'. That name is unique to this test, so the count is exact and background activity does not mix in.
+# comm='ghostload_paren'. That name is unique to this test, so the count is exact and background activity does not mix in.
 # The script kills ghostit-winsidecar after -KillAfterMs, waits -DownSeconds, starts the GhostSidecar task again, waits for the loop
 # to end, and prints the query to run on the platform. With -NoKill the sidecar is left alone (control run).
-# Pass: distinct_ >= -Count (nothing lost). rows_ above distinct_ is the harmless duplicate from a replay. It touches only its own temp folder.
+# Pass: rows_ >= -Count (nothing lost); more rows than -Count are the harmless duplicates from a replay, but the number must stop
+# growing: run the query again a minute later and it must give the same figure (a growing count means replays never settle).
+# Do not count distinct ts: Windows stamps events at about 15 ms granularity, so a fast loop shares timestamps. It touches only its own temp folder.
 param([int]$Count = 400, [int]$KillAfterMs = 3000, [int]$DownSeconds = 8, [switch]$NoKill, [string]$Work = (Join-Path $env:TEMP 'ghost_ack_test'))
 $ErrorActionPreference = 'Stop'
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -41,4 +43,4 @@ $sc = Get-Process -Name ghostit-winsidecar -ErrorAction SilentlyContinue
 if ($sc) { "sidecar is running (pid $($sc.Id))" } else { 'WARNING: the sidecar is NOT running - start it: Start-ScheduledTask GhostSidecar' }
 Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
 "launched: $Count. Now count them on the platform (VM terminal; wait about a minute first):"
-"docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query `"select count() rows_, uniqExact(ts) distinct_ from ghostit.ghost_events where machine_id='win-test-01' and type='process_exec' and comm='ghostload_parent.exe' and fromUnixTimestamp64Nano(ts) >= '$($from.Substring(0,19))'`""
+"docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query `"select count() rows_, uniqExact(event_uuid) ids_ from ghostit.ghost_events where machine_id='win-test-01' and type='process_exec' and comm='ghostload_paren' and fromUnixTimestamp64Nano(ts) >= '$($from.Substring(0,19))'`""
