@@ -148,6 +148,11 @@ class Deduper:
         return False
 
 
+    def forget(self, key):
+        """Let a key be accepted again (an event whose processing failed and whose message is being re-read)."""
+        self._seen.pop(key, None)
+
+
 class IdAllocator:
     """Local, increasing ids for events that have not been stored yet."""
 

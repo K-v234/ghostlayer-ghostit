@@ -1577,6 +1577,12 @@ class DetectionEngine:
             except Exception as ex:
 
                 import traceback; log.error(f"Engine error: {ex}\n{traceback.format_exc()}")
+                _src = getattr(self, "_topic_src", None)
+                if _src is not None:
+                    try:
+                        _src.cycle_failed()      # WI-PL-03: re-read the batch instead of committing it unanalysed
+                    except Exception as _ex_cf:
+                        log.error(f"topic rewind failed: {_ex_cf}")
 
                 time.sleep(self.poll)
 
