@@ -48,8 +48,16 @@ pub fn since(now: &Totals, last: &Totals) -> Totals {
 /// The event for the platform. `lane: critical` sends it through the durable lane (see sender/src/mapper.rs); the numbers become
 /// event attributes.
 pub fn event(new: &Totals, total: &Totals, interval_s: u64, pid: u32, now_secs: f64) -> Value {
+    // The platform table has no column for free attributes, but it stores a process's command line (`args`), so the numbers also
+    // travel as one readable text there (found live on 25 Dec 2026: the event arrived, its numbers were not stored).
+    let cmdline = format!(
+        "new: ring_critical={} ring_standard={} channel_standard={} critical_waits={} in {}s | totals: ring_critical={} ring_standard={} channel_standard={} critical_waits={}",
+        new.ring_critical, new.ring_standard, new.channel_standard, new.critical_waits, interval_s,
+        total.ring_critical, total.ring_standard, total.channel_standard, total.critical_waits
+    );
     json!({
         "type": "telemetry_loss", "comm": "ghost-agent", "pid": pid, "uid": 0, "lane": "critical", "timestamp": now_secs,
+        "cmdline": cmdline,
         "interval_s": interval_s,
         "ring_critical": new.ring_critical, "ring_standard": new.ring_standard,
         "channel_standard": new.channel_standard, "critical_waits": new.critical_waits,
@@ -120,6 +128,9 @@ mod tests {
         assert_eq!(ev["channel_standard"], 0);
         assert_eq!(ev["ring_standard_total"], 130);
         assert_eq!(ev["timestamp"], 12.5);
+        let c = ev["cmdline"].as_str().unwrap();
+        assert!(c.contains("new: ring_critical=0 ring_standard=30 channel_standard=0 critical_waits=4 in 30s"), "{c}");
+        assert!(c.contains("totals: ring_critical=0 ring_standard=130 channel_standard=50 critical_waits=4"), "{c}");
         assert_eq!(last, t(0, 130, 50, 4));
         assert!(next_report(&mut last, t(0, 130, 50, 4), 30, 7, 13.0).is_none(), "the same losses are never sent twice");
     }
