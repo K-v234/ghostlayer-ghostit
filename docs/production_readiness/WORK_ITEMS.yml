@@ -172,7 +172,11 @@ items:
   test_command: python detection/behavioral tests
   acceptance: no hard-coded value presented as measured
   evidence_path: artifacts/acceptance/WI-DL-07/
-  status: open
+  status: partly-done
+  note: 'detection/behavioral/features.py: auth_failure_rate is now measured (type=auth_failure events per hour; was a constant 0.0); the vector reads Windows names (process_exec, net_connect, file_write)
+    as well as Linux ones and recognises Windows LOLBin images by file name; active_hours_deviation and session_duration_z are declared UNAVAILABLE (still 0.0, need session history) and network_bytes_out
+    ESTIMATED (connects x 1500; agents send no byte counters). Tests: detection/behavioral/test_features_mapping.py (5). Effect on scores: the current model was trained with auth_failure_rate=0 and Linux-only
+    counts; Windows events now contribute real values. Needs a shadow comparison before the model is retrained (WI-ML items). Open: real byte counters from the agents; session features.'
 - id: WI-DL-08
   phase: 2
   severity: medium
