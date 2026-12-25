@@ -1160,6 +1160,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn any_event_naming_another_endpoint_or_identity_rejects_the_whole_batch_and_is_counted() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, stats) = start(p.clone(), &pki, 100).await;
+        // endpoint field of the LAST event contradicts the certificate: the good first event must not be stored either
+        let mut bad_ep = ev(2, false);
+        bad_ep.endpoint_id = "other-endpoint".into();
+        let r = send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false), bad_ep]).await;
+        assert!(r.unwrap_err().starts_with("PermissionDenied"));
+        let mut bad_uri = ev(1, false);
+        bad_uri.agent_identity = "spiffe://ghostit.local/tenant/x/endpoint/y".into();
+        let r = send(port, &pki.ca(), Some(pki.agent()), vec![bad_uri]).await;
+        assert!(r.unwrap_err().starts_with("PermissionDenied"));
+        assert!(p.records.lock().unwrap().is_empty(), "nothing from a contradicting batch may be published");
+        assert_eq!(stats.rejected_identity.load(Ordering::Relaxed), 2);
+        assert!(render_metrics(&stats).contains("ghost_gateway_rejected_identity_total 2"));
+    }
+
+    #[tokio::test]
+    async fn stored_identity_is_always_the_certificate_even_when_the_event_leaves_fields_empty() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, _stats) = start(p.clone(), &pki, 100).await;
+        let mut e = ev(1, false);
+        e.tenant_id.clear();
+        e.endpoint_id.clear();
+        e.agent_identity.clear();
+        send(port, &pki.ca(), Some(pki.agent()), vec![e]).await.unwrap();
+        let got = p.events();
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].1.tenant_id.is_empty() && !got[0].1.endpoint_id.is_empty());
+        assert!(got[0].1.agent_identity.starts_with("spiffe://"));
+    }
+
+    #[tokio::test]
     async fn replayed_batch_is_acknowledged_but_not_republished() {
         crate::install_crypto_provider();
         let pki = Pki::new();

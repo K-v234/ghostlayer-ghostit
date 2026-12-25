@@ -68,7 +68,10 @@ items:
   test_command: cd gateway && cargo test --release
   acceptance: mismatch rejected and counted
   evidence_path: artifacts/acceptance/WI-ID-05/
-  status: open
+  status: done-unit-tested
+  note: 'Already enforced before this item (validate_batch + permission_denied, counter rejected_identity, stored identity always taken from the certificate). Added tests: contradiction in a later event
+    rejects the whole batch with nothing published, endpoint and identity-URI contradictions, metric rendered, empty fields filled from the certificate. Not a separate quarantine store: a contradicting
+    batch is refused and counted, never stored. Live proof not done.'
 - id: WI-ID-06
   phase: 1
   severity: medium
