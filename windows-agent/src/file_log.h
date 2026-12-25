@@ -87,11 +87,43 @@ private:
         open_locked();
     }
 
+    // Each thread collects the pieces of its own line (an ostream writes "a" << 5 << "b" as three pieces) and the whole line is written
+    // under the lock when its newline arrives, so lines from different threads never mix. A line that grows past 64 KB without a newline
+    // is written as it is.
+    struct Pending {
+        const FileBuf* owner = nullptr;
+        std::string text;
+    };
+    static Pending& pending()
+    {
+        thread_local Pending p;
+        return p;
+    }
+
     void put(const char* s, size_t n)
+    {
+        Pending& pd = pending();
+        if (pd.owner && pd.owner != this && !pd.text.empty()) {   // another log object was used last by this thread: finish its text first
+            const_cast<FileBuf*>(pd.owner)->write_whole(pd.text);
+            pd.text.clear();
+        }
+        pd.owner = this;
+        for (size_t i = 0; i < n; ++i) {
+            pd.text.push_back(s[i]);
+            if (s[i] == '\n' || pd.text.size() >= 65536) {
+                write_whole(pd.text);
+                pd.text.clear();
+            }
+        }
+    }
+
+    void write_whole(const std::string& text)
     {
         std::lock_guard<std::mutex> lk(m_);
         if (!f_ && !open_locked()) return;   // never let a logging problem stop the agent
-        for (size_t i = 0; i < n; ++i) {
+        // Time stamp at the start of every line of the text (normally one line).
+        size_t i = 0;
+        while (i < text.size()) {
             if (at_line_start_) {
                 if (size_ >= max_bytes_) rotate_locked();
                 if (!f_) return;
@@ -100,12 +132,15 @@ private:
                 size_ += ts.size();
                 at_line_start_ = false;
             }
-            std::fputc(s[i], f_);
-            ++size_;
-            if (s[i] == '\n') {
+            size_t nl = text.find('\n', i);
+            const size_t end = nl == std::string::npos ? text.size() : nl + 1;
+            std::fwrite(text.data() + i, 1, end - i, f_);
+            size_ += end - i;
+            if (nl != std::string::npos) {
                 at_line_start_ = true;
                 std::fflush(f_);
             }
+            i = end;
         }
     }
 
