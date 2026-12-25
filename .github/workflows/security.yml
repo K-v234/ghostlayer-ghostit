@@ -36,6 +36,8 @@ jobs:
           PY
       - name: Every service has a healthcheck or a written reason (WI-PL-04)
         run: python3 scripts/production_readiness/gen_health_inventory.py --check-known
+      - name: One action authority, no host-changing call outside GCRF/control (WI-GC-04)
+        run: python3 scripts/production_readiness/check_single_action_authority.py
 
   python-static:
     runs-on: ubuntu-22.04
