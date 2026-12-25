@@ -40,6 +40,54 @@ BEHAVIORAL_FEATURES = [
 
 assert len(BEHAVIORAL_FEATURES) == 17, "Feature vector must be exactly 17"
 
+# WI-DE-01: the feature contract. One entry per feature: where it comes from, what the number really is, how it is scaled, what it is when the
+# input is missing, and where it exists. Written from the code below, not from the names; detection/behavioral/test_feature_contract.py
+# checks the entries against the code and docs/production_readiness/FEATURE_CONTRACT.md is generated from this table.
+# status: measured = counts what its name says | proxy = a stand-in that differs from its name | estimated = derived from other counts
+#         unavailable = always 0.0, no input exists yet.   Per-hour features are the count in the 15 s window x 240 (an extrapolation).
+FEATURE_CONTRACT = {
+    "proc_spawn_rate": dict(status="measured", platform="linux,windows", source="events exec, process_exec", unit="events per minute",
+        scaling="count / 0.25 min", missing="0.0", caveat=""),
+    "proc_spawn_diversity": dict(status="measured", platform="linux,windows", source="events exec, process_exec with pid and ppid both non-zero",
+        unit="distinct (ppid,pid) pairs per hour (extrapolated)", scaling="count x 240", missing="0.0",
+        caveat="a pid is not a process instance: a reused pid looks like the same process (see entity key work, WI-CA-01)"),
+    "network_conn_rate": dict(status="measured", platform="linux,windows", source="events connect, net_connect; a coalesced summary counts as its coalesced value (max 10000)",
+        unit="connections per minute", scaling="count / 0.25 min", missing="0.0", caveat=""),
+    "network_dst_diversity": dict(status="measured", platform="linux,windows", source="daddr of connect events (falls back to path)",
+        unit="distinct destinations per hour (extrapolated)", scaling="count x 240", missing="0.0", caveat="destination text as sent, no normalisation"),
+    "network_bytes_out": dict(status="estimated", platform="linux,windows", source="number of connect events x 1500 bytes; no agent sends byte counters",
+        unit="bytes per minute (not measured)", scaling="connects x 1500 / 0.25 min", missing="0.0",
+        caveat="a connection count in disguise; carries no information about data volume"),
+    "file_write_rate": dict(status="proxy", platform="linux,windows",
+        source="open events with write flags, file_write events, plus LOLBin exec events and /dev/urandom,/dev/random opens (all go in one list)",
+        unit="events per minute", scaling="count / 0.25 min", missing="0.0",
+        caveat="over-counts: LOLBin launches and entropy reads are included, so it is not purely file writes"),
+    "file_entropy_delta": dict(status="proxy", platform="linux,windows", source="distinct sensitive extensions written / number of write-like events",
+        unit="ratio 0..1", scaling="none", missing="0.0", caveat="NOT an entropy measure despite the name; real file entropy is computed in the ransomware lane"),
+    "auth_failure_rate": dict(status="measured", platform="linux", source="event auth_failure (Linux auth-log tail in the agent)",
+        unit="failures per hour (extrapolated)", scaling="count x 240", missing="0.0",
+        caveat="Windows sends no such event type today, so it is always 0.0 there (not 'no failures')"),
+    "privilege_escalation_ct": dict(status="measured", platform="linux", source="events setuid, setgid, capset, ptrace",
+        unit="events per hour (extrapolated)", scaling="count x 240", missing="0.0", caveat="ptrace counts as escalation; Windows has no source"),
+    "lolbin_access_ct": dict(status="measured", platform="linux,windows", source="exec events whose path is a listed LOLBin (full Linux path, or Windows file name)",
+        unit="launches per hour (extrapolated)", scaling="count x 240", missing="0.0", caveat="shells and interpreters are on the list, so common admin work counts"),
+    "mmap_exec_rate": dict(status="measured", platform="linux", source="event mmap_exec (eBPF; known JIT processes are filtered out in the agent)",
+        unit="events per hour (extrapolated)", scaling="count x 240", missing="0.0", caveat="Windows has no source"),
+    "mprotect_exec_rate": dict(status="proxy", platform="linux", source="event mprotect (any mprotect the agent reports, not only to executable)",
+        unit="events per hour (extrapolated)", scaling="count x 240", missing="0.0", caveat="the name says 'to exec'; the event does not prove that"),
+    "active_hours_deviation": dict(status="unavailable", platform="none", source="none: needs per-entity session history",
+        unit="sigma", scaling="none", missing="0.0", caveat="constant 0.0; must not be used as evidence"),
+    "session_duration_z": dict(status="unavailable", platform="none", source="none: needs per-entity session history",
+        unit="z-score", scaling="none", missing="0.0", caveat="constant 0.0; must not be used as evidence"),
+    "entropy_read_rate": dict(status="measured", platform="linux", source="open events on /dev/urandom or /dev/random",
+        unit="reads per hour (extrapolated)", scaling="count x 240", missing="0.0", caveat="Windows has no source"),
+    "unique_file_ext_writes": dict(status="measured", platform="linux,windows", source="distinct extensions from the SENSITIVE_EXTENSIONS list among writes",
+        unit="distinct extensions per hour (extrapolated)", scaling="count x 240", missing="0.0", caveat="only listed extensions count, not all extensions"),
+    "shadow_delete_ct": dict(status="proxy", platform="linux,windows", source="any event whose comm is exactly vssadmin, wmic or bcdedit",
+        unit="events in the window (a count, not a rate)", scaling="none", missing="0.0",
+        caveat="matches the process name only, no arguments; Windows comm carries '.exe' so it never matches there today (finding, not fixed here); any wmic use would count once it matches"),
+}
+
 # Known LOLBin paths
 LOLBIN_PATHS = {
     "/usr/bin/curl", "/usr/bin/wget", "/usr/bin/nc",

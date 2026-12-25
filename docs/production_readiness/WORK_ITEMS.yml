@@ -411,7 +411,12 @@ items:
   test_command: feature tests
   acceptance: each feature has source, unit, window, missing behaviour
   evidence_path: artifacts/acceptance/WI-DE-01/
-  status: open
+  status: done-unit-tested
+  note: 'FEATURE_CONTRACT in detection/behavioral/features.py: source, unit, scaling, missing behaviour, platform, status and caveat for all 17 features; generated doc docs/production_readiness/FEATURE_CONTRACT.md
+    (CI --check); detection/behavioral/test_feature_contract.py checks the table against the code. Result: 10 measured, 4 proxy (file_write_rate, file_entropy_delta, mprotect_exec_rate, shadow_delete_ct),
+    1 estimated (network_bytes_out), 2 unavailable. Findings, none fixed here: file_write_rate also counts LOLBin launches and entropy reads; file_entropy_delta is not entropy; shadow_delete_ct never matches
+    Windows comm ending in .exe; auth_failure/privilege/mmap/mprotect/entropy_read have no Windows source (0.0 there means no source, not no events). Per-hour features are 15 s x 240. Open: decide fixes
+    with the owner; models trained on these features need a retrain only after a deliberate change.'
 - id: WI-DE-02
   phase: 6
   severity: critical

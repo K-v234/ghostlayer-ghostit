@@ -38,6 +38,8 @@ jobs:
         run: python3 scripts/production_readiness/gen_health_inventory.py --check-known
       - name: One action authority, no host-changing call outside GCRF/control (WI-GC-04)
         run: python3 scripts/production_readiness/check_single_action_authority.py
+      - name: Feature contract document is current (WI-DE-01)
+        run: python3 scripts/production_readiness/gen_feature_contract.py --check
 
   python-static:
     runs-on: ubuntu-22.04
