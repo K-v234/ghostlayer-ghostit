@@ -57,7 +57,10 @@ items:
   test_command: golden fixture tests
   acceptance: every canonical name mapped both platforms
   evidence_path: artifacts/acceptance/WI-ID-04/
-  status: open
+  status: partly-done
+  note: 'Sender mapper adds attribute canonical_type (exec/process_exec -> process_exec, connect/net_connect -> net_connect, open/file_open, write/file_write, rename, unlink/file_delete, exit/process_exit);
+    unknown names pass through; wire event_type untouched so no rule changes. Golden test both platforms. Open: move detection rules to read canonical_type (needs detection regression run), ClickHouse column
+    if wanted.'
 - id: WI-ID-05
   phase: 1
   severity: high

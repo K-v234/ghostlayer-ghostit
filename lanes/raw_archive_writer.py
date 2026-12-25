@@ -64,7 +64,7 @@ class RawArchiveWriter:
         if self._journal:
             for i in self._journal.load():
                 self._seen[i] = True
-        self._pending, self._pending_ids = [], set()
+        self._pending, self._pending_ids = [], {}
         self._first = None
         self._ids = SlotIdAllocator(SLOT_RAW)
         self._files = 0
@@ -107,12 +107,12 @@ class RawArchiveWriter:
         path = self._path(now)
         write_parquet(events, path)                 # durable copy first; failure keeps the batch and does not commit
         if self._journal:
-            self._journal.append(sorted(self._pending_ids))   # durable before the offset commit
+            self._journal.append(list(self._pending_ids))   # durable before the offset commit
         for i in self._pending_ids:
             self._seen[i] = True
         while len(self._seen) > self._seen_cap:
             self._seen.popitem(last=False)
-        self._pending, self._pending_ids, self._first = [], set(), None
+        self._pending, self._pending_ids, self._first = [], {}, None
         try:
             self.sink.ship_written(self.root, path, events)
         except Exception as ex:
@@ -145,7 +145,7 @@ class RawArchiveWriter:
                 if who in dups or len(dups) < 1000:
                     dups[who] = dups.get(who, 0) + 1
                 continue
-            self._pending_ids.add(eid)
+            self._pending_ids[eid] = True   # a dict keeps arrival order: the oldest ids are the ones the bounded window forgets first
             self._pending.append(ev)
             if self._first is None:
                 self._first = self.clock()
