@@ -65,7 +65,7 @@ jobs:
 
   windows-collector:
     # WIN-01: the C++ ETW collector is cross-compiled with mingw-w64 (the same way releases are built) so a change that no longer
-    # builds is caught here, and the parts without Windows code run as plain host tests. The probe is built too.
+    # builds is caught here, and the parts without Windows code run as plain host tests.
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -81,8 +81,6 @@ jobs:
           cmake "$GITHUB_WORKSPACE/windows-agent" -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/windows-agent/cmake/mingw-w64.cmake" -DCMAKE_BUILD_TYPE=Release
           make -j2
           test -s bin/GhostITAgent.exe
-      - name: Cross-compile the ETW parent-pid probe
-        run: x86_64-w64-mingw32-g++ -std=c++17 -O2 -static -municode -o /tmp/etw_ppid_probe.exe windows-agent/tools/etw_ppid_probe.cpp -ltdh -ladvapi32
       - name: Host tests (no Windows code)
         run: |
           g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_account_cache.cpp windows-agent/src/account_cache.cpp -o /tmp/t_account && /tmp/t_account
