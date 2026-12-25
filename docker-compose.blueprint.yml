@@ -18,6 +18,12 @@ services:
       deception:
         aliases:
           - redpanda
+    healthcheck:              # WI-PL-04: the broker reports itself healthy (rpk ships in the image)
+      test: ["CMD-SHELL", "rpk cluster health 2>/dev/null | grep -q 'Healthy: *true'"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
     restart: unless-stopped
   gateway:
     build:
@@ -40,6 +46,12 @@ services:
       - /etc/ghostit/secrets/pki/ca.crt:/etc/ghostit/secrets/pki/ca.crt:ro
     ports:
       - "127.0.0.1:9443:9443"
+    healthcheck:              # WI-PL-04: the process is up and its metrics listener (default :9445, never published) accepts a connection
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9445"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
     restart: unless-stopped
 
   storage-lane:
