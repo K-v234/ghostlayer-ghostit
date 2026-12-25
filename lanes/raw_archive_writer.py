@@ -10,6 +10,7 @@ nothing (see choose_offsets).
 """
 import logging
 import os
+import liveness
 import signal
 import sys
 import time
@@ -223,6 +224,7 @@ def main():
     last = time.monotonic()
     try:
         while not stop:
+            liveness.beat()
             try:
                 w.step()
             except Exception as ex:

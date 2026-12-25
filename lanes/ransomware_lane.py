@@ -6,6 +6,7 @@ EventRansomwareDetector, and publishes alerts through the same durable AlertPubl
 """
 import logging
 import os
+import liveness
 import signal
 import time
 
@@ -142,6 +143,7 @@ def main():
     last = time.time()
     log.info("ransomware lane started")
     while not stop["v"]:
+        liveness.beat()
         evs = source.fetch_events()
         if not evs:
             time.sleep(0.2)

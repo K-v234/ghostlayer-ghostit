@@ -8,6 +8,7 @@ Bounded retries, a circuit breaker, a dead-letter file, and offsets committed on
 import json
 import logging
 import os
+import liveness
 import signal
 import sys
 import time
@@ -243,6 +244,7 @@ def main():
     last = time.monotonic()
     try:
         while not stop:
+            liveness.beat()
             m = c.poll(1.0)
             if m is not None and not m.error():
                 if handle(e, b, m.value()) == "lost":

@@ -10,6 +10,7 @@ forwarding failure the process exits and the uncommitted batch is read again.
 import json
 import logging
 import os
+import liveness
 import signal
 import socket
 import sys
@@ -132,6 +133,7 @@ def main():
     log.info("storage lane running")
     try:
         while not stop["flag"]:
+            liveness.beat()
             try:
                 (alerts.step(timeout=0.005) if alerts is not None else None)  # alerts first (5 ms poll: an empty 0.2 s poll capped the lane at ~5 loops/s): they are few and must never wait behind telemetry
                 process_once(src, fwd, stats)
