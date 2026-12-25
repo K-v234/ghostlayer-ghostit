@@ -34,6 +34,7 @@ static constexpr size_t      OFFLINE_BUFFER_MAX_MB  = 512;
 // Acknowledged delivery (WIN-07): see ack_window.h for the protocol.
 static constexpr int         RECONNECT_INTERVAL_SEC = 5;       // while disconnected, try again this often (was the 30 s heartbeat)
 static constexpr int         ACK_HANDSHAKE_MS       = 1000;    // wait this long for #READY, then treat the sidecar as an old one
+static constexpr unsigned long SOCKET_TIMEOUT_MS = 5000;   // a send or receive that makes no progress for this long fails (milliseconds, a DWORD on Windows)
 static constexpr int         ACK_POLL_MS            = 50;
 static constexpr int         ACK_TIMEOUT_MS         = 15000;   // an event unacknowledged this long means a hung sidecar: reconnect and replay
 static constexpr size_t      ACK_WINDOW_MAX_EVENTS  = 20000;

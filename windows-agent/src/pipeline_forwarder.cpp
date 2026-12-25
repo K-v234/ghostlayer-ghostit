@@ -194,9 +194,12 @@ bool PipelineForwarder::tcp_connect()
         return false;
     }
 
-    struct timeval tv { .tv_sec = 5, .tv_usec = 0 };
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tv, sizeof(tv));
+    // On Windows SO_SNDTIMEO and SO_RCVTIMEO take a DWORD of MILLISECONDS, not the struct timeval of Linux. A timeval of {5, 0} was
+    // read as the number 5, so every send gave up after 5 ms: any short pause of the sidecar broke the connection (error 10060 after
+    // 8 to 18 ms in the live log), the whole unconfirmed window went back to disk, and the replay produced the duplicate storms.
+    DWORD timeout_ms = SOCKET_TIMEOUT_MS;
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout_ms, sizeof(timeout_ms));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout_ms, sizeof(timeout_ms));
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
