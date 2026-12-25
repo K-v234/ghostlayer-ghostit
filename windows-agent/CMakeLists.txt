@@ -85,6 +85,7 @@ target_include_directories(GhostITAgent PRIVATE
 # ── Windows SDK libraries ─────────────────────────────────────────────────────
 # These are provided by mingw-w64 on Ubuntu
 target_link_libraries(GhostITAgent PRIVATE
+    ssp          # stack-protector runtime (-fstack-protector-strong); not linked implicitly on every MinGW build
     tdh          # Trace Data Helper — ETW field decoding
     secur32      # Security support provider
     ole32        # COM (needed by some ETW internals)
