@@ -1196,6 +1196,36 @@ mod tests {
         assert!(got[0].1.agent_identity.starts_with("spiffe://"));
     }
 
+    /// WI-ID-06: bytes written by earlier senders must keep decoding with the current schema. These files are frozen; if a field
+    /// number or type changes, this test fails and the change needs a new schema_version and a migration plan.
+    #[test]
+    fn frozen_v1_fixtures_still_decode_and_validate() {
+        use prost::Message;
+        let full = pb::Event::decode(&include_bytes!("../tests/fixtures/event_v1_full.bin")[..]).unwrap();
+        assert_eq!((full.schema_version, full.event_id.as_str(), full.monotonic_sequence), (1, "etw.1790000000000.7", 42));
+        assert_eq!((full.tenant_id.as_str(), full.endpoint_id.as_str(), full.source_platform.as_str()), ("customer-test-001", "win-test-01", "windows"));
+        let p = full.process.as_ref().unwrap();
+        assert_eq!((p.pid, p.ppid, p.comm.as_str(), p.cmdline.as_str()), (4242, 4, "cmd.exe", "cmd.exe /c whoami"));
+        assert_eq!((p.start_time_ns, p.parent_start_time_ns), (1790000000000000001, 5));
+        assert_eq!(full.user.as_ref().unwrap().user, "CORP\\alice");
+        assert_eq!(full.attributes.get("canonical_type").map(String::as_str), Some("process_exec"));
+        // re-encoding gives the identical bytes (field numbers and types unchanged)
+        assert_eq!(full.encode_to_vec(), include_bytes!("../tests/fixtures/event_v1_full.bin").to_vec());
+        let id = AgentIdentity { uri: full.agent_identity.clone(), tenant: full.tenant_id.clone(), endpoint: full.endpoint_id.clone() };
+        validate_batch(&[full.clone()], 10, &id).unwrap();
+        let mini = pb::Event::decode(&include_bytes!("../tests/fixtures/event_v1_minimal_linux.bin")[..]).unwrap();
+        let mid = AgentIdentity { uri: "u".into(), tenant: "t".into(), endpoint: "e".into() };
+        validate_batch(&[mini], 10, &mid).unwrap();
+    }
+
+    /// A newer sender may add fields; this gateway must still read the ones it knows and ignore the rest.
+    #[test]
+    fn unknown_future_fields_are_ignored_not_fatal() {
+        use prost::Message;
+        let e = pb::Event::decode(&include_bytes!("../tests/fixtures/event_future_unknown_field.bin")[..]).unwrap();
+        assert_eq!((e.event_id.as_str(), e.monotonic_sequence), ("etw.1790000000000.7", 42));
+    }
+
     #[tokio::test]
     async fn replayed_batch_is_acknowledged_but_not_republished() {
         crate::install_crypto_provider();

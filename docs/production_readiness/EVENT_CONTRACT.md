@@ -61,3 +61,7 @@ Tests: `lanes/test_raw_archive_writer.py` (new checks: same id on two endpoints 
 ## Canonical event names (WI-ID-04)
 
 `event_type` on the wire is exactly what the producer sent (Linux `exec`, `connect`; Windows `process_exec`). The sender mapper adds the attribute `canonical_type` so a consumer can treat both platforms alike: `exec`/`execve`/`process_exec` -> `process_exec`; `exit`/`process_exit` -> `process_exit`; `connect`/`tcp_connect`/`net_connect` -> `net_connect`; `open`/`file_open` -> `file_open`; `write`/`file_write` -> `file_write`; `rename`/`file_rename` -> `file_rename`; `unlink`/`file_delete` -> `file_delete`. Any other name is passed through unchanged. A producer cannot set `canonical_type` itself. Existing rules still read `event_type`; moving them over is a separate, tested step.
+
+## Compatibility rules (WI-ID-06)
+
+Field numbers and types of `Event` are frozen for schema_version 1; new fields only get new numbers; unknown fields from a newer sender are ignored. Frozen sample bytes live in `gateway/tests/fixtures/` and are decoded by the gateway test `frozen_v1_fixtures_still_decode_and_validate` and `lanes/test_schema_fixtures.py`. A breaking change needs a new `schema_version`, both versions accepted during rollout, and new fixtures added next to the old ones (never replacing them).
