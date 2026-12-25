@@ -93,9 +93,15 @@ def process_once(src, fwd, stats):
     """One fetch+forward step. Raises OSError/ValueError when forwarding fails."""
     by_tenant = defaultdict(list)
     for ev in src.fetch_events():
-        d = to_pipeline_event(ev)
-        d["_archived"] = True  # persisted by the archive writer; the pipeline may keep it in its hot buffer only
-        if not (supplemental_needs(d) if os.environ.get("GHOST_STORE_SINK", "tcp") == "topic" else pipeline_needs(d)):
+        try:  # WI-PL-02: one event that cannot be converted must not crash the lane and be re-read forever
+            d = to_pipeline_event(ev)
+            d["_archived"] = True  # persisted by the archive writer; the pipeline may keep it in its hot buffer only
+            needed = supplemental_needs(d) if os.environ.get("GHOST_STORE_SINK", "tcp") == "topic" else pipeline_needs(d)
+        except Exception as e:  # noqa: BLE001 - isolation is the point; counted and logged, never silent
+            stats["poison"] = stats.get("poison", 0) + 1
+            log.error("skipping an event that failed conversion (%s: %s) event_id=%r", type(e).__name__, e, getattr(ev, "event_id", None))
+            continue
+        if not needed:
             stats["filtered"] = stats.get("filtered", 0) + 1
             continue
         by_tenant[ev.tenant_id].append(d)
@@ -145,8 +151,8 @@ def main():
             sig = stats["forwarded"] + stats["no_key"]
             if sig != last and time.time() - last_log >= 10:
                 last, last_log = sig, time.time()
-                log.info("stats forwarded=%d filtered=%d dropped_no_key=%d duplicates=%d malformed=%d",
-                         stats["forwarded"], stats["filtered"], stats["no_key"], src.stats["duplicates"], src.stats["malformed"])
+                log.info("stats forwarded=%d filtered=%d dropped_no_key=%d poison=%d duplicates=%d malformed=%d",
+                         stats["forwarded"], stats["filtered"], stats["no_key"], stats.get("poison", 0), src.stats["duplicates"], src.stats["malformed"])
     finally:
         src.close()
         if ac is not None:
