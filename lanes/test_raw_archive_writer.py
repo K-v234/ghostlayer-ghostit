@@ -151,7 +151,8 @@ check(len(rows(r)) == 2 and w2.stats["duplicates"] == 1, "after a restart the jo
 # ---- the window is bounded: an id older than seen_cap events is forgotten (documented limit, sized by GHOST_ARCHIVE_SEEN_CAP)
 r = tempfile.mkdtemp()
 c = Consumer([[m(i) for i in range(10)], [m(0)]])
-w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=Clock(), max_events=10, seen_cap=5)
-w.step(); w.step(); w.close()
+clk = Clock()
+w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=clk, max_events=10, seen_cap=5)
+w.step(); clk.t += 100; w.step(); w.close()   # the file name carries the time: a fixed clock could overwrite the first file
 check(len(rows(r)) == 11, "outside the window a repeat is stored again (this is the limit, not a guarantee)")
 print("ALL %d CHECKS OK" % ok)
