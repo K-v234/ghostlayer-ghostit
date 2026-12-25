@@ -219,12 +219,20 @@ class GhostIsolationForest:
         with open(tmp, "wb") as f:
             pickle.dump(self.model, f)
         os.replace(tmp, MODEL_PATH)
+        try:
+            from . import model_integrity
+            model_integrity.sign(MODEL_PATH)          # DET-10: the next load refuses a file this process did not write
+        except Exception as e:
+            log.error("model integrity tag not written (%s): the model will not be reloaded after a restart", e)
 
     def _load(self):
         if not os.path.exists(MODEL_PATH):
             return
         try:
             import pickle
+            from . import model_integrity
+            if not model_integrity.allowed_to_load(MODEL_PATH):
+                return
             with open(MODEL_PATH, "rb") as f:
                 self.model = pickle.load(f)
                 self._single_thread()
