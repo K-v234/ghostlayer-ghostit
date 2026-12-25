@@ -2,8 +2,10 @@
 # Run as Administrator on a Windows endpoint that runs GhostITAgent (new build) and ghostit-winsidecar (new build).
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\test_sidecar_ack.ps1 [-Count 400] [-KillAfterMs 3000] [-DownSeconds 8] [-NoKill]
 # It copies cmd.exe to the name ghostload_parent.exe and uses it to start a second copy (ghostload_marker.exe) -Count times in a
-# batch loop. The platform names a process start after the PARENT (the creator), so every start is recorded as
-# comm='ghostload_paren'. That name is unique to this test, so the count is exact and background activity does not mix in.
+# batch loop. The collector names a process start from a lookup that races with a very short-lived child: most starts are recorded
+# after the PARENT (comm='ghostload_paren'), the rest after the child itself (comm='ghostload_marke'; names are cut to 15 characters).
+# Both names are unique to this test, so the count over both is exact and background activity does not mix in. Counting only one of
+# them looks like a loss of 15 to 30 percent that does not exist (25 Dec 2026: 287 + 114 = 401 rows for 400 launches).
 # The script kills ghostit-winsidecar after -KillAfterMs, waits -DownSeconds, starts the GhostSidecar task again, waits for the loop
 # to end, and prints the query to run on the platform. With -NoKill the sidecar is left alone (control run).
 # Pass: rows_ >= -Count (nothing lost); more rows than -Count are the harmless duplicates from a replay, but the number must stop
@@ -43,4 +45,4 @@ $sc = Get-Process -Name ghostit-winsidecar -ErrorAction SilentlyContinue
 if ($sc) { "sidecar is running (pid $($sc.Id))" } else { 'WARNING: the sidecar is NOT running - start it: Start-ScheduledTask GhostSidecar' }
 Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
 "launched: $Count. Now count them on the platform (VM terminal; wait about a minute first):"
-"docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query `"select count() rows_, uniqExact(event_uuid) ids_ from ghostit.ghost_events where machine_id='win-test-01' and type='process_exec' and comm='ghostload_paren' and fromUnixTimestamp64Nano(ts) >= '$($from.Substring(0,19))'`""
+"docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query `"select count() rows_, uniqExact(event_uuid) ids_ from ghostit.ghost_events where machine_id='win-test-01' and type='process_exec' and comm in ('ghostload_paren','ghostload_marke') and fromUnixTimestamp64Nano(ts) >= '$($from.Substring(0,19))'`""
