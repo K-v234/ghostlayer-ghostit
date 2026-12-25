@@ -342,6 +342,26 @@ pub struct Stats {
     pub rejected_invalid: AtomicU64,
     pub publish_errors: AtomicU64,
     pub busy: AtomicU64,
+    /// "tenant/endpoint" -> when its last batch was accepted (since this gateway started). Only ever exposed as counts, never as labels.
+    pub last_seen: Mutex<HashMap<String, std::time::Instant>>,
+}
+
+impl Stats {
+    const MAX_TRACKED_ENDPOINTS: usize = 100_000;
+
+    pub fn touch(&self, key: &str) {
+        let mut m = self.last_seen.lock().unwrap();
+        if m.len() >= Self::MAX_TRACKED_ENDPOINTS && !m.contains_key(key) {
+            return; // bounded: a flood of new identities cannot grow memory without limit
+        }
+        m.insert(key.to_string(), std::time::Instant::now());
+    }
+
+    /// (endpoints heard from since start, of which silent for longer than `after`)
+    pub fn endpoint_counts(&self, after: std::time::Duration) -> (usize, usize) {
+        let m = self.last_seen.lock().unwrap();
+        (m.len(), m.values().filter(|t| t.elapsed() > after).count())
+    }
 }
 
 pub struct Config {
@@ -581,6 +601,7 @@ impl Gateway {
             self.replay_dirty.store(true, Ordering::Release);
         }
 
+        self.stats.touch(&format!("{}/{}", id.tenant, id.endpoint));
         self.stats.batches_ok.fetch_add(1, Ordering::Relaxed);
         self.stats.accepted.fetch_add(events.len() as u64, Ordering::Relaxed);
         self.stats.duplicates.fetch_add(duplicates as u64, Ordering::Relaxed);
@@ -687,6 +708,11 @@ pub fn render_metrics(s: &Stats) -> String {
     for (n, h, v) in rows {
         out.push_str(&format!("# HELP ghost_gateway_{n}_total {h}\n# TYPE ghost_gateway_{n}_total counter\nghost_gateway_{n}_total {v}\n"));
     }
+    // WI-DL-08: how many endpoints are talking and how many went quiet. Counts only: no tenant or endpoint name leaves the process.
+    let silent_after: u64 = std::env::var("GHOST_GW_SILENT_AFTER_S").ok().and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(300);
+    let (known, silent) = s.endpoint_counts(std::time::Duration::from_secs(silent_after));
+    out.push_str(&format!("# HELP ghost_gateway_endpoints_known Endpoints that sent a batch since this gateway started\n# TYPE ghost_gateway_endpoints_known gauge\nghost_gateway_endpoints_known {known}\n"));
+    out.push_str(&format!("# HELP ghost_gateway_endpoints_silent Of those, endpoints whose last accepted batch is older than GHOST_GW_SILENT_AFTER_S (default 300)\n# TYPE ghost_gateway_endpoints_silent gauge\nghost_gateway_endpoints_silent {silent}\n"));
     out
 }
 
@@ -1227,6 +1253,16 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_accepted_batch_marks_its_endpoint_as_alive() {
+        crate::install_crypto_provider();
+        let pki = Pki::new();
+        let p = Arc::new(MemPub::default());
+        let (port, stats) = start(p.clone(), &pki, 100).await;
+        send(port, &pki.ca(), Some(pki.agent()), vec![ev(1, false)]).await.unwrap();
+        assert_eq!(stats.endpoint_counts(std::time::Duration::from_secs(300)), (1, 0));
+    }
+
+    #[tokio::test]
     async fn replayed_batch_is_acknowledged_but_not_republished() {
         crate::install_crypto_provider();
         let pki = Pki::new();
@@ -1430,6 +1466,20 @@ mod metrics_tests {
         let t = render_metrics(&s);
         assert!(t.contains("ghost_gateway_events_accepted_total 7"));
         assert!(t.contains("# TYPE ghost_gateway_busy_total counter"));
+    }
+
+    #[test]
+    fn silent_endpoints_are_counted_without_naming_anyone() {
+        crate::install_crypto_provider();
+        let s = Stats::default();
+        s.touch("acme/pc-1");
+        s.touch("acme/pc-2");
+        // backdate one endpoint
+        s.last_seen.lock().unwrap().insert("acme/pc-2".into(), std::time::Instant::now() - std::time::Duration::from_secs(1000));
+        assert_eq!(s.endpoint_counts(std::time::Duration::from_secs(300)), (2, 1));
+        let t = render_metrics(&s);
+        assert!(t.contains("ghost_gateway_endpoints_known 2") && t.contains("ghost_gateway_endpoints_silent 1"));
+        assert!(!t.contains("acme") && !t.contains("pc-1"), "no tenant or endpoint name in the metrics");
     }
 }
 

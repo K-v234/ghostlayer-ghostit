@@ -150,7 +150,10 @@ items:
   test_command: unit + load
   acceptance: report arrives under load
   evidence_path: artifacts/acceptance/WI-DL-05/
-  status: open
+  status: partly-done
+  note: 'Linux: the AG-01 loss report is lane=critical and was proven under heavy load on the lab VM (300 of 300 critical execs, one stored telemetry_loss with ring_standard=118574). Windows: the collector
+    sends the report through the forwarder, not through the ETW queue that drops under pressure, and the sidecar keeps it on the critical lane (unit-tested); not proven under a real ETW overrun. Open: induced
+    Windows overload proof.'
 - id: WI-DL-06
   phase: 2
   severity: high
@@ -187,7 +190,10 @@ items:
   test_command: metrics tests
   acceptance: visible per endpoint
   evidence_path: artifacts/acceptance/WI-DL-08/
-  status: open
+  status: partly-done
+  note: 'Gateway metrics: ghost_gateway_endpoints_known and ghost_gateway_endpoints_silent (no accepted batch for GHOST_GW_SILENT_AFTER_S, default 300) as gauges, counts only, bounded to 100k endpoints;
+    existing counters already give sequence gaps and duplicates. Gateway tests 43 -> 45. Not covered: endpoints that never connected since the gateway started (needs the enrolled-endpoint list), a Prometheus
+    alert rule and runbook entry, per-sensor health, a dashboard panel.'
 - id: WI-DL-09
   phase: 2
   severity: medium
