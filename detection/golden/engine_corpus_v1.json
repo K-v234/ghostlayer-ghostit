@@ -1,0 +1,62 @@
+[
+ {
+  "confidence": 60,
+  "evidence_ids": [
+   "e005"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "MITRE_T1027",
+  "severity": "medium",
+  "title": "T1027: Obfuscated Files or Information"
+ },
+ {
+  "confidence": 75,
+  "evidence_ids": [
+   "e002"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C14_LOLBIN",
+  "severity": "HIGH",
+  "title": "LOLBin: PowerShell encoded command"
+ },
+ {
+  "confidence": 75,
+  "evidence_ids": [
+   "e007"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "R004",
+  "severity": "high",
+  "title": "Interpreter Outbound Connection"
+ },
+ {
+  "confidence": 90,
+  "evidence_ids": [
+   "e006"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "R003",
+  "severity": "critical",
+  "title": "Reverse Shell Connection"
+ },
+ {
+  "confidence": 90,
+  "evidence_ids": [
+   "e008"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "R015",
+  "severity": "high",
+  "title": "Credential File Access"
+ },
+ {
+  "confidence": 95,
+  "evidence_ids": [
+   "e004"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C14_LOLBIN_CHAIN",
+  "severity": "CRITICAL",
+  "title": "Suspicious process chain: WMIC spawning PowerShell"
+ }
+]
