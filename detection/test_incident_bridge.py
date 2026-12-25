@@ -40,6 +40,25 @@ class FakeConsumer:
         self.commits += 1
 
 
+class OMsg(Msg):
+    def __init__(self, value, off):
+        super().__init__(value); self._off = off
+    def offset(self): return self._off
+    def topic(self): return "ghost.alerts.v1"
+    def partition(self): return 0
+
+
+class LogConsumer:
+    def __init__(self, msgs):
+        self.msgs, self.pos, self.committed = msgs, msgs[0].offset(), msgs[0].offset()
+    def consume(self, n, t):
+        out = [m for m in self.msgs if m.offset() >= self.pos][:n]
+        if out: self.pos = out[-1].offset() + 1
+        return out
+    def commit(self, asynchronous=False): self.committed = self.pos
+    def seek(self, tp): self.pos = tp.offset if hasattr(tp, "offset") else tp[2]
+
+
 def make(calls, clock=None, fail=False):
     def ingest_factory():
         def ingest(f):
@@ -122,12 +141,42 @@ class T(unittest.TestCase):
         self.assertEqual(c.commits, 1)
         self.assertEqual((b.stats["malformed"], b.stats["kafka_errors"]), (1, 1))
 
-    def test_ingest_error_is_counted_and_batch_commits(self):
+    def test_ingest_error_without_offsets_is_counted_and_batch_commits(self):
+        # a message that carries no offset cannot be re-read: the old behaviour (commit, count the error) stays
         b = make([], fail=True)
         c = FakeConsumer([[Msg(json.dumps(RW).encode())]])
         b.run_once(c)
         self.assertEqual(b.stats["errors"], 1)
         self.assertEqual(c.commits, 1)
+        self.assertEqual(b.stats["abandoned"], 1)
+
+    def test_ingest_error_rereads_the_batch_then_succeeds_without_loss_or_duplicates(self):
+        calls, state = [], {"fail": True}
+        def ingest_factory():
+            def ingest(f):
+                if state["fail"]:
+                    raise RuntimeError("db down")
+                calls.append(f); return "iid-1"
+            return ingest
+        b = ib.IncidentBridge(lambda: None, ingest_factory, dedup_s=60.0)
+        c = LogConsumer([OMsg(json.dumps(RW).encode(), 5), OMsg(json.dumps(XF).encode(), 6)])
+        b.run_once(c)                                  # first attempt: ingest fails -> rewind, no commit
+        self.assertEqual((c.committed, b.stats["retries"]), (5, 1))
+        state["fail"] = False
+        b.run_once(c)                                  # re-read: both alerts ingested exactly once
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(c.committed, 7)
+
+    def test_a_poison_batch_is_abandoned_after_the_retry_limit(self):
+        def ingest_factory():
+            def ingest(f): raise RuntimeError("always")
+            return ingest
+        b = ib.IncidentBridge(lambda: None, ingest_factory)
+        b._max_retries = 2
+        c = LogConsumer([OMsg(json.dumps(RW).encode(), 5)])
+        for _ in range(3):
+            b.run_once(c)
+        self.assertEqual((b.stats["retries"], b.stats["abandoned"], c.committed), (2, 1, 6))
 
 
 if __name__ == "__main__":

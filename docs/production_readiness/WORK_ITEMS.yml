@@ -238,7 +238,8 @@ items:
   note: 'Detection source (lanes/topic_source.py): a cycle that raised used to be committed by the next fetch, skipping the batch unanalysed. Now the engine calls TopicSource.cycle_failed(): seek back to
     the batch start, forget its dedupe keys, no commit; bounded by GHOST_TOPIC_MAX_RETRIES (3), then abandoned and counted. lanes/test_topic_rewind.py (4 tests) on a fake partition log. Reviewed the other
     commit paths: raw_archive_writer (durable file, then journal, then commit) and alert_enricher (seek back on lost) already commit after durable success. Open: live restart test at every commit boundary
-    on an ephemeral compose stack; incident_bridge and deception_relay commit paths need the same review; supplemental.py commits asynchronously.'
+    on an ephemeral compose stack; deception_relay already commits only when finished (reviewed). Incident bridge fixed in the next PR (ingest failure used to commit the batch and lose the alert; now re-read,
+    bounded). supplemental.py asynchronous commit still to review; supplemental.py commits asynchronously.'
 - id: WI-PL-04
   phase: 3
   severity: high
