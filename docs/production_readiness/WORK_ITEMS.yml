@@ -318,7 +318,11 @@ items:
   test_command: test that old env vars cannot execute
   acceptance: no execution path outside GCRF
   evidence_path: artifacts/acceptance/WI-GC-04/
-  status: open
+  status: partly-done
+  note: 'Removed the dead SIGSTOP/self-heal body after the early return in causal-engine/autonomous_response.py (it still cannot act; test_autonomous_retired.py). New CI check scripts/production_readiness/check_single_action_authority.py
+    (AST scan, with self-test): no os.kill with a real signal and no state-changing ufw/iptables/systemctl/kill outside gcrf/, control/ and the honeypot orchestrator; the four legacy host-repair helpers
+    (self_heal, config_drift, service_healer, persistence_removal) are now unimported, so unreachable. Open: sidestores still instantiates the retired engine in decision.py to LOG simulated decisions and
+    serves /autonomous-response/history from it; replace with a structured recommendation to GCRF/operator workflow, then delete the legacy helpers.'
 - id: WI-GC-05
   phase: 4
   severity: high
