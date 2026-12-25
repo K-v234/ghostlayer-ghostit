@@ -2,7 +2,7 @@
   keygen --signer NAME --key-out FILE [--trust FILE]   new Ed25519 release key; the private key stays in FILE (mode 600)
   sign MANIFEST.json --key FILE                        writes MANIFEST.signed.json (offline, on the signing machine)
   publish SIGNED.json                                  verifies against the trust file, then stores the capsule
-  list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID WHO | clear RESOURCE
+  list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID OPERATOR (two different platform operators; the second one completes it) | clear RESOURCE
   isolation-list [N] | isolation-propose TENANT ENDPOINT REASON --by WHO | isolation-approve ID WHO [NOTE] | isolation-deny ID WHO [NOTE]
   isolation-outcomes [N] | isolation-history [TENANT] | incident-windows [DAYS] | isolation-verdict OUTCOME_ID WHO true_positive|false_positive|unknown [NOTE]
   incident-verdict TENANT INCIDENT_ID WHO true_positive|false_positive|unknown [NOTE] | learn-report | learn-measure [--policy FILE] [--days N]
@@ -83,7 +83,10 @@ def main(argv=None):
                                      "FROM gcrf_recoveries ORDER BY started_at DESC LIMIT %s", (args.n,)).fetchall():
                     print(r_["started_at"].strftime("%H:%M:%S"), r_["state"], "(sim)" if r_["simulated"] else "", r_["resource"], r_["recovery_id"], r_["reason"][:90])
         elif args.cmd == "approve":
-            print("approved" if store.approve(args.recovery_id, args.who) else "not awaiting approval")
+            status, text = store.approve_by_operator(args.recovery_id, args.who)
+            print(status + ": " + text)
+            if status == "refused":
+                sys.exit(2)
         elif args.cmd == "incident-windows":
             import json as _json
             import ghostit_db
