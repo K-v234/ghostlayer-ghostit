@@ -5,6 +5,7 @@ import logging
 import os
 
 from .engine import Adapter, Diagnosis, Witness
+from .registry import REGISTRY
 
 log = logging.getLogger("gcrf.adapters")
 
@@ -94,7 +95,8 @@ class ConsumerLagAdapter(Adapter):
         self._prev_committed = None
 
     def supported_actions(self):
-        return {"restart_consumer", "pause_deep_lane", "replay_from_committed"}
+        # WI-GC-02: these three have no executor yet (see registry.PLANNED). The registry advertises only complete actions, so none.
+        return REGISTRY.advertised(self.component, {"restart_consumer", "pause_deep_lane", "replay_from_committed"})
 
     def scope_matches(self, scope, resource):
         topics = scope.get("topics")

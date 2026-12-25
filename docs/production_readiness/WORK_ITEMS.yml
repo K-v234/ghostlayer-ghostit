@@ -236,7 +236,8 @@ items:
   status: partly-done
   note: 'Engine part done: an event whose analysis raises is counted (ghostit_detection_event_errors_total), written to a bounded quarantine file (GHOST_POISON_FILE, default $GHOST_STATE_DIR/poison_events.jsonl,
     1000 lines) and skipped; the cycle and every other event continue. Fault-injection test detection/test_engine_isolation.py fails on the old code (TypeError aborts the cycle) and passes now; golden corpus
-    unchanged. Storage lane too: an event that fails conversion is counted (stats poison=) and skipped, test in lanes/test_storage_filter.py fails on the old code. Open: same for other stages (enricher, ransomware lane, shipper), bounded retry with jitter, a replay command that keeps event ids.'
+    unchanged. Storage lane too: an event that fails conversion is counted (stats poison=) and skipped, test in lanes/test_storage_filter.py fails on the old code. Open: same for other stages (enricher,
+    ransomware lane, shipper), bounded retry with jitter, a replay command that keeps event ids.'
 - id: WI-PL-03
   phase: 3
   severity: high
@@ -278,7 +279,10 @@ items:
   test_command: python -m unittest gcrf tests
   acceptance: no placeholder action selectable
   evidence_path: artifacts/acceptance/WI-GC-01/
-  status: open
+  status: partly-done
+  note: 'gcrf/registry.py: ActionRegistry; an action is advertised only with a complete spec (executor, required preconditions, rollback, test). EndpointAdapter and ConsumerLagAdapter advertise through
+    it. gcrf/test_registry.py lints every shipped capsule (named actions must be registered or listed in PLANNED; required preconditions must be present). Open: dashboards/CLI listing from the registry;
+    adapters for the other repairs (WI-GC-03).'
 - id: WI-GC-02
   phase: 4
   severity: critical
@@ -289,7 +293,9 @@ items:
   test_command: adapter tests (10 outcome classes per action)
   acceptance: supported_actions equals executable actions
   evidence_path: artifacts/acceptance/WI-GC-02/
-  status: open
+  status: done-unit-tested
+  note: 'Chose removal over a placeholder: ConsumerLagAdapter advertises nothing (restart_consumer, pause_deep_lane, replay_from_committed are in registry.PLANNED). The consumer-lag capsule is never selected;
+    an observed lag now ends as no_capsule (operator told) instead of a rolled_back attempt. Tests updated in gcrf/test_gcrf.py and gcrf/test_registry.py. Executors come under WI-GC-03.'
 - id: WI-GC-03
   phase: 4
   severity: high
