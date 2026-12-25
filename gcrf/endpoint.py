@@ -19,6 +19,7 @@ from control import commands
 from . import outcomes, store
 from .engine import Adapter, Diagnosis, Witness
 from .registry import REGISTRY
+from .criticality import lookup as _criticality
 from .executor import ActionFailed, ChannelError
 from .telemetry import TelemetryError
 
@@ -106,7 +107,7 @@ class EndpointAdapter(Adapter):
         return Diagnosis("unknown", sig, 0.7, detail)
 
     def impact(self, resource):
-        return {"criticality_score": 30, "blast_radius_count": 1, "unknown_dependencies": False}
+        return _criticality(resource)         # operator catalog (gcrf/criticality.py); unknown means a human decides
 
     def precondition(self, name, resource, obs, diag):
         if name == "agent_reachable":
