@@ -159,8 +159,19 @@ class SIEMExporter:
         log.info(f"SIEM exporter running -- forwarding to {self.siem_host}:{self.siem_port} "
                   f"({self.protocol.upper()}), poll={self.poll_interval}s")
         while True:
+            self._beat()
             self.export_once()
+            self._beat()
             time.sleep(self.poll_interval)
+
+    @staticmethod
+    def _beat():
+        """WI-PL-04: heartbeat file for the container healthcheck; never raises."""
+        try:
+            with open(os.environ.get("GHOST_ALIVE_FILE", "/tmp/ghost_siem.alive"), "w") as fh:
+                fh.write(str(time.time()))
+        except OSError:
+            pass
 
 def main():
     ap = argparse.ArgumentParser()
