@@ -55,6 +55,22 @@ pub fn is_critical(v: &Value) -> bool {
         || first_str(v, &["severity"]).map_or(false, |s| s.eq_ignore_ascii_case("critical"))
 }
 
+/// Canonical event name shared by Linux and Windows (WI-ID-04). The wire `event_type` is NOT changed: existing rules read the
+/// original spelling. Consumers that want one name for both platforms read the `canonical_type` attribute instead.
+/// Unknown names are returned unchanged, so nothing is hidden by the mapping.
+pub fn canonical_type(original: &str) -> &str {
+    match original {
+        "exec" | "execve" | "process_exec" => "process_exec",
+        "exit" | "process_exit" => "process_exit",
+        "connect" | "tcp_connect" | "net_connect" => "net_connect",
+        "open" | "file_open" => "file_open",
+        "write" | "file_write" => "file_write",
+        "rename" | "file_rename" => "file_rename",
+        "unlink" | "file_delete" => "file_delete",
+        other => other,
+    }
+}
+
 pub fn map_event(rec: &Record, platform: &str) -> Event {
     let v = &rec.event;
     let event_type = first_str(v, &["event_type", "type"]).unwrap_or("unknown").to_string();
@@ -110,6 +126,8 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
     if dropped > 0 {
         attributes.insert("attrs_dropped".to_string(), dropped.to_string());
     }
+    // WI-ID-04: one platform-neutral name next to the untouched original (`event_type`)
+    attributes.insert("canonical_type".to_string(), canonical_type(&event_type).to_string());
 
     Event {
         schema_version: 1,
@@ -162,5 +180,50 @@ mod loss_report_tests {
         assert_eq!(e.attributes.get("ring_standard").map(String::as_str), Some("12"));
         assert_eq!(e.attributes.get("critical_waits").map(String::as_str), Some("3"));
         assert_eq!(e.process.as_ref().map(|p| p.cmdline.as_str()), Some("new: ring_standard=12"), "the numbers must reach the stored args column");
+    }
+}
+
+#[cfg(test)]
+mod canonical_type_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn map(ty: &str, platform: &str) -> Event {
+        let rec = crate::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "e".into(), time_ns: 1, event: json!({"type": ty, "pid": 1}) };
+        map_event(&rec, platform)
+    }
+
+    /// Golden table: every name either platform emits today maps to one canonical name, and the wire `event_type` stays as sent.
+    #[test]
+    fn both_platforms_share_canonical_names_and_the_original_is_untouched() {
+        let golden = [
+            ("exec", "linux", "process_exec"), ("process_exec", "windows", "process_exec"),
+            ("exit", "linux", "process_exit"), ("process_exit", "windows", "process_exit"),
+            ("connect", "linux", "net_connect"), ("net_connect", "windows", "net_connect"),
+            ("open", "linux", "file_open"), ("file_open", "windows", "file_open"),
+            ("write", "linux", "file_write"), ("file_write", "windows", "file_write"),
+            ("rename", "linux", "file_rename"), ("file_rename", "windows", "file_rename"),
+            ("unlink", "linux", "file_delete"), ("file_delete", "windows", "file_delete"),
+        ];
+        for (orig, plat, canon) in golden {
+            let e = map(orig, plat);
+            assert_eq!(e.event_type, orig, "wire event_type must stay as sent");
+            assert_eq!(e.attributes.get("canonical_type").map(String::as_str), Some(canon), "{orig} on {plat}");
+        }
+    }
+
+    #[test]
+    fn unknown_names_pass_through_unchanged_never_hidden() {
+        for ty in ["setuid", "telemetry_loss", "canary_hit", "heartbeat", "process_injection", "something_new"] {
+            let e = map(ty, "linux");
+            assert_eq!(e.attributes.get("canonical_type").map(String::as_str), Some(ty));
+        }
+    }
+
+    #[test]
+    fn a_producer_cannot_pre_set_canonical_type() {
+        let rec = crate::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "e".into(), time_ns: 1,
+            event: json!({"type": "exec", "canonical_type": "file_open"}) };
+        assert_eq!(map_event(&rec, "linux").attributes.get("canonical_type").map(String::as_str), Some("process_exec"));
     }
 }
