@@ -17,14 +17,14 @@ class Msg:
     def value(s): return s._v
     def error(s): return s._e
 class Ev:
-    def __init__(s, d): s.d = d; s.event_id = d["event_id"]; s.tenant_id = d.get("tenant", "t1")
+    def __init__(s, d): s.d = d; s.event_id = d["event_id"]; s.tenant_id = d.get("tenant", "t1"); s.endpoint_id = d.get("endpoint", "ep1")
 def decode(raw):
     try:
         return Ev(json.loads(raw))
     except Exception:
         return None
 def to_event(ev):
-    d = {k: v for k, v in ev.d.items() if k not in ("event_id", "tenant")}
+    d = {k: v for k, v in ev.d.items() if k not in ("event_id", "tenant", "endpoint")}
     d["_archived"] = True
     return d
 class Consumer:
@@ -126,4 +126,32 @@ o = RW.choose_offsets(T, {("a", 0): 50, ("a", 1): -1001}, {("a", 0): 10, ("a", 1
 check(o == {("a", 0): 50, ("a", 1): 7, ("b", 2): 99}, "own offset wins, otherwise the storage lane's, %r" % o)
 check(RW.choose_offsets([("a", 5)], {}, {}) == {("a", 5): None}, "neither known -> default reset")
 check(RW.choose_offsets([("a", 0)], {("a", 0): 0}, {("a", 0): 9}) == {("a", 0): 0}, "own offset 0 is valid and is kept")
+print("ALL %d CHECKS OK" % ok)
+
+
+# ---- WI-DL-01: the key is tenant/endpoint/event_id, not the bare id
+r = tempfile.mkdtemp(); sink = Sink()
+c = Consumer([[m(1, endpoint="winA"), m(1, endpoint="winB"), m(1, endpoint="winA"), m(1, endpoint="winA", tenant="t2")]])
+w = RW.RawArchiveWriter(c, r, sink, decode, to_event, clock=Clock(), max_events=10)
+w.step(); w.close()
+check(len(rows(r)) == 3, "same id on two endpoints and on two tenants: all kept; the repeat on winA dropped (%d rows)" % len(rows(r)))
+check(w.stats["duplicates"] == 1 and w.stats["duplicates_by_endpoint"] == {"t1/winA": 1}, "repeat counted per tenant/endpoint: %s" % w.stats)
+
+# ---- a replay storm (the same line 100 times) leaves one row, counted, and survives a restart through the journal
+r = tempfile.mkdtemp(); jf = os.path.join(r, ".seen"); sink = Sink()
+c = Consumer([[m(7, endpoint="winA") for _ in range(100)]])
+w = RW.RawArchiveWriter(c, r, sink, decode, to_event, clock=Clock(), max_events=1, journal=jf)
+w.step(); w.close()
+check(len(rows(r)) == 1 and w.stats["duplicates"] == 99, "100 copies: one stored, 99 counted (%s)" % w.stats)
+c2 = Consumer([[m(7, endpoint="winA"), m(8, endpoint="winA")]])
+w2 = RW.RawArchiveWriter(c2, r, Sink(), decode, to_event, clock=Clock(1795500100.0), max_events=10, journal=jf)   # restart (a later clock: the file name carries the time)
+w2.step(); w2.close()
+check(len(rows(r)) == 2 and w2.stats["duplicates"] == 1, "after a restart the journal still recognises the old event (%s)" % w2.stats)
+
+# ---- the window is bounded: an id older than seen_cap events is forgotten (documented limit, sized by GHOST_ARCHIVE_SEEN_CAP)
+r = tempfile.mkdtemp()
+c = Consumer([[m(i) for i in range(10)], [m(0)]])
+w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=Clock(), max_events=10, seen_cap=5)
+w.step(); w.step(); w.close()
+check(len(rows(r)) == 11, "outside the window a repeat is stored again (this is the limit, not a guarantee)")
 print("ALL %d CHECKS OK" % ok)
