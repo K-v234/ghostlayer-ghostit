@@ -251,9 +251,9 @@ items:
   acceptance: each alert has a runbook
   evidence_path: artifacts/acceptance/WI-PL-04/
   status: partly-done
-  note: 'Inventory and guard done: docs/production_readiness/HEALTH_INVENTORY.md (24 services: 14 have a healthcheck, 10 do not: alert-enricher, archive-writer, archive-writer-raw, gateway, objstore, ransomware-lane,
-    redpanda, siem-exporter, storage-lane, tempo). CI step fails when a NEW service has neither a healthcheck nor a line in known_no_healthcheck.txt. Open: write the 10 probes (gateway and redpanda first),
-    tenant-safe metrics review, alert-to-runbook check (check_runbooks.py).'
+  note: 'Inventory and guard done (HEALTH_INVENTORY.md). Probes written for redpanda (rpk cluster health) and gateway (bash /dev/tcp to its metrics listener :9445); not yet running anywhere: the containers
+    pick them up when recreated with the blueprint file list (use ~/redeploy.sh). 8 services still without a probe: alert-enricher, archive-writer, archive-writer-raw, objstore, ransomware-lane, siem-exporter,
+    storage-lane, tempo. Python lanes need a heartbeat file written by the loop plus a healthcheck on its age; that is the next PR. Open: tenant-safe metrics review, alert-to-runbook check.'
 - id: WI-GC-01
   phase: 4
   severity: critical
