@@ -38,6 +38,7 @@ extern "C" ULONG __stdcall TdhFormatProperty(
 #include <mutex>
 #include <atomic>
 #include <functional>
+#include "loss_report.h"
 #include <unordered_map>
 #include <queue>
 #include <deque>
@@ -81,6 +82,8 @@ static constexpr USHORT ETW_TI_QUEUEAPC        = 5;
 static constexpr USHORT ETW_TI_SETTHREADCTX    = 7;
 
 using EtwEventCallback = std::function<void(const ghost_event_t&)>;
+// Receives a ready JSON line (a telemetry_loss event) that is not a normal ETW record; the service sends it to the pipeline.
+using EtwLossSink = std::function<void(const std::string&)>;
 
 class EtwProvider {
 public:
@@ -92,6 +95,7 @@ public:
 
     bool start();
     void stop();
+    void set_loss_sink(EtwLossSink sink) { loss_sink_ = std::move(sink); }
 
     bool        is_running()       const;
     std::string session_name()     const;
@@ -178,6 +182,8 @@ private:
     void processing_loop();
 
     EtwEventCallback   on_event_;
+    EtwLossSink        loss_sink_;
+    ghost_loss::LossReporter loss_;   // only the watchdog thread touches it, plus note_session_restart() before that thread runs
     std::string        session_name_;
     std::wstring       session_wname_;  // persistent wide string for OpenTrace
 

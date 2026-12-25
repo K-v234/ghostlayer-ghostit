@@ -87,6 +87,7 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_ack_window.cpp -o /tmp/t_ack && /tmp/t_ack
           g++ -std=c++17 -Wall -Wextra -pthread -I windows-agent/src windows-agent/tests/test_file_log.cpp -o /tmp/t_log && /tmp/t_log
           g++ -std=c++17 -Wall -Wextra -pthread -I windows-agent/src windows-agent/tests/test_source_stamp.cpp -o /tmp/t_src && /tmp/t_src
+          g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_loss_report.cpp -o /tmp/t_loss && /tmp/t_loss
           # Windows reads the socket timeouts as a DWORD of milliseconds; a Linux style struct timeval there means 5 ms (found live, WIN-07).
           if grep -nE "SO_(SND|RCV)TIMEO, *\(const char\*\) *&tv" windows-agent/src/*.cpp; then echo "SO_SNDTIMEO/SO_RCVTIMEO must be given a DWORD of milliseconds"; exit 1; fi
 

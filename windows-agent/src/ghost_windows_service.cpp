@@ -334,6 +334,8 @@ bool GhostWindowsService::initialize_components()
     // 3. ETW provider — start kernel event session
     etw_ = std::make_unique<EtwProvider>(
         [this](const ghost_event_t& evt) { on_ghost_event(evt); });
+    // Loss reports from the ETW watchdog go out through the same forwarder as every other event (it is stopped after the provider).
+    etw_->set_loss_sink([this](const std::string& line) { if (pipeline_) pipeline_->send_event(line); });
 
     if (!etw_->start()) {
         std::cerr << "[GhostIT SVC] ETW provider failed to start.\n";

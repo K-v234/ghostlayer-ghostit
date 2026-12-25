@@ -557,6 +557,21 @@ mod tests {
         assert!(!mapper::is_critical(&v));
     }
 
+    /// WI-DL-03: the collector's telemetry_loss line (windows-agent/src/loss_report.h) must reach the platform on the durable lane with its
+    /// numbers in the stored text; the line below is what that code writes.
+    #[test]
+    fn collector_loss_report_takes_the_critical_lane_and_keeps_its_numbers() {
+        let line = r#"{"src":"1777000000000.9","type":"telemetry_loss","priority":"critical","agent":"windows-c9","ts":1790000000000000000,"comm":"ghost-collector","sensor":"etw","events_lost":12,"rt_buffers_lost":1,"queue_dropped":0,"interval_s":31,"total_events_lost":25,"total_rt_buffers_lost":1,"total_queue_dropped":3,"cmdline":"new: events_lost=12 rt_buffers_lost=1 queue_dropped=0 | totals: events_lost=25 rt_buffers_lost=1 queue_dropped=3"}"#;
+        let mut v = normalize(line).unwrap();
+        assert_eq!(source_event_id(&mut v).as_deref(), Some("etw.1777000000000.9"));
+        assert!(mapper::is_critical(&v), "a loss report that could be shed would hide the overload it reports");
+        let rec = ghostit_sender::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "etw.1777000000000.9".into(), time_ns: 1, event: v };
+        let e = mapper::map_event(&rec, "windows");
+        assert_eq!(e.event_type, "telemetry_loss");
+        assert_eq!(e.attributes.get("events_lost").map(String::as_str), Some("12"));
+        assert!(e.process.as_ref().map_or(false, |p| p.cmdline.contains("totals: events_lost=25")), "numbers must reach the stored args column");
+    }
+
     #[test]
     fn critical_priority_takes_the_critical_lane() {
         let v = normalize(r#"{"ts":1,"type":"file_write","priority":"critical","path":"C:\\x"}"#).unwrap();
