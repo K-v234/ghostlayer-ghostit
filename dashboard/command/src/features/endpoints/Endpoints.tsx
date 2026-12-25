@@ -2,8 +2,9 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { ago, num, commLabel } from "../../lib/format";
+import { FRESH_MINUTES, endpointsReporting } from "../../lib/overview";
 import type { Endpoint, EndpointProfile, Inventory, InventoryEndpoint, Me } from "../../lib/types";
-import { Empty, Panel, QueryState, Tag } from "../../components/ui";
+import { Empty, Panel, QueryState, Stat, Strip, Tag } from "../../components/ui";
 import { VirtualTable, type Column } from "../../components/VirtualTable";
 
 const cols: Column<Endpoint>[] = [
@@ -61,12 +62,18 @@ export function Endpoints() {
   const rows = useMemo(() => (q.data?.endpoints ?? []).filter((e) => e.comm.toLowerCase().includes(filter.toLowerCase())), [q.data, filter]);
   return (
     <div className="grid">
-    <Panel title="Enrolled endpoints" aside={<span className="muted">{inv.data?.total ?? 0}</span>}>
+    {inv.data && <Strip>
+      <Stat label="enrolled" value={String(inv.data.total)} />
+      <Stat label={`reporting (seen in the last ${FRESH_MINUTES} min)`} value={String(endpointsReporting(inv.data.endpoints))} />
+      <Stat label="linux" value={String(inv.data.endpoints.filter((e) => e.platform === "linux").length)} />
+      <Stat label="windows" value={String(inv.data.endpoints.filter((e) => e.platform === "windows").length)} />
+    </Strip>}
+    <Panel wide title="Enrolled endpoints" aside={<span className="muted">{inv.data?.total ?? 0}</span>}>
       <QueryState q={inv}>
         {inv.data?.endpoints.length ? (
           <ul className="list">{inv.data.endpoints.map((x) => (
-            <li key={`${x.tenant_id}/${x.endpoint_id}`}><strong>{x.hostname || x.endpoint_id}</strong> <Tag tone={x.status === "active" ? "ok" : "bad"}>{x.status}</Tag>
-              <div className="muted">{x.platform} · agent {x.agent_version || "unknown"} · {x.tenant_id}/{x.endpoint_id} · last check-in {ago(x.last_seen)}</div>
+            <li key={`${x.tenant_id}/${x.endpoint_id}`}><div className="rec"><div className="what"><strong>{x.hostname || x.endpoint_id}</strong> <Tag tone={x.status === "active" ? "ok" : "bad"}>{x.status}</Tag> <Tag>{x.platform}</Tag></div><div className="when">last check-in {ago(x.last_seen)}</div>
+              <div className="sub">agent {x.agent_version || "unknown"} · {x.tenant_id}/{x.endpoint_id}</div></div>
               <button className="link" aria-expanded={open === `${x.tenant_id}/${x.endpoint_id}`} onClick={() => setOpen(open === `${x.tenant_id}/${x.endpoint_id}` ? null : `${x.tenant_id}/${x.endpoint_id}`)}>
                 {open === `${x.tenant_id}/${x.endpoint_id}` ? "Hide profile" : "Show profile"}</button>
               {open === `${x.tenant_id}/${x.endpoint_id}` && <ProfileView ep={x} />}</li>

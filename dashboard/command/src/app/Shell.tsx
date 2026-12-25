@@ -111,7 +111,7 @@ export function Shell() {
             <button className="icon-btn" onClick={cycle} aria-label={THEME_LABEL[theme]} title={THEME_LABEL[theme]}>{icons[THEME_ICON[theme]]}</button>
           </div>
         </header>
-        <main id="main" tabIndex={-1}><ErrorBoundary resetKey={loc.pathname}><Outlet /></ErrorBoundary></main>
+        <main id="main" tabIndex={0}><ErrorBoundary resetKey={loc.pathname}><Outlet /></ErrorBoundary></main>
       </div>
       <Palette dests={dests} open={pal} onClose={() => setPal(false)} />
     </div>

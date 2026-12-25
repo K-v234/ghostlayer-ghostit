@@ -70,9 +70,9 @@ export function ErasureApprovals({ customers }: { customers: string[] }) {
       <QueryState q={pending}>
         {pending.data?.pending.length ? (
           <ul className="list">{pending.data.pending.map((r) => (
-            <li key={r.approval_id}>
-              <Tag tone="warn">awaiting second approver</Tag> <strong>{r.customer_id}</strong>{" "}
-              <span className="muted">requested by {r.requested_by} · {ago(r.requested_at)} · expires {when(r.expires_at)}</span>{" "}
+            <li key={r.approval_id} className="proposal" data-sev="critical">
+              <div className="rec"><div className="what"><Tag tone="warn">awaiting second approver</Tag> <strong>{r.customer_id}</strong></div><div className="when">expires {when(r.expires_at)}</div>
+                <div className="sub">requested by {r.requested_by} · {ago(r.requested_at)}</div></div>
               {confirming === r.approval_id ? (
                 <>
                   <span>Permanently erase all data of {r.customer_id}?</span>{" "}

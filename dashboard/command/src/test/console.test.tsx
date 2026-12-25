@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 afterEach(cleanup);
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { bucketAlerts, endpointsReporting, severityMix } from "../lib/overview";
+import { bucketAlerts, endpointsReporting, freshMinutes, severityMix } from "../lib/overview";
 import { applyTheme, nextTheme } from "../lib/theme";
 import { Palette, type Dest } from "../components/Palette";
 
@@ -92,5 +92,15 @@ describe("error boundary", () => {
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(screen.getByText("recovered")).toBeTruthy();
     vi.restoreAllMocks();
+  });
+});
+
+describe("endpoint reporting threshold", () => {
+  it("defaults to ten minutes and accepts a sane override only", () => {
+    expect(freshMinutes(undefined)).toBe(10);
+    expect(freshMinutes("30")).toBe(30);
+    expect(freshMinutes("0")).toBe(10);
+    expect(freshMinutes("abc")).toBe(10);
+    expect(freshMinutes("99999")).toBe(10);
   });
 });

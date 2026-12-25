@@ -13,11 +13,11 @@ export function Provenance() {
   const q = useQuery({ queryKey: ["provenance"], queryFn: () => api<ProvenanceOverview>("/api/v2/provenance/overview"), staleTime: 60_000 });
   const d = q.data;
   return (
-    <Panel title="Certificates, keys and provenance">
+    <Panel wide title="Certificates, keys and provenance">
       <QueryState q={q}>
         {!d || !d.available ? <Empty>{d?.note ?? "The trust records cannot be read right now."}</Empty> : (
           <>
-            <p><strong>Root of trust</strong></p>
+            <h3>Root of trust</h3>
             {d.root ? (
               <p>Root key <code>{d.root.key_id}</code> <Tag tone={stateTone(d.root.status)}>{d.root.status}</Tag> <span className="muted">{algs(d.root.algorithms)}</span></p>
             ) : <Empty>The root key record cannot be read.</Empty>}
@@ -31,7 +31,7 @@ export function Provenance() {
               </>
             ) : <Empty>The signing policy cannot be read.</Empty>}
 
-            <p><strong>Models and their signatures</strong></p>
+            <h3>Models and their signatures</h3>
             {d.models === null ? <Empty>The model directory cannot be read.</Empty> : d.models.length === 0 ? <Empty>No model files found.</Empty> : (
               <ul className="list">{d.models.map((m) => (
                 <li key={m.name}><strong>{m.name}</strong> <span className="muted">{size(m.size)} · sha256 {m.sha256} · {m.modified.slice(0, 10)}</span>{" "}
@@ -41,7 +41,7 @@ export function Provenance() {
               ))}</ul>
             )}
 
-            <p><strong>Command signers</strong></p>
+            <h3>Command signers</h3>
             {d.command ? (
               <>
                 <ul className="list">{d.command.signers.map((s) => (
@@ -51,7 +51,7 @@ export function Provenance() {
               </>
             ) : <Empty>The command trust file cannot be read.</Empty>}
 
-            <p><strong>Federated model releases</strong> <span className="muted">signature length only; hybrid size is judged by length, not verified here</span></p>
+            <h3>Federated model releases</h3><p className="muted">signature length only; hybrid size is judged by length, not verified here</p>
             {d.fl_models == null ? <Empty>The federated model records cannot be read.</Empty> : d.fl_models.length === 0 ? <Empty>No federated model has been released.</Empty> : (
               <ul className="list">{d.fl_models.map((m) => (
                 <li key={m.version}>Model version {m.version} <span className="muted">signer {m.signer} · params {m.params} · {m.created_at.slice(0, 10)}{m.round_id != null ? ` · round ${m.round_id}` : ""}</span>{" "}
@@ -59,7 +59,7 @@ export function Provenance() {
               ))}</ul>
             )}
 
-            <p><strong>Transport</strong> <span className="muted">{d.transport.source}</span></p>
+            <h3>Transport</h3><p className="muted">{d.transport.source}</p>
             <ul className="list">{d.transport.items.map((x) => <li key={x}>{x}</li>)}</ul>
             {d.notes.map((n) => <p key={n} className="muted note" role="note">{n}</p>)}
           </>
