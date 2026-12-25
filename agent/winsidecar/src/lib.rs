@@ -5,7 +5,7 @@ use ghostit_sender::{mapper, outbox::Outbox};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 pub const MAX_LINE: u64 = 65536;
 
@@ -25,6 +25,67 @@ pub struct Stats {
     pub collapsed: u64,
     /// The connection was dropped because a key is configured and the first line did not match it.
     pub unauthenticated: bool,
+    /// Highest line count acknowledged to the collector on this connection (0 when it never asked for acknowledgements).
+    pub acked: u64,
+    /// The collector asked for acknowledgements (sent `#HELLO`) and this side agreed.
+    pub ack_mode: bool,
+}
+
+/// Acknowledgement protocol (WIN-07), version 1. Every line below starts with `#`, which no event line does.
+///   collector -> sidecar: `#HELLO v1`          right after its key line; says "I keep unacknowledged events and can replay them"
+///   sidecar -> collector: `#READY v1`          only in answer to `#HELLO`; an old sidecar never says it, so the collector falls back
+///   sidecar -> collector: `#ACK <n>`           cumulative: the first n event lines of this connection are safely in the outbox
+/// An event line counts once it is handled: stored, or rejected as invalid. Heartbeats, the key line and `#` lines are not counted.
+/// "Safely in the outbox" means written to the outbox file (it survives this process dying); the outbox is fsynced every 50 ms by
+/// main, and at once for critical events. A line the outbox refused is never acknowledged, and neither is anything after it.
+pub const HELLO: &str = "#HELLO";
+pub const READY_LINE: &str = "#READY v1\n";
+const ACK_EVERY: u64 = 512;
+const TICK: Duration = Duration::from_millis(250);
+const ACK_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Decides how far the collector may be told its events are safe. Pure, so the rule is tested without sockets.
+#[derive(Debug, Default, PartialEq)]
+pub struct AckTracker {
+    handled: u64,
+    acked: u64,
+    frozen: bool,
+}
+
+impl AckTracker {
+    /// A counted line was read; returns its 1-based position on this connection.
+    pub fn line(&mut self) -> u64 {
+        self.handled += 1;
+        self.handled
+    }
+    /// The outbox refused something. Nothing more is acknowledged on this connection: the collector times out and replays what it
+    /// still holds (a duplicate is possible, a loss is not).
+    pub fn freeze(&mut self) {
+        self.frozen = true;
+    }
+    /// The highest count that may be acknowledged. `min_held` is the position of the oldest line that is only a count in the
+    /// collapser so far: it and everything after it must wait for the summary to be stored.
+    pub fn limit(&self, min_held: Option<u64>) -> u64 {
+        if self.frozen {
+            return self.acked;
+        }
+        match min_held {
+            Some(h) => h.saturating_sub(1).min(self.handled).max(self.acked),
+            None => self.handled,
+        }
+    }
+    /// Records a new acknowledgement; Some(n) when there is something new to say.
+    pub fn advance(&mut self, limit: u64) -> Option<u64> {
+        if limit > self.acked {
+            self.acked = limit;
+            Some(limit)
+        } else {
+            None
+        }
+    }
+    pub fn acked(&self) -> u64 {
+        self.acked
+    }
 }
 
 
@@ -47,6 +108,8 @@ struct Slot {
     start: Instant,
     first: Value,
     repeats: u64,
+    /// Position (on the connection) of the first repeat swallowed into this slot; 0 when positions are not tracked.
+    held_from: u64,
 }
 
 impl Collapser {
@@ -86,6 +149,11 @@ impl Collapser {
 
     /// The events to push now for one incoming event (zero, one or two).
     pub fn offer(&mut self, ev: Value, now: Instant) -> Vec<Value> {
+        self.offer_at(ev, now, 0)
+    }
+
+    /// Same, and remembers the connection position `pos` of an event that is swallowed, so an acknowledgement can wait for it.
+    pub fn offer_at(&mut self, ev: Value, now: Instant, pos: u64) -> Vec<Value> {
         let mut out = Vec::new();
         self.since_sweep += 1;
         if self.since_sweep >= 512 {
@@ -103,13 +171,16 @@ impl Collapser {
         }
         match self.seen.get_mut(&k) {
             Some(slot) if now.duration_since(slot.start) < self.window => {
+                if slot.repeats == 0 {
+                    slot.held_from = pos;
+                }
                 slot.repeats += 1;
                 self.collapsed += 1; // dropped here, counted in the summary
             }
             Some(_) => {
                 let old = self.seen.remove(&k).unwrap();
                 out.extend(Self::summary(old));
-                self.seen.insert(k, Slot { start: now, first: ev.clone(), repeats: 0 });
+                self.seen.insert(k, Slot { start: now, first: ev.clone(), repeats: 0, held_from: 0 });
                 out.push(ev);
             }
             None => {
@@ -120,7 +191,7 @@ impl Collapser {
                         return out;
                     }
                 }
-                self.seen.insert(k, Slot { start: now, first: ev.clone(), repeats: 0 });
+                self.seen.insert(k, Slot { start: now, first: ev.clone(), repeats: 0, held_from: 0 });
                 out.push(ev);
             }
         }
@@ -132,6 +203,11 @@ impl Collapser {
         let window = self.window;
         let ended: Vec<_> = self.seen.iter().filter(|(_, s)| now.duration_since(s.start) >= window).map(|(k, _)| k.clone()).collect();
         ended.into_iter().filter_map(|k| self.seen.remove(&k)).filter_map(Self::summary).collect()
+    }
+
+    /// Position of the oldest line that exists only as a count right now (None when every line is stored or tracking is off).
+    pub fn min_held(&self) -> Option<u64> {
+        self.seen.values().filter(|s| s.repeats > 0 && s.held_from > 0).map(|s| s.held_from).min()
     }
 
     /// Everything still counted (end of the connection).
@@ -181,7 +257,7 @@ pub fn normalize(line: &str) -> Result<Value, Skip> {
     Ok(Value::Object(m))
 }
 
-fn push(outbox: &Outbox, ev: Value, st: &mut Stats) {
+fn push(outbox: &Outbox, ev: Value, st: &mut Stats, tracker: &mut AckTracker) {
     let critical = mapper::is_critical(&ev);
     // push_with can fsync: keep it off the async worker threads where the runtime allows it.
     let multi = matches!(
@@ -194,25 +270,78 @@ fn push(outbox: &Outbox, ev: Value, st: &mut Stats) {
         Err(e) => {
             eprintln!("ghostit-winsidecar: outbox write failed: {e}");
             st.failed += 1;
+            tracker.freeze();
         }
     }
 }
 
-/// Reads one connection to the end. The first line is the API-key line sent by the Windows agent (anything not starting with '{').
-/// When GHOST_SIDECAR_KEY is set, that line must equal it, or the connection is dropped before any event is read; without it, the line is
-/// discarded and loopback is the only trust boundary (any local process could then inject events).
+/// Reads one connection to the end, without acknowledgements (a reader that cannot be written to). The first line is the API-key line
+/// sent by the Windows agent (anything not starting with '{'). When GHOST_SIDECAR_KEY is set, that line must equal it, or the
+/// connection is dropped before any event is read; without it, the line is discarded and loopback is the only trust boundary.
 pub async fn handle_conn<R: AsyncRead + Unpin>(r: R, outbox: &Outbox) -> Stats {
     let key = std::env::var("GHOST_SIDECAR_KEY").ok().filter(|k| !k.is_empty());
     handle_conn_keyed(r, outbox, key.as_deref()).await
 }
 
 pub async fn handle_conn_keyed<R: AsyncRead + Unpin>(r: R, outbox: &Outbox, key: Option<&str>) -> Stats {
+    serve(r, None::<tokio::io::Sink>, outbox, key, Collapser::from_env()).await
+}
+
+/// A real connection: reads events and, when the collector says `#HELLO`, answers `#READY` and sends `#ACK` lines.
+pub async fn handle_conn_duplex<S: AsyncRead + AsyncWrite + Unpin>(sock: S, outbox: &Outbox) -> Stats {
+    let key = std::env::var("GHOST_SIDECAR_KEY").ok().filter(|k| !k.is_empty());
+    let (r, w) = tokio::io::split(sock);
+    serve(r, Some(w), outbox, key.as_deref(), Collapser::from_env()).await
+}
+
+async fn write_line<W: AsyncWrite + Unpin>(w: &mut W, line: &str) -> bool {
+    let io = async {
+        w.write_all(line.as_bytes()).await?;
+        w.flush().await
+    };
+    matches!(tokio::time::timeout(ACK_WRITE_TIMEOUT, io).await, Ok(Ok(())))
+}
+
+pub async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    r: R,
+    mut w: Option<W>,
+    outbox: &Outbox,
+    key: Option<&str>,
+    mut collapser: Option<Collapser>,
+) -> Stats {
+    enum Wake {
+        Data(std::io::Result<usize>),
+        Tick,
+    }
     let mut rd = BufReader::new(r);
     let mut st = Stats::default();
-    let mut collapser = Collapser::from_env();
+    let mut tracker = AckTracker::default();
     let mut first = true;
     let mut buf = String::new();
+    let mut since_ack: u64 = 0;
+    let mut tick = tokio::time::interval(TICK);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        // Wait for data or the timer. fill_buf is cancellation safe; read_line below is only called once data is there.
+        let wake = tokio::select! {
+            biased;
+            r = rd.fill_buf() => Wake::Data(r.map(|b| b.len())),
+            _ = tick.tick() => Wake::Tick,
+        };
+        match wake {
+            Wake::Tick => {
+                // A quiet connection must not keep summaries (and the acknowledgement behind them) waiting.
+                if let Some(c) = collapser.as_mut() {
+                    for ev in c.sweep(Instant::now()) {
+                        push(outbox, ev, &mut st, &mut tracker);
+                    }
+                }
+                maybe_ack(&mut w, &mut tracker, &collapser, &mut st, &mut since_ack).await;
+                continue;
+            }
+            Wake::Data(Err(_)) | Wake::Data(Ok(0)) => break,
+            Wake::Data(Ok(_)) => {}
+        }
         buf.clear();
         let n = match (&mut rd).take(MAX_LINE).read_line(&mut buf).await {
             Ok(n) => n,
@@ -227,6 +356,17 @@ pub async fn handle_conn_keyed<R: AsyncRead + Unpin>(r: R, outbox: &Outbox, key:
         }
         let line = buf.trim();
         if line.is_empty() {
+            continue;
+        }
+        // `#` lines are protocol, not events. With a key configured the first line must be the key, so it is checked first.
+        if line.starts_with('#') && !(first && key.is_some()) {
+            if line.starts_with(HELLO) && !st.ack_mode {
+                if let Some(wr) = w.as_mut() {
+                    if write_line(wr, READY_LINE).await {
+                        st.ack_mode = true;
+                    }
+                }
+            }
             continue;
         }
         if first {
@@ -246,25 +386,61 @@ pub async fn handle_conn_keyed<R: AsyncRead + Unpin>(r: R, outbox: &Outbox, key:
         }
         match normalize(line) {
             Ok(ev) => {
+                let pos = tracker.line();
+                since_ack += 1;
                 let batch = match collapser.as_mut() {
-                    Some(c) => c.offer(ev, Instant::now()),
+                    Some(c) => c.offer_at(ev, Instant::now(), pos),
                     None => vec![ev],
                 };
                 for ev in batch {
-                    push(outbox, ev, &mut st);
+                    push(outbox, ev, &mut st, &mut tracker);
                 }
             }
             Err(Skip::Heartbeat) => st.heartbeats += 1,
-            Err(Skip::Invalid) => st.invalid += 1,
+            Err(Skip::Invalid) => {
+                // Nothing to retry for a line that is not an event: it counts as handled so the numbers stay in step.
+                tracker.line();
+                since_ack += 1;
+                st.invalid += 1;
+            }
+        }
+        if since_ack >= ACK_EVERY || rd.buffer().is_empty() {
+            maybe_ack(&mut w, &mut tracker, &collapser, &mut st, &mut since_ack).await;
         }
     }
     if let Some(c) = collapser.as_mut() {
         for ev in c.finish() {
-            push(outbox, ev, &mut st);
+            push(outbox, ev, &mut st, &mut tracker);
         }
         st.collapsed = c.collapsed;
     }
+    // One last acknowledgement if the peer is still listening (a clean close from the collector's side).
+    maybe_ack(&mut w, &mut tracker, &collapser, &mut st, &mut since_ack).await;
     st
+}
+
+async fn maybe_ack<W: AsyncWrite + Unpin>(
+    w: &mut Option<W>,
+    tracker: &mut AckTracker,
+    collapser: &Option<Collapser>,
+    st: &mut Stats,
+    since_ack: &mut u64,
+) {
+    if !st.ack_mode {
+        return;
+    }
+    let held = collapser.as_ref().and_then(|c| c.min_held());
+    let limit = tracker.limit(held);
+    if let Some(n) = tracker.advance(limit) {
+        if let Some(wr) = w.as_mut() {
+            if write_line(wr, &format!("#ACK {n}\n")).await {
+                st.acked = n;
+                *since_ack = 0;
+            } else {
+                st.ack_mode = false; // the collector is not reading: it will time out and replay
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -316,7 +492,7 @@ mod tests {
         let ob = Outbox::open(dir.path(), "win-test").unwrap();
         let data = b"some-api-key\n{\"ts\":1790000000000000000,\"type\":\"net_connect\",\"pid\":9,\"daddr\":\"10.0.0.1\",\"dport\":443}\n{\"type\":\"heartbeat\",\"ts\":2}\nbroken\n\n{\"ts\":1790000000000000001,\"type\":\"file_write\",\"priority\":\"critical\"}\n";
         let st = handle_conn(&data[..], &ob).await;
-        assert_eq!(st, Stats { accepted: 2, heartbeats: 1, invalid: 1, failed: 0, oversize: false, collapsed: 0, unauthenticated: false });
+        assert_eq!(st, Stats { accepted: 2, heartbeats: 1, invalid: 1, ..Default::default() });
         assert_eq!(ob.len(), 2);
     }
 
@@ -466,5 +642,295 @@ mod tests {
         assert_eq!(st.collapsed, 199);
         assert_eq!(st.accepted, 2); // first write + one summary carrying 199
         assert_eq!(ob.len(), 2);
+    }
+
+    // ---- WIN-07: acknowledgements -------------------------------------------------------------------------------------------
+
+    use std::sync::Arc;
+    use tokio::io::{duplex, AsyncBufReadExt as _, BufReader as TBufReader};
+
+    fn evl(pid: u64) -> String {
+        format!("{{\"ts\":1790000000000000000,\"type\":\"process_exit\",\"pid\":{pid}}}\n")
+    }
+    fn wr(pid: u64, path: &str) -> String {
+        format!("{{\"ts\":1790000000000000000,\"type\":\"file_write\",\"pid\":{pid},\"path\":\"{path}\"}}\n")
+    }
+    fn stored_pids(ob: &Outbox) -> Vec<u64> {
+        let mut v: Vec<u64> = ob.peek_batch(1_000_000).iter().filter_map(|r| r.event.get("pid").and_then(Value::as_u64)).collect();
+        v.sort_unstable();
+        v
+    }
+    /// Reads `#ACK n` lines (skipping `#READY`) until one reaches `at_least`; None on timeout or close.
+    async fn wait_ack<R: AsyncRead + Unpin>(rd: &mut TBufReader<R>, at_least: u64, secs: u64) -> Option<u64> {
+        let end = tokio::time::Instant::now() + Duration::from_secs(secs);
+        loop {
+            let mut l = String::new();
+            let left = end.checked_duration_since(tokio::time::Instant::now())?;
+            match tokio::time::timeout(left, rd.read_line(&mut l)).await {
+                Ok(Ok(n)) if n > 0 => {
+                    if let Some(n) = l.trim().strip_prefix("#ACK ").and_then(|x| x.parse::<u64>().ok()) {
+                        if n >= at_least {
+                            return Some(n);
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    #[test]
+    fn the_tracker_acknowledges_what_is_handled_and_never_goes_backwards() {
+        let mut t = AckTracker::default();
+        assert_eq!(t.limit(None), 0);
+        for _ in 0..5 {
+            t.line();
+        }
+        assert_eq!(t.limit(None), 5);
+        assert_eq!(t.advance(5), Some(5));
+        assert_eq!(t.advance(5), None);
+        t.line();
+        assert_eq!(t.limit(None), 6);
+    }
+
+    #[test]
+    fn the_tracker_waits_for_the_oldest_held_line() {
+        let mut t = AckTracker::default();
+        for _ in 0..10 {
+            t.line();
+        }
+        assert_eq!(t.limit(Some(4)), 3); // lines 1..3 are stored, line 4 is only a count so far
+        assert_eq!(t.advance(3), Some(3));
+        assert_eq!(t.limit(Some(2)), 3); // never lower than what was already said
+        assert_eq!(t.limit(Some(99)), 10); // a held position beyond the handled lines cannot hold anything back
+    }
+
+    #[test]
+    fn after_a_refused_write_nothing_more_is_acknowledged() {
+        let mut t = AckTracker::default();
+        for _ in 0..3 {
+            t.line();
+        }
+        t.advance(t.limit(None));
+        t.line();
+        t.freeze();
+        t.line();
+        assert_eq!(t.limit(None), 3);
+        assert_eq!(t.limit(Some(2)), 3);
+    }
+
+    #[test]
+    fn the_collapser_reports_the_oldest_swallowed_position() {
+        let mut c = Collapser::new(Duration::from_secs(60));
+        let now = Instant::now();
+        let ev = |p: u64| normalize(wr(p, "C:/a.txt").trim()).unwrap();
+        assert_eq!(c.min_held(), None);
+        assert_eq!(c.offer_at(ev(1), now, 1).len(), 1); // first write: stored at once
+        assert_eq!(c.min_held(), None); // nothing held yet
+        assert!(c.offer_at(ev(1), now, 2).is_empty()); // repeat: only a count
+        assert!(c.offer_at(ev(1), now, 3).is_empty());
+        assert_eq!(c.min_held(), Some(2));
+        let other = normalize(wr(2, "C:/b.txt").trim()).unwrap();
+        c.offer_at(other.clone(), now, 4);
+        c.offer_at(other, now, 5);
+        assert_eq!(c.min_held(), Some(2)); // the older of the two slots
+        let out = c.finish();
+        assert_eq!(out.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn hello_is_answered_and_every_event_is_acknowledged_after_it_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let ob = Arc::new(Outbox::open(dir.path(), "win-test").unwrap());
+        let (client, server) = duplex(1 << 20);
+        let (sr, sw) = tokio::io::split(server);
+        let ob2 = ob.clone();
+        let task = tokio::spawn(async move { serve(sr, Some(sw), &ob2, None, None).await });
+        let (cr, mut cw) = tokio::io::split(client);
+        let mut cr = TBufReader::new(cr);
+        cw.write_all(b"the-key-line\n#HELLO v1\n").await.unwrap();
+        let mut l = String::new();
+        cr.read_line(&mut l).await.unwrap();
+        assert_eq!(l, READY_LINE);
+        for pid in 1..=300u64 {
+            cw.write_all(evl(pid).as_bytes()).await.unwrap();
+        }
+        cw.write_all(b"{\"type\":\"heartbeat\",\"ts\":1}\nnot json\n").await.unwrap(); // a heartbeat is not counted, garbage is
+        let n = wait_ack(&mut cr, 301, 5).await.expect("ack");
+        assert_eq!(n, 301);
+        assert_eq!(stored_pids(&ob).len(), 300, "an acknowledged line must already be in the outbox");
+        cw.shutdown().await.unwrap();
+        drop(cr);
+        let st = task.await.unwrap();
+        assert!(st.ack_mode && st.accepted == 300 && st.invalid == 1 && st.heartbeats == 1 && st.acked == 301, "{st:?}");
+    }
+
+    #[tokio::test]
+    async fn a_collector_that_never_says_hello_gets_nothing_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let ob = Arc::new(Outbox::open(dir.path(), "win-test").unwrap());
+        let (client, server) = duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server);
+        let ob2 = ob.clone();
+        let task = tokio::spawn(async move { serve(sr, Some(sw), &ob2, None, None).await });
+        let (mut cr, mut cw) = tokio::io::split(client);
+        cw.write_all(b"key\n").await.unwrap();
+        for pid in 1..=20u64 {
+            cw.write_all(evl(pid).as_bytes()).await.unwrap();
+        }
+        cw.shutdown().await.unwrap();
+        let st = task.await.unwrap();
+        let mut rest = Vec::new();
+        cr.read_to_end(&mut rest).await.unwrap();
+        assert!(rest.is_empty(), "old collectors never read the socket, so nothing may be written to it: {rest:?}");
+        assert!(!st.ack_mode && st.accepted == 20 && st.acked == 0);
+    }
+
+    #[tokio::test]
+    async fn hello_works_with_an_empty_key_line_and_with_a_configured_key() {
+        // empty key line (the collector's default config): the blank line is skipped, then #HELLO, then events
+        let dir = tempfile::tempdir().unwrap();
+        let ob = Arc::new(Outbox::open(dir.path(), "win-test").unwrap());
+        let (client, server) = duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server);
+        let ob2 = ob.clone();
+        let task = tokio::spawn(async move { serve(sr, Some(sw), &ob2, None, None).await });
+        let (cr, mut cw) = tokio::io::split(client);
+        let mut cr = TBufReader::new(cr);
+        cw.write_all(format!("\n#HELLO v1\n{}", evl(7)).as_bytes()).await.unwrap();
+        assert_eq!(wait_ack(&mut cr, 1, 5).await, Some(1));
+        cw.shutdown().await.unwrap();
+        let st = task.await.unwrap();
+        assert!(st.ack_mode && st.accepted == 1, "{st:?}");
+
+        // key configured: the key line comes first and counts as the key, not as a control line
+        let dir2 = tempfile::tempdir().unwrap();
+        let ob = Arc::new(Outbox::open(dir2.path(), "win-test").unwrap());
+        let (client, server) = duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server);
+        let ob2 = ob.clone();
+        let task = tokio::spawn(async move { serve(sr, Some(sw), &ob2, Some("s3cret"), None).await });
+        let (cr, mut cw) = tokio::io::split(client);
+        let mut cr = TBufReader::new(cr);
+        cw.write_all(format!("s3cret\n#HELLO v1\n{}", evl(8)).as_bytes()).await.unwrap();
+        assert_eq!(wait_ack(&mut cr, 1, 5).await, Some(1));
+        cw.shutdown().await.unwrap();
+        assert!(task.await.unwrap().ack_mode);
+
+        // key configured and #HELLO sent in place of the key: refused, nothing stored, no READY
+        let dir3 = tempfile::tempdir().unwrap();
+        let ob = Outbox::open(dir3.path(), "win-test").unwrap();
+        let data = format!("#HELLO v1\n{}", evl(9));
+        let st = serve(data.as_bytes(), None::<tokio::io::Sink>, &ob, Some("s3cret"), None).await;
+        assert!(st.unauthenticated && ob.len() == 0);
+    }
+
+    #[tokio::test]
+    async fn a_repeated_write_holds_the_acknowledgement_until_its_count_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let ob = Arc::new(Outbox::open(dir.path(), "win-test").unwrap());
+        let (client, server) = duplex(1 << 16);
+        let (sr, sw) = tokio::io::split(server);
+        let ob2 = ob.clone();
+        let c = Collapser::new(Duration::from_millis(100));
+        let task = tokio::spawn(async move { serve(sr, Some(sw), &ob2, None, Some(c)).await });
+        let (cr, mut cw) = tokio::io::split(client);
+        let mut cr = TBufReader::new(cr);
+        cw.write_all(b"key\n#HELLO v1\n").await.unwrap();
+        // lines: 1 = first write (stored), 2 and 3 = repeats (only counted), 4 = unrelated event
+        for l in [wr(5, "C:/x.bin"), wr(5, "C:/x.bin"), wr(5, "C:/x.bin"), evl(6)] {
+            cw.write_all(l.as_bytes()).await.unwrap();
+        }
+        // The acknowledgement may reach line 1 at once, but not line 2 or beyond, while the repeats are only a count.
+        let first = wait_ack(&mut cr, 1, 5).await.expect("ack");
+        assert_eq!(first, 1, "acknowledged past a line that was not stored yet");
+        assert_eq!(stored_pids(&ob).len(), 2); // line 1 and line 4
+        // After the window the sweep stores the summary and the acknowledgement catches up.
+        assert_eq!(wait_ack(&mut cr, 4, 5).await, Some(4));
+        let all = ob.peek_batch(100);
+        let total: u64 = all.iter().filter(|r| r.event.get("pid").and_then(Value::as_u64) == Some(5)).map(|r| r.event.get("coalesced").and_then(Value::as_u64).unwrap_or(1)).sum();
+        assert_eq!(total, 3, "the summary stands for the two repeats");
+        cw.shutdown().await.unwrap();
+        task.await.unwrap();
+    }
+
+    /// The property that matters: whatever the sidecar acknowledged is in the outbox even if the sidecar is killed at once, and a
+    /// collector that replays what it never saw acknowledged loses nothing. Run many times with different kill moments over real TCP.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn kill_and_replay_loses_nothing_and_never_acknowledges_ahead_of_storage() {
+        use std::collections::HashSet;
+        use tokio::net::{TcpListener, TcpStream};
+        const N: u64 = 1500;
+        for round in 0..24u64 {
+            let dir = tempfile::tempdir().unwrap();
+            let ob = Arc::new(Outbox::open(dir.path(), "win-test").unwrap());
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handles: Arc<std::sync::Mutex<Vec<tokio::task::JoinHandle<Stats>>>> = Arc::default();
+            let (obs, hs) = (ob.clone(), handles.clone());
+            let acceptor = tokio::spawn(async move {
+                loop {
+                    let Ok((sock, _)) = listener.accept().await else { break };
+                    let ob = obs.clone();
+                    hs.lock().unwrap().push(tokio::spawn(async move { handle_conn_duplex(sock, &ob).await }));
+                }
+            });
+
+            // connection 1: send everything, then the sidecar is killed after a different moment each round
+            let mut c = TcpStream::connect(addr).await.unwrap();
+            c.write_all(b"\n#HELLO v1\n").await.unwrap();
+            let mut rd = TBufReader::new(c);
+            let mut l = String::new();
+            rd.read_line(&mut l).await.unwrap();
+            assert_eq!(l, READY_LINE);
+            let mut payload = String::new();
+            for pid in 1..=N {
+                payload.push_str(&evl(pid));
+            }
+            rd.get_mut().write_all(payload.as_bytes()).await.unwrap();
+            tokio::time::sleep(Duration::from_micros(round * 150)).await;
+            for h in handles.lock().unwrap().iter() {
+                h.abort(); // the process dies: whatever is in socket buffers is gone
+            }
+            // what the collector learned before the connection ended
+            let mut acked = 0u64;
+            loop {
+                let mut l = String::new();
+                match tokio::time::timeout(Duration::from_millis(300), rd.read_line(&mut l)).await {
+                    Ok(Ok(n)) if n > 0 => {
+                        if let Some(n) = l.trim().strip_prefix("#ACK ").and_then(|x| x.parse::<u64>().ok()) {
+                            acked = acked.max(n);
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            let after_kill: HashSet<u64> = stored_pids(&ob).into_iter().collect();
+            for pid in 1..=acked {
+                assert!(after_kill.contains(&pid), "round {round}: line {pid} was acknowledged ({acked}) but is not in the outbox");
+            }
+
+            // connection 2: the collector replays everything after the last acknowledgement
+            let mut c = TcpStream::connect(addr).await.unwrap();
+            c.write_all(b"\n#HELLO v1\n").await.unwrap();
+            let mut rd = TBufReader::new(c);
+            let mut l = String::new();
+            rd.read_line(&mut l).await.unwrap();
+            assert_eq!(l, READY_LINE);
+            let mut payload = String::new();
+            for pid in (acked + 1)..=N {
+                payload.push_str(&evl(pid));
+            }
+            rd.get_mut().write_all(payload.as_bytes()).await.unwrap();
+            let want = N - acked;
+            if want > 0 {
+                assert_eq!(wait_ack(&mut rd, want, 10).await, Some(want), "round {round}");
+            }
+            let got = stored_pids(&ob);
+            let distinct: HashSet<u64> = got.iter().copied().collect();
+            assert_eq!(distinct.len() as u64, N, "round {round}: lost events (acked {acked})");
+            assert!(got.len() as u64 - N <= N - acked, "round {round}: more duplicates than the replayed window");
+            acceptor.abort();
+        }
     }
 }
