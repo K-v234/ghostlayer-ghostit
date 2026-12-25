@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
-import { Empty, Panel, QueryState, Tag } from "../../components/ui";
+import { Banner, Empty, Panel, QueryState, Tag } from "../../components/ui";
 import { commLabel } from "../../lib/format";
 
 interface Asset { asset_id: string; kind: string; description: string; target: string; state: string; created_at: string | null; hit_count: number; last_hit: string | null }
@@ -16,29 +16,33 @@ const when = (t: string | null) => (t ? t.slice(0, 19).replace("T", " ") + " UTC
 export function Deception() {
   const q = useQuery({ queryKey: ["deception"], queryFn: () => api<DeceptionOverview>("/api/v2/deception/overview"), staleTime: 10_000, refetchInterval: 15_000 });
   const d = q.data;
+  const hits = d?.interactions.length ?? 0;
   return (
     <div className="grid">
-      <Panel title="Deception components">
+      {d && hits > 0 && <Banner tone="bad" title={`${hits} touch${hits === 1 ? "" : "es"} on a decoy in the last 30 days`}>Nothing legitimate should open a decoy. Check the source machine below.</Banner>}
+      <Panel wide title="Deception components">
         <QueryState q={q}>
-          <ul className="list">
+          <div className="cards">
             {d?.components.map((c) => (
-              <li key={c.name}><strong>{c.name}</strong> <Tag tone={c.live ? "ok" : "warn"}>{c.live ? "running" : "not running"}</Tag>
-                <div className="muted">{c.note}</div></li>
+              <div key={c.name} className={c.live ? "card" : "card off"}>
+                <h3><span className={c.live ? "dot" : "dot off"} aria-hidden />{c.name}</h3>
+                <Tag tone={c.live ? "ok" : "warn"}>{c.live ? "running" : "not running"}</Tag>
+                <p>{c.note}</p>
+              </div>
             ))}
-          </ul>
+          </div>
         </QueryState>
       </Panel>
-      <Panel title="Decoy assets" aside={<span className="muted">{d?.assets.length ?? 0}</span>}>
+      <Panel wide title="Decoy assets" aside={<span className="muted">{d?.assets.length ?? 0}</span>}>
         <QueryState q={q}>
           {d?.note && <Empty>{d.note}</Empty>}
           {!d?.registry_readable && !d?.note && <Empty>The canary registry cannot be read right now.</Empty>}
           {d?.assets.length ? (
-            <ul className="list">
-              {d.assets.map((a) => (
-                <li key={a.asset_id}><strong>{a.description || a.asset_id}</strong> <Tag>{a.kind}</Tag> <Tag tone="ok">{a.state}</Tag>
-                  <div className="muted">{a.target} · deployed {when(a.created_at)} · {a.hit_count} hit{a.hit_count === 1 ? "" : "s"}, last {when(a.last_hit)}</div></li>
-              ))}
-            </ul>
+            <div className="tablewrap"><table className="data"><thead><tr><th>Decoy</th><th>Type</th><th>Where</th><th>State</th><th>Activity</th><th>Deployed</th></tr></thead>
+              <tbody>{d.assets.map((a) => (
+                <tr key={a.asset_id}><td><strong>{a.description || a.asset_id}</strong></td><td><Tag>{a.kind}</Tag></td><td className="muted">{a.target}</td><td><Tag tone="ok">{a.state}</Tag></td>
+                  <td>{a.hit_count} hit{a.hit_count === 1 ? "" : "s"}, last <span className="when-line">{when(a.last_hit)}</span></td><td className="when-line">{when(a.created_at)}</td></tr>
+              ))}</tbody></table></div>
           ) : (d?.registry_readable && !d?.note ? <Empty>No decoy assets are deployed.</Empty> : null)}
         </QueryState>
       </Panel>
@@ -46,12 +50,12 @@ export function Deception() {
         <QueryState q={q}>
           {d?.hits_error && <p role="alert" className="muted">{d.hits_error}</p>}
           {d?.interactions.length ? (
-            <ul className="list">
+            <ol className="timeline">
               {d.interactions.map((h) => (
-                <li key={h.event_id}><strong>{h.asset}</strong> <Tag tone="bad">{h.method || "hit"}</Tag>
-                  <div className="muted">{h.at} UTC · from {h.source || "unknown"}{h.comm ? ` (${commLabel(h.comm)})` : ""} · event {h.event_id}</div></li>
+                <li key={h.event_id}><div className="rec"><div className="what"><strong>{h.asset}</strong> <Tag tone="bad">{h.method || "hit"}</Tag></div><div className="when">{h.at} UTC</div>
+                  <div className="sub">from {h.source || "unknown"}{h.comm ? ` (${commLabel(h.comm)})` : ""} · event {h.event_id}</div></div></li>
               ))}
-            </ul>
+            </ol>
           ) : <Empty>No one has touched a decoy in this period.</Empty>}
         </QueryState>
       </Panel>

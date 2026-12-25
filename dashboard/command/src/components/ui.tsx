@@ -17,7 +17,18 @@ export const Stat = ({ label, value, tone }: { label: string; value: ReactNode; 
   <div className={`stat ${tone ?? ""}`}><div className="stat-value">{value}</div><div className="stat-label">{label}</div></div>
 );
 export function QueryState({ q, children }: { q: { isLoading: boolean; error: unknown }; children: ReactNode }) {
-  if (q.isLoading) return <p className="empty" role="status">Loading…</p>;
+  if (q.isLoading) return <div role="status" aria-busy="true"><span className="sr-only">Loading…</span><div className="skeleton" aria-hidden><i /><i /><i /></div></div>;
   if (q.error) return <p className="empty error" role="alert">{(q.error as Error).message || "Request failed"}</p>;
   return <>{children}</>;
 }
+
+/** A row of headline numbers for the top of a screen. */
+export const Strip = ({ children }: { children: ReactNode }) => <div className="strip">{children}</div>;
+/** Label and value pairs (model facts, key records). */
+export function Kv({ items }: { items: [string, ReactNode][] }) {
+  return <dl className="kv">{items.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>;
+}
+/** A short sentence that says where something stands; the tone draws the eye. */
+export const Banner = ({ tone = "neutral", title, children }: { tone?: "neutral" | "ok" | "bad" | "warn"; title: string; children?: ReactNode }) => (
+  <div className={`banner banner-${tone}`}><strong>{title}</strong>{children && <span>{children}</span>}</div>
+);

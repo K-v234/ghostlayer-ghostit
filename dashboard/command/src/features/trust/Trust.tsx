@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../../lib/api";
 import { ago } from "../../lib/format";
 import type { Breach, ComplianceOverview, Consent, ErasureRec, Me } from "../../lib/types";
-import { Empty, Panel, QueryState, Tag } from "../../components/ui";
+import { Banner, Empty, Panel, QueryState, Tag } from "../../components/ui";
 import { Provenance } from "./Provenance";
 
 const consentTone = (s: Consent["state"]) => (s === "active" ? "ok" : "warn") as "ok" | "warn";
@@ -38,7 +38,9 @@ export function Trust() {
       {operator ? (
         <Panel title="Tenant compliance records"><Empty>Breach, consent and erasure records belong to a customer and are shown to that customer's own users. Operators request and approve erasures in the Operator workspace.</Empty></Panel>
       ) : (<>
-      <Panel title="Breach notifications" aside={<span className="muted">{d ? Object.entries(d.breach_counts).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(" · ") || "none" : ""}</span>}>
+      {d?.breaches.some((b) => b.status === "overdue") && <Banner tone="bad" title="A breach notification is overdue">Notify the regulator and the affected people now; the deadline has passed.</Banner>}
+      {d?.breaches.some((b) => b.status === "due_soon") && !d?.breaches.some((b) => b.status === "overdue") && <Banner tone="warn" title="A breach notification is due soon">Check the deadline in the list below.</Banner>}
+      <Panel wide title="Breach notifications" aside={<span className="muted">{d ? Object.entries(d.breach_counts).map(([k, v]) => `${v} ${k.replace("_", " ")}`).join(" · ") || "none" : ""}</span>}>
         <QueryState q={q}>
           {d?.breaches.length ? (
             <ul className="list">{d.breaches.map((b) => (

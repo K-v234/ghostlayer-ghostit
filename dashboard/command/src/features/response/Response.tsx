@@ -22,7 +22,7 @@ function Pending({ p }: { p: IsolationProposal }) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["isolation"] }),
   });
   return (
-    <li>
+    <li className="proposal" data-sev={p.severity || "high"}>
       <div><Sev s={p.severity || "high"} /> <strong>{p.endpoint_id}</strong> <Tag>{p.source}</Tag> <span className="muted">requested by {p.requested_by} · {ago(p.created_at)} {expiry(p.expires_at)}</span></div>
       <div className="clip">{p.case?.why ?? p.reason}</div>
       {p.case?.history?.note && <div className="muted">History: {p.case.history.note}</div>}

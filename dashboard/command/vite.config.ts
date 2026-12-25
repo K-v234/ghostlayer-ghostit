@@ -7,5 +7,5 @@ export default defineConfig({
   plugins: [react()],
   server: { proxy: { "/api": "http://localhost:8001" } },
   build: { outDir: "dist", sourcemap: false, rollupOptions: { output: { manualChunks: { vendor: ["react", "react-dom", "react-router-dom", "@tanstack/react-query", "@tanstack/react-virtual", "zustand"] } } } },
-  test: { environment: "jsdom", globals: false, setupFiles: [] },
+  test: { environment: "jsdom", globals: false, setupFiles: [], include: ["src/**/*.test.{ts,tsx}"] },
 });
