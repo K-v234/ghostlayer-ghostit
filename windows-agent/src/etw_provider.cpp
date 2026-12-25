@@ -1356,15 +1356,8 @@ void EtwProvider::watchdog_loop()
             std::this_thread::sleep_for(std::chrono::seconds(1));
         if (!watchdog_running_) break;
 
-        const uint64_t raw_total = raw_ti_ + raw_process_ + raw_network_ + raw_file_ + raw_other_;
-        if (raw_total != last_stats_total_ || last_stats_total_ == 0) {
-            std::cout << "[GhostIT ETW] stats: raw ti=" << raw_ti_ << " process=" << raw_process_
-                      << " network=" << raw_network_ << " file=" << raw_file_ << " other=" << raw_other_
-                      << " | parsed=" << parsed_ << " dropped=" << unparsed_
-                      << " | forwarded=" << events_captured_ << " queue_dropped=" << queue_dropped_ << "\n";
-            last_stats_total_ = raw_total ? raw_total : 1;
-        }
-
+        // Ask Windows about the session first: its own counters say how many events and buffers it dropped
+        // before this process could read them (a burst can overrun the session's buffers).
         std::wstring wname(session_name_.begin(), session_name_.end());
         const size_t props_sz = sizeof(EVENT_TRACE_PROPERTIES) +
                                 (session_name_.size() + 1) * sizeof(wchar_t);
@@ -1374,6 +1367,22 @@ void EtwProvider::watchdog_loop()
         props->LoggerNameOffset = sizeof(EVENT_TRACE_PROPERTIES);
 
         ULONG status = QueryTraceW(session_handle_, wname.c_str(), props);
+        const bool have_counters = (status == ERROR_SUCCESS);
+        const unsigned long events_lost = have_counters ? props->EventsLost : 0;
+        const unsigned long rt_buffers_lost = have_counters ? props->RealTimeBuffersLost : 0;
+        const unsigned long buffers_written = have_counters ? props->BuffersWritten : 0;
+
+        const uint64_t raw_total = raw_ti_ + raw_process_ + raw_network_ + raw_file_ + raw_other_;
+        if (raw_total != last_stats_total_ || last_stats_total_ == 0) {
+            std::cout << "[GhostIT ETW] stats: raw ti=" << raw_ti_ << " process=" << raw_process_
+                      << " network=" << raw_network_ << " file=" << raw_file_ << " other=" << raw_other_
+                      << " | parsed=" << parsed_ << " dropped=" << unparsed_
+                      << " | forwarded=" << events_captured_ << " queue_dropped=" << queue_dropped_
+                      << " | session events_lost=" << events_lost << " rt_buffers_lost=" << rt_buffers_lost
+                      << " buffers_written=" << buffers_written << "\n";
+            last_stats_total_ = raw_total ? raw_total : 1;
+        }
+
         if (status == ERROR_WMI_INSTANCE_NOT_FOUND ||
             status == ERROR_BAD_LENGTH)
         {
