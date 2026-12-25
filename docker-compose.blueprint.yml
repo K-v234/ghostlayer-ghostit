@@ -43,6 +43,12 @@ services:
     restart: unless-stopped
 
   storage-lane:
+    healthcheck:              # WI-PL-04: the lane's main loop beats lanes/liveness.py; unhealthy when it stopped for 2 minutes
+      test: ["CMD", "python3", "lanes/liveness.py", "check"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
     build:
       context: .
       dockerfile: lanes/Dockerfile.storage
@@ -59,6 +65,12 @@ services:
 
 
   ransomware-lane:
+    healthcheck:              # WI-PL-04: the lane's main loop beats lanes/liveness.py; unhealthy when it stopped for 2 minutes
+      test: ["CMD", "python3", "lanes/liveness.py", "check"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 90s
     build:
       context: .
       dockerfile: lanes/Dockerfile.ransom

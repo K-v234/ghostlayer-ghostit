@@ -9,6 +9,7 @@ pending is picked up by the shipper loop that already runs in the pipeline. Aler
 import json
 import logging
 import os
+import liveness
 import signal
 import sys
 import time
@@ -314,6 +315,7 @@ def main():
     last = time.monotonic()
     try:
         while not stop:
+            liveness.beat()
             try:
                 w.step()
             except Exception as ex:
