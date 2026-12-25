@@ -10,6 +10,7 @@ import os
 import time
 
 from ghost_events import Deduper, IdAllocator, decode, event_to_legacy
+from seen_journal import event_key
 
 log = logging.getLogger("topic_source")
 PARTITION_EOF = -191
@@ -135,7 +136,7 @@ class TopicSource:
                 if ev is None:
                     self.stats["malformed"] += 1
                     continue
-                if self._dedupe.seen_before(ev.event_id):
+                if self._dedupe.seen_before(event_key(ev)):
                     self.stats["duplicates"] += 1
                     continue
                 out.append(ev)

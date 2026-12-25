@@ -17,7 +17,7 @@ from collections import OrderedDict
 from datetime import datetime, timezone
 
 from archive_writer import write_parquet, SlotIdAllocator, SLOT_RAW
-from seen_journal import SeenJournal
+from seen_journal import SeenJournal, event_key
 
 log = logging.getLogger("raw-archive-writer")
 PARTITION_EOF = -191
@@ -137,9 +137,13 @@ class RawArchiveWriter:
             if ev is None:
                 self.stats["malformed"] += 1
                 continue
-            eid = ev.event_id
+            eid = event_key(ev)
             if eid in self._seen or eid in self._pending_ids:
                 self.stats["duplicates"] += 1
+                who = eid.rsplit("/", 1)[0]          # tenant/endpoint: a replay storm shows up per endpoint
+                dups = self.stats.setdefault("duplicates_by_endpoint", {})
+                if who in dups or len(dups) < 1000:
+                    dups[who] = dups.get(who, 0) + 1
                 continue
             self._pending_ids.add(eid)
             self._pending.append(ev)
@@ -208,6 +212,9 @@ def main():
     w = RawArchiveWriter(c, root, event_sink, decode, to_pipeline_event,
                          max_events=int(os.environ.get("GHOST_ARCHIVE_MAX_EVENTS", "5000")),
                          max_age=float(os.environ.get("GHOST_ARCHIVE_MAX_AGE", "20")),
+                         # how many recent events are remembered for de-duplication (and kept in the journal): it must be larger than
+                         # the events one endpoint can replay, i.e. its peak rate times the replay window
+                         seen_cap=int(os.environ.get("GHOST_ARCHIVE_SEEN_CAP", "200000")),
                          journal=os.environ.get("GHOST_ARCHIVE_SEEN_FILE") or os.path.join(root, ".seen_events"))
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))

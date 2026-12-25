@@ -21,7 +21,7 @@ items:
   test_command: cargo test -p ghost-agent events; cargo test (gateway); golden fixtures
   acceptance: same event replayed 10x keeps one event_id; two identical distinct events differ
   evidence_path: artifacts/acceptance/WI-ID-01/
-  status: partly-done
+  status: done-unit-tested
   note: Deterministic ids (Linux and Windows fallback) and Windows source name (src) built and unit-tested; see EVENT_CONTRACT.md. Gateway/store dedupe is WI-DL-01; live proof pending an owner window.
 - id: WI-ID-02
   phase: 1
@@ -91,7 +91,9 @@ items:
   test_command: ephemeral compose + replay 1/2/10/100x
   acceptance: logical count stable; duplicates counted
   evidence_path: artifacts/acceptance/WI-DL-01/
-  status: open
+  status: partly-done
+  note: 'Archive writer and TopicSource now dedupe on tenant/endpoint/event_id with per-endpoint duplicate counts and a configurable window (unit-tested). Still open: alert/incident consumers, window sizing
+    from load curves (WI-DL-04), a live replay test.'
 - id: WI-DL-02
   phase: 2
   severity: critical
