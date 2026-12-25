@@ -208,6 +208,7 @@ bool EtwProvider::start()
         return false;
     }
 
+    loss_.note_session_restart();   // a new session: its loss counters start from zero (the watchdog thread has not started yet)
     running_          = true;
     watchdog_running_ = true;
 
@@ -1383,6 +1384,19 @@ void EtwProvider::watchdog_loop()
             last_stats_total_ = raw_total ? raw_total : 1;
         }
 
+        // Loss goes to the platform as a durable critical event (once per interval, only when a counter moved), not just to the log.
+        if (have_counters && loss_sink_) {
+            const uint64_t now_s = GetTickCount64() / 1000;
+            FILETIME lft; GetSystemTimePreciseAsFileTime(&lft);
+            const uint64_t lticks = ((uint64_t)lft.dwHighDateTime << 32) | lft.dwLowDateTime;
+            const uint64_t ts_ns = (lticks - 116444736000000000ULL) * 100ULL;
+            const std::string line = loss_.tick(now_s, ts_ns, events_lost, rt_buffers_lost, queue_dropped_.load());
+            if (!line.empty()) {
+                std::cerr << "[GhostIT ETW] telemetry loss reported to the platform: " << line.substr(line.find("\"cmdline\":")) << "\n";
+                loss_sink_(line);
+            }
+        }
+
         if (status == ERROR_WMI_INSTANCE_NOT_FOUND ||
             status == ERROR_BAD_LENGTH)
         {
@@ -1396,6 +1410,7 @@ void EtwProvider::watchdog_loop()
                 if (processing_thread_.joinable())
                     processing_thread_.join();
                 session_name_ = generate_session_name();
+                loss_.note_session_restart();   // the new session's counters start from zero
                 std::cout << "[GhostIT ETW] New session: " << session_name_ << "\n";
                 if (open_session() && enable_providers()) {
                     processing_thread_ = std::thread(

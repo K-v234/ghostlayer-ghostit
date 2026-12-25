@@ -11,7 +11,7 @@ capabilities:
   - {id: CAP-auth-tail, name: SSH failure source (T1110), status: tested, evidence: integration-tested, entry: agent/rust/src/auth_tail.rs, limits: "needs an auth log file; journald-only hosts have none"}
   - {id: CAP-windows-collector, name: Windows ETW collector, status: live, evidence: lab-verified, entry: windows-agent/src/etw_provider.cpp, limits: "one lab PC; no installer; no code signing; replay creates duplicate rows; 3 of 400 exits missing"}
   - {id: CAP-windows-sidecar-ack, name: Windows acknowledged delivery (WIN-07), status: live, evidence: lab-verified, entry: agent/winsidecar/src/lib.rs, limits: "at-least-once; duplicates stored under new ids"}
-  - {id: CAP-windows-loss-report, name: Windows telemetry-loss report to platform, status: not-built, evidence: implemented, entry: windows-agent/src/etw_provider.cpp, limits: "ETW counters only in collector.log"}
+  - {id: CAP-windows-loss-report, name: Windows telemetry-loss report to platform, status: tested, evidence: unit-tested, entry: windows-agent/src/loss_report.h, limits: "not yet run on the lab PC; no induced-loss proof; no dashboard panel"}
   - {id: CAP-gateway, name: Gateway mTLS ingest and replay window, status: live, evidence: lab-verified, entry: gateway/src/main.rs, limits: "dedupe is per-endpoint sequence, not event id"}
   - {id: CAP-pq-transport, name: Hybrid X25519MLKEM768 in TLS, status: live, evidence: lab-verified, entry: gateway/src/main.rs, limits: "lab claim only; no PQ certificates; pqcrypto/ crate unused"}
   - {id: CAP-broker-lanes, name: Redpanda lanes (storage, ransomware, archive, enricher), status: live, evidence: lab-verified, entry: lanes/, limits: "single node"}

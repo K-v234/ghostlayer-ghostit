@@ -114,8 +114,10 @@ items:
   test_command: host test + lab check
   acceptance: loss event visible in store after induced loss
   evidence_path: artifacts/acceptance/WI-DL-03/
-  status: open
+  status: partly-done
   blocked_by: live proof needs lab PC
+  note: 'Collector sends telemetry_loss (ETW EventsLost, RealTimeBuffersLost, queue drops) on the critical lane; unit-tested and cross-built. Open: induced-loss proof on the lab PC and a dashboard panel
+    (WI-DL-08).'
 - id: WI-DL-04
   phase: 2
   severity: critical
