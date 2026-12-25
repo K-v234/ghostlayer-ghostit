@@ -220,7 +220,10 @@ items:
   test_command: fault-injection tests per stage
   acceptance: no infinite retry; consumer continues
   evidence_path: artifacts/acceptance/WI-PL-02/
-  status: open
+  status: partly-done
+  note: 'Engine part done: an event whose analysis raises is counted (ghostit_detection_event_errors_total), written to a bounded quarantine file (GHOST_POISON_FILE, default $GHOST_STATE_DIR/poison_events.jsonl,
+    1000 lines) and skipped; the cycle and every other event continue. Fault-injection test detection/test_engine_isolation.py fails on the old code (TypeError aborts the cycle) and passes now; golden corpus
+    unchanged. Open: same for other stages (lanes, enricher, shipper), bounded retry with jitter, a replay command that keeps event ids.'
 - id: WI-PL-03
   phase: 3
   severity: high

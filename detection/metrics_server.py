@@ -57,6 +57,7 @@ def collect(engine):
     ck = ck if isinstance(ck, dict) else {}
     for k, h in _CK_KEYS:
         rows.append(("ghostit_detection_checkpoint_%s_total" % k, h, "counter", _num(ck.get(k, 0)) or 0))
+    rows.append(("ghostit_detection_event_errors_total", "Events whose analysis raised and were quarantined and skipped", "counter", _num(getattr(engine, "event_errors", 0)) or 0))
     return rows
 
 

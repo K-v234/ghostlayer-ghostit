@@ -487,6 +487,8 @@ class DetectionEngine:
         self.p_host      = pipeline_host
         self.p_port      = pipeline_port
         self.cycle_count = 0
+        self.event_errors = 0          # events whose analysis raised; counted, quarantined, skipped (WI-PL-02)
+        self._poison_logged = 0
         self.window_offset = 0
         self.last_offset = 0
         self.seen_ids = self._seed_seen_ids()
@@ -1351,6 +1353,26 @@ class DetectionEngine:
             _feed_cortex_host(e.get("host", "unknown"), "C19_kernel",
                                e.get("file", "")[:150])
 
+    _POISON_MAX_LINES = 1000
+
+    def _quarantine_event(self, e, ex) -> None:
+        """An event whose analysis raised is counted and written (id, type, error, clipped body) to a bounded file, then skipped."""
+        self.event_errors += 1
+        log.error("event analysis failed (event %s type %s): %s: %s", str(e.get("id", ""))[:64] if isinstance(e, dict) else "?",
+                  str(e.get("type", ""))[:32] if isinstance(e, dict) else "?", type(ex).__name__, str(ex)[:200])
+        try:
+            if self._poison_logged >= self._POISON_MAX_LINES:
+                return
+            path = os.environ.get("GHOST_POISON_FILE") or os.path.join(os.environ.get("GHOST_STATE_DIR") or "/var/lib/ghost", "poison_events.jsonl")
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            rec = {"at": time.time(), "error": f"{type(ex).__name__}: {str(ex)[:200]}",
+                   "event": json.dumps(e, default=str)[:2048] if isinstance(e, dict) else str(e)[:2048]}
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(rec) + "\n")
+            self._poison_logged += 1
+        except Exception as _ex_q:            # quarantine is best effort; never let it stop detection
+            log.warning("poison-event file not written: %s", _ex_q)
+
     def run_once(self) -> int:
         self.cycle_count += 1
         detections: list[Detection] = []
@@ -1362,7 +1384,10 @@ class DetectionEngine:
             log.debug(f"Analyzing {len(new_events)} new events")
             _IDENTITY.observe(new_events, time.time())
             for e in new_events:
-                self._analyze_event(e, detections)
+                try:
+                    self._analyze_event(e, detections)
+                except Exception as _ex_ev:      # WI-PL-02: one bad event must not abort the cycle or loop forever on retry
+                    self._quarantine_event(e, _ex_ev)
 
             by_pid: dict[tuple, list] = {}
             for e in new_events:
