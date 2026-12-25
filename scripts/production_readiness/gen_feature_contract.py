@@ -4,8 +4,11 @@
   gen_feature_contract.py --check  exit 1 if the committed document differs from the code (CI)"""
 import os, sys
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-sys.path.insert(0, os.path.join(ROOT, "detection"))
-from behavioral import features as F  # noqa: E402
+import importlib.util  # features.py needs only the standard library; load it by path so the package __init__ (numpy, sklearn) is not imported
+_spec = importlib.util.spec_from_file_location("ghost_features", os.path.join(ROOT, "detection", "behavioral", "features.py"))
+F = importlib.util.module_from_spec(_spec)
+sys.modules["ghost_features"] = F   # dataclasses look the module up by name
+_spec.loader.exec_module(F)
 
 DOC = os.path.join(ROOT, "docs", "production_readiness", "FEATURE_CONTRACT.md")
 
