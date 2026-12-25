@@ -362,7 +362,10 @@ items:
   test_command: dashboard tests
   acceptance: preview shows evidence, impact, rollback
   evidence_path: artifacts/acceptance/WI-GC-07/
-  status: open
+  status: done-unit-tested
+  note: 'gcrf/preview.py + `python3 -m gcrf.cli preview <recovery_id>`: read-only (writes, sends and probes nothing) explanation of a recorded recovery: evidence, impact and owner, signed capsule and risk
+    envelope, each action with whether it is executable and how it is undone, the verification plan and witness count, why a human must approve, and gaps. Tests in gcrf/test_gcrf.py (Preview) check nothing
+    is written. Not a what-if on a live resource (that would call adapter.observe, which can send probes); it explains what GCRF itself recorded, in simulation or awaiting approval.'
 - id: WI-CA-01
   phase: 5
   severity: high

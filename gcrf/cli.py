@@ -39,6 +39,7 @@ def main(argv=None):
     ev = sub.add_parser("incident-verdict"); ev.add_argument("tenant"); ev.add_argument("incident_id"); ev.add_argument("who"); ev.add_argument("verdict"); ev.add_argument("note", nargs="?", default="")
     lm = sub.add_parser("learn-measure"); lm.add_argument("--policy", default=""); lm.add_argument("--days", type=int, default=14)
     sub.add_parser("learn-report")
+    pv = sub.add_parser("preview"); pv.add_argument("recovery_id")
     iv = sub.add_parser("isolation-verdict"); iv.add_argument("outcome_id"); iv.add_argument("who"); iv.add_argument("verdict"); iv.add_argument("note", nargs="?", default="")
     ri = sub.add_parser("release-isolation"); ri.add_argument("tenant"); ri.add_argument("endpoint")
     args = ap.parse_args(argv)
@@ -94,6 +95,14 @@ def main(argv=None):
                 rows = cn.execute("SELECT extract(epoch FROM created_at) AS a, extract(epoch FROM GREATEST(updated_at, created_at)) AS b FROM incidents "
                                   "WHERE created_at > now() - make_interval(days => %s) ORDER BY created_at", (args.days,)).fetchall()
             print(_json.dumps([[float(r_["a"]), float(r_["b"])] for r_ in rows]))
+        elif args.cmd == "preview":
+            import ghostit_db
+            from . import preview as PV
+            try:
+                with ghostit_db.connect() as cn:
+                    print(PV.render(PV.preview(cn, args.recovery_id)))      # read-only
+            except PV.PreviewError as e:
+                sys.exit("refused: %s" % e)
         elif args.cmd == "explain":
             import ghostit_db
             from . import explain as X
