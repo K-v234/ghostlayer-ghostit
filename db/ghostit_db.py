@@ -52,13 +52,45 @@ def pool():
     return _pool
 
 
-def migrate(dsn_: str = None) -> list:
+# Two files already share the prefix 0008 and are applied in every existing database (in name order). That is the only duplicate allowed.
+LEGACY_DUPLICATE_PREFIXES = {"0008"}
+
+
+def check_prefixes(stems, legacy=LEGACY_DUPLICATE_PREFIXES):
+    """REL-12: a new migration must not reuse a number. Two branches that both add 0017_* would otherwise apply in name order,
+    silently, and differently from what either author tested. Raises RuntimeError naming the clash."""
+    seen = {}
+    for st in sorted(stems):
+        prefix = st.split("_", 1)[0]
+        if not prefix.isdigit():
+            raise RuntimeError("migration %s does not start with a number" % st)
+        if prefix in seen and prefix not in legacy:
+            raise RuntimeError("migrations %s and %s share the number %s: renumber the newer one" % (seen[prefix], st, prefix))
+        seen.setdefault(prefix, st)
+
+
+def _take_lock(c, wait_s):
+    """REL-11: wait for the migration lock, but not forever. A migrator that hangs on a stuck session now fails with a clear message."""
+    import time as _t
+    deadline = _t.monotonic() + wait_s
+    while True:
+        if c.execute("SELECT pg_try_advisory_lock(%s)", (_LOCK_KEY,)).fetchone()[0]:
+            return
+        if _t.monotonic() >= deadline:
+            raise RuntimeError("another session holds the migration lock (waited %ds); is a migration still running?" % wait_s)
+        _t.sleep(0.5)
+
+
+def migrate(dsn_: str = None, lock_wait_s: float = None) -> list:
     """Apply db/migrations/*.sql in order, each in one transaction. Returns the versions applied now.
     A migration that was already applied but has since been edited is an error."""
     files = sorted(MIGRATIONS_DIR.glob("*.sql"))
+    check_prefixes([f.stem for f in files])
     applied = []
+    if lock_wait_s is None:
+        lock_wait_s = float(os.environ.get("GHOST_MIGRATE_LOCK_WAIT_SEC", "120"))
     with psycopg.connect(dsn_ or dsn(), autocommit=True) as c:
-        c.execute("SELECT pg_advisory_lock(%s)", (_LOCK_KEY,))
+        _take_lock(c, lock_wait_s)
         try:
             c.execute("CREATE TABLE IF NOT EXISTS schema_migrations ("
                       "version text PRIMARY KEY, checksum text NOT NULL, "
