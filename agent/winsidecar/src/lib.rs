@@ -29,6 +29,11 @@ pub struct Stats {
     pub acked: u64,
     /// The collector asked for acknowledgements (sent `#HELLO`) and this side agreed.
     pub ack_mode: bool,
+    /// Outbox pushes that took 200 ms or more, and the longest push: a reader stuck in the outbox is the collector's send timeout.
+    pub slow_pushes: u64,
+    pub max_push_ms: u64,
+    /// Acknowledgements that could not be written (the collector was not reading).
+    pub ack_write_failures: u64,
 }
 
 /// Acknowledgement protocol (WIN-07), version 1. Every line below starts with `#`, which no event line does.
@@ -41,6 +46,10 @@ pub struct Stats {
 pub const HELLO: &str = "#HELLO";
 pub const READY_LINE: &str = "#READY v1\n";
 const ACK_EVERY: u64 = 512;
+/// A connection that has handled lines writes one status line to stderr this often (also while data keeps arriving).
+const STATS_EVERY: Duration = Duration::from_secs(10);
+/// A single outbox push this slow is counted and written to stderr.
+const SLOW_PUSH: Duration = Duration::from_millis(200);
 const TICK: Duration = Duration::from_millis(250);
 const ACK_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -264,7 +273,16 @@ fn push(outbox: &Outbox, ev: Value, st: &mut Stats, tracker: &mut AckTracker) {
         tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()),
         Ok(tokio::runtime::RuntimeFlavor::MultiThread)
     );
+    let t = Instant::now();
     let res = if multi { tokio::task::block_in_place(|| outbox.push_with(ev, critical)) } else { outbox.push_with(ev, critical) };
+    let took = t.elapsed();
+    st.max_push_ms = st.max_push_ms.max(took.as_millis() as u64);
+    if took >= SLOW_PUSH {
+        st.slow_pushes += 1;
+        if st.slow_pushes <= 5 || st.slow_pushes % 100 == 0 {
+            eprintln!("ghostit-winsidecar: slow outbox push: {} ms (slow pushes on this connection: {})", took.as_millis(), st.slow_pushes);
+        }
+    }
     match res {
         Ok(_) => st.accepted += 1,
         Err(e) => {
@@ -358,7 +376,18 @@ pub async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     let mut since_ack: u64 = 0;
     let mut tick = tokio::time::interval(TICK);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let opened = Instant::now();
+    let mut last_stats = Instant::now();
     loop {
+        if last_stats.elapsed() >= STATS_EVERY {
+            last_stats = Instant::now();
+            if tracker.acked() > 0 || st.accepted > 0 {
+                eprintln!(
+                    "ghostit-winsidecar: connection {} s: accepted={} acked={} failed={} invalid={} slow_pushes={} max_push_ms={} ack_write_failures={}",
+                    opened.elapsed().as_secs(), st.accepted, tracker.acked(), st.failed, st.invalid, st.slow_pushes, st.max_push_ms, st.ack_write_failures
+                );
+            }
+        }
         // Wait for data or the timer. fill_buf is cancellation safe; read_line below is only called once data is there.
         let wake = tokio::select! {
             biased;
@@ -475,6 +504,8 @@ async fn maybe_ack<W: AsyncWrite + Unpin>(
                 *since_ack = 0;
             } else {
                 st.ack_mode = false; // the collector is not reading: it will time out and replay
+                st.ack_write_failures += 1;
+                eprintln!("ghostit-winsidecar: could not write #ACK {n} within 1 s: the collector is not reading; acknowledgements stop on this connection");
             }
         }
     }
@@ -529,7 +560,8 @@ mod tests {
         let ob = Outbox::open(dir.path(), "win-test").unwrap();
         let data = b"some-api-key\n{\"ts\":1790000000000000000,\"type\":\"net_connect\",\"pid\":9,\"daddr\":\"10.0.0.1\",\"dport\":443}\n{\"type\":\"heartbeat\",\"ts\":2}\nbroken\n\n{\"ts\":1790000000000000001,\"type\":\"file_write\",\"priority\":\"critical\"}\n";
         let st = handle_conn(&data[..], &ob).await;
-        assert_eq!(st, Stats { accepted: 2, heartbeats: 1, invalid: 1, ..Default::default() });
+        // the longest push is a timing, not part of what is being checked
+        assert_eq!(Stats { max_push_ms: 0, ..st }, Stats { accepted: 2, heartbeats: 1, invalid: 1, ..Default::default() });
         assert_eq!(ob.len(), 2);
     }
 

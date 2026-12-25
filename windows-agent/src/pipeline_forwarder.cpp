@@ -340,6 +340,8 @@ PipelineForwarder::Sent PipelineForwarder::send_tracked(const std::string& json_
 {
     std::vector<std::string> pending;
     Sent result = Sent::No;
+    long long send_ms = 0;
+    std::string state;
     {
         // Counting a line and putting it on the wire must be one step, or the sidecar's count and ours drift apart.
         std::lock_guard<std::mutex> ak(ack_mutex_);
@@ -347,16 +349,21 @@ PipelineForwarder::Sent PipelineForwarder::send_tracked(const std::string& json_
         if (ack_mode_ && !window_.add(json_event, ghost_ack::AckWindow::Clock::now())) {
             return Sent::No;   // window full (sidecar slow): this one goes to disk, nothing is sent twice
         }
+        const auto t0 = std::chrono::steady_clock::now();
         if (tcp_send(json_event + "\n")) return Sent::Yes;
+        send_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
         if (ack_mode_) {
             // The connection is broken: everything not confirmed, including this event, goes to disk in order.
+            state = window_state_locked();
             pending = teardown_locked();
             result = Sent::Held;
         } else {
             connected_ = false;   // as before: the event is buffered by the caller and the heartbeat thread reconnects
         }
     }
-    std::cerr << "[GhostIT C9] Send failed — buffering to disk.\n";
+    std::cerr << "[GhostIT C9] Send failed after " << send_ms << " ms — buffering to disk. "
+              << (state.empty() ? std::string("(no acknowledgements on this connection)") : state)
+              << " unconfirmed_to_disk=" << pending.size() << "\n";
     spill(pending);
     return result;
 }
@@ -367,7 +374,43 @@ void PipelineForwarder::ack_loop()
     while (running_) {
         std::this_thread::sleep_for(std::chrono::milliseconds(ACK_POLL_MS));
         poll_acks();
+        log_delivery_stats();
     }
+}
+
+std::string PipelineForwarder::window_state_locked() const
+{
+    const auto now = std::chrono::steady_clock::now();
+    const long long since = last_ack_at_.time_since_epoch().count() == 0
+        ? -1 : std::chrono::duration_cast<std::chrono::milliseconds>(now - last_ack_at_).count();
+    return "window=" + std::to_string(window_.size()) + " sent=" + std::to_string(window_.sent()) + " acked=" + std::to_string(window_.acked())
+         + " oldest_ms=" + std::to_string(window_.oldest_age_ms(now)) + " since_ack_ms=" + std::to_string(since)
+         + " acks_seen=" + std::to_string(acks_seen_);
+}
+
+// One status line every 10 s while events wait for confirmation or sit in the offline buffer, and one every 5 minutes otherwise, so a
+// log shows how delivery behaves over time (backlog growing, acknowledgements stopping) without a line per event.
+void PipelineForwarder::log_delivery_stats()
+{
+    const auto now = std::chrono::steady_clock::now();
+    const bool first = last_stats_at_.time_since_epoch().count() == 0;
+    const auto age = std::chrono::duration_cast<std::chrono::seconds>(now - last_stats_at_).count();
+    if (!first && age < 10) return;
+    std::string state;
+    bool busy = false;
+    {
+        std::lock_guard<std::mutex> ak(ack_mutex_);
+        busy = connected_ && ack_mode_ && window_.size() > 0;
+        state = connected_ ? (ack_mode_ ? window_state_locked() : std::string("connected, no acknowledgements")) : std::string("not connected");
+    }
+    std::error_code ec;
+    const std::string work = std::string(OFFLINE_BUFFER_PATH) + ".flush";
+    const auto main_kb = fs::exists(OFFLINE_BUFFER_PATH, ec) ? fs::file_size(OFFLINE_BUFFER_PATH, ec) / 1024 : 0;
+    const auto work_kb = fs::exists(work, ec) ? fs::file_size(work, ec) / 1024 : 0;
+    busy = busy || main_kb > 0 || work_kb > 0;
+    if (!first && !busy && age < 300) return;
+    last_stats_at_ = now;
+    std::cout << "[GhostIT C9] delivery: " << state << " buffer_kb=" << main_kb << " flush_kb=" << work_kb << "\n";
 }
 
 void PipelineForwarder::poll_acks()
@@ -403,15 +446,22 @@ void PipelineForwarder::poll_acks()
             rx_split_.feed(b, static_cast<size_t>(n), lines);
             for (const auto& l : lines) {
                 uint64_t k = 0;
-                if (ghost_ack::parse_ack(l, k)) window_.ack(k);
+                if (ghost_ack::parse_ack(l, k)) {
+                    window_.ack(k);
+                    last_ack_at_ = std::chrono::steady_clock::now();
+                    ++acks_seen_;
+                }
             }
         }
         if (!dead && window_.overdue(ghost_ack::AckWindow::Clock::now(), std::chrono::milliseconds(ACK_TIMEOUT_MS))) {
             dead = true;
             std::cerr << "[GhostIT C9] sidecar has not confirmed events for " << ACK_TIMEOUT_MS / 1000
-                      << " s — reconnecting and replaying.\n";
+                      << " s — reconnecting and replaying. " << window_state_locked() << "\n";
         }
-        if (dead) pending = teardown_locked();
+        if (dead) {
+            if (window_.size() > 0) std::cerr << "[GhostIT C9] connection closed with " << window_.size() << " unconfirmed event(s): " << window_state_locked() << "\n";
+            pending = teardown_locked();
+        }
     }
     spill(pending);
 }
@@ -613,7 +663,12 @@ void PipelineForwarder::flush_offline_buffer()
     std::ifstream ifs(work_path);
     if (!ifs.is_open()) return;
 
-    std::cout << "[GhostIT C9] Flushing offline buffer → pipeline…\n";
+    const auto flush_start = std::chrono::steady_clock::now();
+    {
+        std::error_code ec2;
+        std::cout << "[GhostIT C9] Flushing offline buffer → pipeline… (" << fs::file_size(work_path, ec2) / 1024 << " KB)\n";
+    }
+    std::string stop_reason;
     std::vector<std::string> rest;   // lines the connection could not take
     std::string line;
     size_t sent_count = 0;
@@ -623,13 +678,17 @@ void PipelineForwarder::flush_offline_buffer()
         if (!stopped) {
             Sent r = Sent::No;
             for (int attempt = 0; attempt < 50 && is_connected(); ++attempt) {
-                if (!wait_for_window_room()) break;
+                if (!wait_for_window_room()) {
+                    stop_reason = is_connected() ? "the delivery window did not drain (sidecar not acknowledging)" : "connection lost while waiting for window room";
+                    break;
+                }
                 r = send_tracked(line);
                 if (r != Sent::No) break;
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
             if (r == Sent::Yes) { ++sent_count; continue; }
-            if (r == Sent::Held) { ++sent_count; stopped = true; continue; }   // the line itself is already back in the buffer
+            if (r == Sent::Held) { ++sent_count; stopped = true; stop_reason = "send failed (see the line above)"; continue; }   // the line itself is already back in the buffer
+            if (stop_reason.empty()) stop_reason = is_connected() ? "no room in the delivery window" : "not connected";
             stopped = true;
         }
         rest.push_back(line);
@@ -639,7 +698,8 @@ void PipelineForwarder::flush_offline_buffer()
     std::error_code ec;
     if (rest.empty()) {
         fs::remove(work_path, ec);
-        std::cout << "[GhostIT C9] Offline buffer flushed: " << sent_count << " events sent.\n";
+        std::cout << "[GhostIT C9] Offline buffer flushed: " << sent_count << " events sent in "
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - flush_start).count() << " ms.\n";
     } else {
         const std::string tmp = work_path + ".tmp";
         {
@@ -647,7 +707,9 @@ void PipelineForwarder::flush_offline_buffer()
             for (const auto& l : rest) ofs << l << "\n";
         }
         fs::rename(tmp, work_path, ec);   // replaces the old .flush file
-        std::cerr << "[GhostIT C9] Partial flush: " << sent_count << " sent, " << rest.size() << " kept for the next attempt.\n";
+        std::cerr << "[GhostIT C9] Partial flush: " << sent_count << " sent, " << rest.size() << " kept for the next attempt. reason: "
+                  << stop_reason << "; took "
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - flush_start).count() << " ms\n";
     }
 }
 

@@ -108,6 +108,12 @@ public:
         return !q_.empty() && now - q_.front().at > timeout;
     }
 
+    // How long the oldest unacknowledged line has been waiting (0 when nothing is waiting). For the log.
+    long long oldest_age_ms(Clock::time_point now) const
+    {
+        return q_.empty() ? 0 : std::chrono::duration_cast<std::chrono::milliseconds>(now - q_.front().at).count();
+    }
+
     // Everything not acknowledged, oldest first, and the window is emptied.
     std::vector<std::string> take_all()
     {

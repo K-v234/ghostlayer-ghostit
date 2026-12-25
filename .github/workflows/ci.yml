@@ -85,6 +85,7 @@ jobs:
         run: |
           g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_account_cache.cpp windows-agent/src/account_cache.cpp -o /tmp/t_account && /tmp/t_account
           g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_ack_window.cpp -o /tmp/t_ack && /tmp/t_ack
+          g++ -std=c++17 -Wall -Wextra -pthread -I windows-agent/src windows-agent/tests/test_file_log.cpp -o /tmp/t_log && /tmp/t_log
 
   windows-ack-protocol:
     # WIN-07: the collector's real protocol code against the real sidecar, with the sidecar killed (kill -9) in the middle of a stream.

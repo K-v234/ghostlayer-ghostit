@@ -96,9 +96,8 @@ async fn real() -> Result<(), String> {
         let key = key.clone();
         tokio::spawn(async move {
             let st = winsidecar::handle_conn_duplex_keyed(sock, &ob, key.as_deref()).await;
-            if st.oversize || st.invalid > 0 || st.failed > 0 || st.unauthenticated {
-                eprintln!("ghostit-winsidecar: connection closed: {st:?}");
-            }
+            // Every close is logged: a collector that keeps reconnecting is the first sign of trouble.
+            eprintln!("ghostit-winsidecar: connection closed: {st:?}");
             drop(permit);
         });
     }
