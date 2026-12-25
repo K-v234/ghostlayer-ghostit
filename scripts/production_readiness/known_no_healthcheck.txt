@@ -1,5 +1,2 @@
 # service  reason it has no healthcheck yet. A NEW service must get a healthcheck or an entry here with a real reason.
-# Every line below is open work under WI-PL-04, not an accepted state.
-objstore open: WI-PL-04 (no probe written yet)
-siem-exporter open: WI-PL-04 (no probe written yet)
-tempo open: WI-PL-04 (no probe written yet)
+tempo the grafana/tempo image has no shell, wget or curl, so no in-container probe is possible; readiness is GET :3200/ready from outside (Prometheus blackbox or a host check). Open: WI-PL-04 external probe.
