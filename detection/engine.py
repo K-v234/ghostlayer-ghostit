@@ -711,6 +711,646 @@ class DetectionEngine:
         data   = api_get(f"{self.api}/events?limit=2000&offset={offset}&min_score=0")
         return data.get("events", [])
 
+    def _analyze_event(self, e: dict, detections: list) -> None:
+        """Stage: every per-event detector for ONE event, appending to `detections` (WI-PL-01: extracted unchanged from run_once)."""
+        # Update PID->comm cache for process-chain resolution.
+        # Every event teaches the cache its own PID's current name,
+        # so future children can resolve this event's PID as a parent.
+        e_pid = e.get("pid", 0)
+        _CX.event = e
+        e_comm = e.get("comm", "")
+        if e_pid and e_comm:
+            if len(self._pid_comm_cache) >= self._PID_CACHE_MAX:
+                # Evict oldest ~10% when full (simple FIFO via dict order)
+                for k in list(self._pid_comm_cache.keys())[:self._PID_CACHE_MAX // 10]:
+                    del self._pid_comm_cache[k]
+            self._pid_comm_cache[_scope(e) + (e_pid,)] = e_comm
+
+        d = check_event(e)
+        if d:
+            detections.append(d)
+
+        # C14 process-chain: resolve this event's parent comm from
+        # the cache, then check if parent->child matches a known
+        # suspicious chain (wmic->powershell, word->powershell, etc).
+        e_ppid = e.get("ppid", 0)
+        parent_comm = self._pid_comm_cache.get(_scope(e) + (e_ppid,), "")
+        if parent_comm and e_comm:
+            try:
+                chain_alert = self._lolbin.check_process_chain(parent_comm, e_comm)
+            except Exception as _ex_lb:
+                log.error(f"LOLBin chain detector crashed: {_ex_lb}")
+                chain_alert = None
+            if chain_alert:
+                detections.append(Detection(
+                    rule_id     = "C14_LOLBIN_CHAIN",
+                    severity    = chain_alert.severity,
+                    title       = f"Suspicious process chain: {chain_alert.technique}",
+                    description = f"{parent_comm} -> {e_comm} matches known attack pattern",
+                    confidence  = lolbin_confidence(chain_alert.severity),
+                    evidence    = [e],
+                ))
+                _feed_cortex(e_pid, "C14_lolbin", f"chain:{parent_comm}->{e_comm}")
+        # C2: Behavioral AI
+        # Feed every raw event score to Adaptive Threshold
+        # Calibration, regardless of whether any pillar fires --
+        # calibration needs the full baseline distribution, not
+        # just the already-flagged tail.
+        if e.get("score") is not None:
+            _observe_threshold("C2_behavioral", e.get("score"))
+        # Behavioral DNA: observe this event to build/reinforce
+        # the comm's trusted profile, AND check if this specific
+        # instance's lineage is consistent with that profile --
+        # masquerading detection independent of process name.
+        if e_comm and parent_comm:
+            _check_and_observe_dna(e_comm, parent_comm, e.get("type", ""), e.get("file", ""))
+        b = self._behavioral.process_event(e)
+        if b:
+            detections.append(Detection(
+                rule_id     = "BAI001",
+                severity    = b.severity,
+                title       = f"Behavioral anomaly: {b.rationale}",
+                description = f"Behavioral AI detected anomaly — score={b.score:.2f}",
+                confidence  = int(b.score * 100),
+                detection_method = "ml_isolation_forest",
+                evidence    = [e],
+            ))
+            _feed_cortex(e_pid, "C2_behavioral", b.rationale)
+        # Cortex: even when C2 does NOT cross its own threshold,
+        # still feed a light-weight signal if the raw event score
+        # is meaningfully elevated -- this is what lets genuinely
+        # sub-threshold behavioral drift still contribute to
+        # cross-pillar fusion instead of being discarded entirely.
+        elif e.get("score", 0) >= 40:
+            _feed_cortex(e_pid, "C2_behavioral", f"elevated_event_score:{e.get('score')}")
+        # C15: Ransomware EMA
+        r = self._ransomware.process_event(e)
+        if r:
+            r_confidence = min(100, int(r.z_score * 20))
+            detections.append(Detection(
+                rule_id     = f"C15_{r.trigger}",
+                severity    = r.severity.lower() if r.severity != "CRITICAL" else "critical",
+                title       = f"Ransomware EMA: {r.trigger}",
+                description = f"Ransomware behaviour detected — z_score={r.z_score:.1f}",
+                confidence  = r_confidence,
+                detection_method = "statistical_ema",
+                evidence    = [e],
+            ))
+            _feed_cortex(e_pid, "C15_ransomware", f"{r.trigger}:z={r.z_score:.1f}")
+            _feed_temporal_memory(e.get("host","unknown"), e.get("comm","unknown"), e.get("file","") or "unknown", "C15_ransomware", r.trigger)
+            _observe_threshold("C15_ransomware", r_confidence)
+        else:
+            _observe_threshold("C15_ransomware", 0)
+        # C14: LOLBin
+
+        # C10: Identity Intelligence
+
+        try:
+            pth = self._identity.check_pass_the_hash(e)
+        except Exception as _ex_id:
+            log.error(f"Identity PtH detector crashed: {_ex_id}")
+            pth = None
+
+        if pth:
+
+            _id_confidence = 90 if pth.severity == "critical" else 75
+
+            detections.append(Detection(
+
+                rule_id     = "C10_IDENTITY",
+
+                severity    = pth.severity,
+
+                title       = f"Identity: {pth.technique}",
+
+                description = pth.detail,
+
+                confidence  = _id_confidence,
+
+                evidence    = [e],
+
+            ))
+
+            _feed_cortex(e_pid, "C10_identity", pth.technique)
+
+            _observe_threshold("C10_identity", _id_confidence)
+
+        else:
+
+            _observe_threshold("C10_identity", 0)
+
+        try:
+            travel = self._identity.check_impossible_travel(e)
+        except Exception as _ex_tv:
+            log.error(f"Identity impossible-travel detector crashed: {_ex_tv}")
+            travel = None
+
+        if travel:
+
+            _travel_confidence = 90 if travel.severity == "critical" else 75
+
+            detections.append(Detection(
+
+                rule_id     = "C10_IDENTITY_TRAVEL",
+
+                severity    = travel.severity,
+
+                title       = f"Identity: {travel.technique}",
+
+                description = travel.detail,
+
+                confidence  = _travel_confidence,
+
+                evidence    = [e],
+
+            ))
+
+            _feed_cortex(e_pid, "C10_identity", travel.technique)
+
+            _observe_threshold("C10_identity_travel", _travel_confidence)
+
+        else:
+
+            _observe_threshold("C10_identity_travel", 0)
+
+        # MITRE gap coverage — 7 previously-unwired technique
+
+        # detectors (T1027/T1070/T1059/T1055/T1547/T1003/T1490).
+
+        # Two others (T1105 ingress-tool-transfer, T1110 brute
+
+        # force) need fields/state not currently captured on a
+
+        # single event (url field, cross-event failure counting)
+
+        # -- genuinely deferred, not silently skipped.
+
+
+        _mitre_confidence = {"critical": 95, "high": 80, "medium": 60}
+        _cmdline = f"{e_comm} {e.get('args', '') or ''}"
+        _mg_check_fns = [
+            lambda: check_t1027_obfuscated_execution(e_comm, e.get("args", "") or ""),
+            lambda: check_t1070_indicator_removal(_cmdline),
+            lambda: check_t1059_command_interpreter_abuse(_cmdline),
+            lambda: check_t1055_process_injection(_cmdline),
+            lambda: check_t1547_persistence(e.get("file", "") or ""),
+            lambda: check_t1003_credential_dumping(_cmdline, e_comm),
+            lambda: check_t1490_inhibit_recovery(_cmdline),
+        ]
+        _mg_checks = []
+        for _mg_fn in _mg_check_fns:
+            try:
+                _mg_checks.append(_mg_fn())
+            except Exception as _mg_ex:
+                log.error(f"MITRE gap detector crashed, skipping just that technique: {_mg_ex}")
+                _mg_checks.append(None)
+        for _mg in _mg_checks:
+            if _mg:
+                _mg_conf = _mitre_confidence.get(_mg.severity, 60)
+
+                detections.append(Detection(
+
+                    rule_id     = f"MITRE_{_mg.technique_id}",
+
+                    severity    = _mg.severity,
+
+                    title       = f"{_mg.technique_id}: {_mg.technique_name}",
+
+                    description = _mg.reason,
+
+                    confidence  = _mg_conf,
+
+                    evidence    = [e],
+
+                ))
+
+                _feed_cortex(e_pid, f"mitre_{_mg.technique_id}", _mg.reason[:100])
+
+                _observe_threshold(f"mitre_{_mg.technique_id}", _mg_conf)
+
+        # C9-lite: Memory/Exploit unified scorer
+
+        try:
+            mx = self._memory_exploit.check_event(e)
+        except Exception as _ex_mx:
+            log.error(f"MemoryExploit detector crashed: {_ex_mx}")
+            mx = None
+
+        if mx:
+
+            _mx_confidence = 60 if mx.is_jit else 85
+
+            detections.append(Detection(
+
+                rule_id     = "C9_MEMORY_EXPLOIT",
+
+                severity    = mx.severity,
+
+                title       = f"Suspicious executable-memory activity: {mx.comm}",
+
+                description = f"pid {mx.pid} ({mx.comm}) triggered {mx.count} exec-memory events in window -- {mx.reason}",
+
+                confidence  = _mx_confidence,
+
+                evidence    = [e],
+
+            ))
+
+            _feed_cortex(e_pid, "C9_memory_exploit", f"exec_mem_events:{mx.count}")
+
+            _observe_threshold("C9_memory_exploit", _mx_confidence)
+
+        else:
+
+            _observe_threshold("C9_memory_exploit", 0)
+
+        # C14: DoH C2 detection -- only checking known DoH
+
+        # resolvers (Check 2: connection-frequency abuse). Checks
+
+        # 1 and 3 need a bytes_out/payload-size field that isn't
+
+        # captured on any event yet -- calling analyze() on a
+
+        # non-whitelisted dst_ip would spuriously fire Check 1
+
+        # (its bytes_out<1024 condition defaults to always-true
+
+        # with no real payload data), so deliberately gated to
+
+        # only the resolvers where Check 2 is the sole reachable,
+
+        # honest path.
+
+        _daddr = e.get("daddr") or ""
+
+        if _daddr in DOH_WHITELIST:
+
+            _flow = NetworkFlow(
+
+                src_ip=e.get("source_ip", "") or "",
+
+                dst_ip=_daddr,
+
+                dst_port=int(e.get("dport", 0) or 0),
+
+            )
+
+            try:
+                doh = self._doh.analyze(_flow)
+            except Exception as _ex_doh:
+                log.error(f"DoH detector crashed: {_ex_doh}")
+                doh = None
+
+            if doh:
+
+                _doh_confidence = int(doh.score * 100)
+
+                detections.append(Detection(
+
+                    rule_id     = "C14_DOH",
+
+                    severity    = doh.severity.lower(),
+
+                    title       = f"DoH C2 indicator: {doh.dst_ip}",
+
+                    description = doh.reason,
+
+                    confidence  = _doh_confidence,
+
+                    evidence    = [e],
+
+                ))
+
+                _feed_cortex(e_pid, "C14_doh", doh.reason[:100])
+
+                _observe_threshold("C14_doh", _doh_confidence)
+
+            else:
+
+                _observe_threshold("C14_doh", 0)
+
+        # C14: DNS DGA/tunneling analysis -- only on real
+
+        # dns_query events (added this morning: sendmsg-based
+
+        # capture, since sendto never fires for connected UDP
+
+        # sockets that most real resolvers use).
+
+        if e.get("type") == "dns_query" and e.get("file"):
+
+            try:
+                dns_alert = self._dns.analyze_query(e.get("file", ""))
+            except Exception as _ex_dns:
+                log.error(f"DNS detector crashed: {_ex_dns}")
+                dns_alert = None
+
+            if dns_alert:
+
+                _dns_confidence = int(dns_alert.score * 100)
+
+                detections.append(Detection(
+
+                    rule_id     = "C14_DNS",
+
+                    severity    = dns_alert.severity.lower(),
+
+                    title       = f"DNS threat: {dns_alert.domain}",
+
+                    description = dns_alert.reason,
+
+                    confidence  = _dns_confidence,
+
+                    evidence    = [e],
+
+                ))
+
+                _feed_cortex(e_pid, "C14_dns", dns_alert.reason[:100])
+
+                _observe_threshold("C14_dns", _dns_confidence)
+
+            else:
+
+                _observe_threshold("C14_dns", 0)
+
+        # MITRE T1110 Brute Force -- real data source: auth_watcher.py
+
+        # (new this session) tails /var/log/auth.log for real failed
+
+        # SSH logins and forwards them as type=auth_failure events.
+
+        if e.get("type") == "auth_failure":
+
+            _src_ip = e.get("daddr") or "unknown"
+
+            _now_t = time.time()
+
+            _hist = self._t1110_failures.setdefault((_scope(e)[:2]) + (_src_ip,), [])
+
+            _hist.append(_now_t)
+
+            _hist[:] = [t for t in _hist if _now_t - t <= T1110_WINDOW_SEC]
+
+            _bf = check_t1110_brute_force(len(_hist), T1110_WINDOW_SEC)
+
+            if _bf:
+
+                _bf_conf = _mitre_confidence.get(_bf.severity, 60)
+
+                detections.append(Detection(
+
+                    rule_id     = f"MITRE_{_bf.technique_id}",
+
+                    severity    = _bf.severity,
+
+                    title       = f"{_bf.technique_id}: {_bf.technique_name}",
+
+                    description = f"{_bf.reason} (source: {_src_ip})",
+
+                    confidence  = _bf_conf,
+
+                    evidence    = [e],
+
+                ))
+
+                _feed_cortex(e_pid, f"mitre_{_bf.technique_id}", _bf.reason[:100])
+
+                _observe_threshold(f"mitre_{_bf.technique_id}", _bf_conf)
+
+                _hist.clear()  # reset window after firing, avoid re-alerting every subsequent event
+
+            else:
+
+                _observe_threshold("mitre_T1110", 0)
+
+
+        # MITRE T1105 Ingress Tool Transfer -- doesn't need
+
+        # new capture: check_t1105_ingress_tool_transfer()
+
+        # takes a url param but never actually uses it in its
+
+        # own logic (confirmed by reading the function) --
+
+        # only needs comm (curl/wget) and dest_path, both
+
+        # derivable from existing process_exec args. url
+
+        # left empty since it's genuinely unused downstream.
+
+        if e.get("type") in ("exec", "process_exec") and e.get("comm") in ("curl", "wget"):
+
+            try:
+
+                _t1105_args = e.get("args", "") or ""
+
+                _t1105_tokens = _t1105_args.split()
+
+                _t1105_dest = ""
+
+                for _i, _tok in enumerate(_t1105_tokens):
+
+                    if _tok in ("-o", "-O", "--output") and _i + 1 < len(_t1105_tokens):
+
+                        _t1105_dest = _t1105_tokens[_i + 1]
+
+                        break
+
+                _t1105 = check_t1105_ingress_tool_transfer(e.get("comm", ""), "", _t1105_dest)
+
+            except Exception as _ex_t1105:
+
+                log.error(f"T1105 detector crashed: {_ex_t1105}")
+
+                _t1105 = None
+
+            if _t1105:
+
+                _t1105_conf = _mitre_confidence.get(_t1105.severity, 60)
+
+                detections.append(Detection(
+
+                    rule_id     = f"MITRE_{_t1105.technique_id}",
+
+                    severity    = _t1105.severity,
+
+                    title       = f"{_t1105.technique_id}: {_t1105.technique_name}",
+
+                    description = _t1105.reason,
+
+                    confidence  = _t1105_conf,
+
+                    evidence    = [e],
+
+                ))
+
+                _feed_cortex(e_pid, f"mitre_{_t1105.technique_id}", _t1105.reason[:100])
+
+                _observe_threshold(f"mitre_{_t1105.technique_id}", _t1105_conf)
+
+            else:
+
+                _observe_threshold("mitre_T1105", 0)
+
+        # C14: JA4+ TLS fingerprinting -- real data source:
+
+        # eBPF captures the raw TLS ClientHello (both sendmsg
+
+        # and sendto paths, different TLS libraries use
+
+        # different syscalls -- confirmed via real strace).
+
+        # Only the known-C2-hash check is wired; the
+
+        # DoH-resolver check was found to be a guaranteed
+
+        # false-positive flood on all HTTPS traffic and
+
+        # disabled at the detector level (see
+
+        # ja4_fingerprinter.py's own comment).
+
+        if e.get("type") == "tls_client_hello" and e.get("file"):
+
+            try:
+
+                _hello_bytes = bytes.fromhex(e.get("file", ""))
+
+                _flow = TLSFlow(
+
+                    src_ip=e.get("source_ip", "") or "",
+
+                    dst_ip=e.get("daddr", "") or "",
+
+                    dst_port=int(e.get("dport", 0) or 0),
+
+                    client_hello=_hello_bytes,
+
+                )
+
+                ja4_alert = self._ja4.analyze(_flow)
+
+            except Exception as _ex_ja4:
+
+                log.error(f"JA4 detector crashed: {_ex_ja4}")
+
+                ja4_alert = None
+
+            if ja4_alert:
+
+                _ja4_conf = 95 if ja4_alert.severity == "CRITICAL" else 75
+
+                detections.append(Detection(
+
+                    rule_id     = "C14_JA4",
+
+                    severity    = ja4_alert.severity.lower(),
+
+                    title       = f"JA4+ C2 fingerprint: {ja4_alert.ja4_hash}",
+
+                    description = ja4_alert.reason,
+
+                    confidence  = _ja4_conf,
+
+                    evidence    = [e],
+
+                ))
+
+                _feed_cortex(e_pid, "C14_ja4", ja4_alert.reason[:100])
+
+                _observe_threshold("C14_ja4", _ja4_conf)
+
+            else:
+
+                _observe_threshold("C14_ja4", 0)
+
+
+        try:
+            l = self._lolbin.check_event(e)
+        except Exception as _ex_lb2:
+            log.error(f"LOLBin event detector crashed: {_ex_lb2}")
+            l = None
+        if l:
+            detections.append(Detection(
+                rule_id     = "C14_LOLBIN",
+                severity    = l.severity,
+                title       = f"LOLBin: {l.technique}",
+                description = f"Living-off-the-land binary abuse detected",
+                confidence  = lolbin_confidence(l.severity),
+                evidence    = [e],
+            ))
+            _feed_cortex(e_pid, "C14_lolbin", l.technique)
+            _observe_threshold("C14_lolbin", lolbin_confidence(l.severity))
+        else:
+            _observe_threshold("C14_lolbin", 0)
+        # C20: Insider Threat / Bulk Exfiltration
+        xf = self._exfil.check_event(e) if self._exfil is not None else None
+        if xf:
+            detections.append(Detection(
+                rule_id     = "C20_EXFILTRATION",
+                severity    = xf.severity,
+                title       = f"Bulk file access: {xf.distinct_files} distinct files in {xf.window_sec}s",
+                description = f"Process {xf.comm} (pid {xf.pid}) accessed {xf.distinct_files} distinct files rapidly -- possible data staging/exfiltration",
+                confidence  = 90 if xf.severity == "critical" else 75,
+                evidence    = [e],
+            ))
+            _feed_cortex(e_pid, "C20_exfiltration", f"bulk_access:{xf.distinct_files}_files")
+            _observe_threshold("C20_exfiltration", 90 if xf.severity == "critical" else 75)
+        else:
+            _observe_threshold("C20_exfiltration", 0)
+        # C21: internal fan-out (one process, many private hosts on remote-admin ports)
+        try:
+            fo = self._fanout.check_event(e) if self._fanout is not None else None
+        except Exception as _ex_fo:
+            log.error(f"Internal fan-out detector crashed: {_ex_fo}")
+            fo = None
+        if fo:
+            detections.append(Detection(
+                rule_id     = "C21_INTERNAL_FANOUT",
+                severity    = fo.severity,
+                title       = f"Internal fan-out: {fo.peers} private hosts on admin ports in {fo.window_sec}s",
+                description = f"Internal fan-out: process {fo.comm} (pid {fo.pid}) connected to {fo.peers} distinct private hosts on ports {fo.ports} ({', '.join(fo.sample)}) -- possible lateral movement",
+                confidence  = 55 if fo.severity == "medium" else 80,
+                evidence    = [e],
+            ))
+        # C15 (event-based): mass write-then-rename-with-new-extension from endpoint file events
+        try:
+            rw = self._ransom_events.check_event(e) if self._ransom_events is not None else None
+        except Exception as _ex_rw:
+            log.error(f"Event ransomware detector crashed: {_ex_rw}")
+            rw = None
+        if rw:
+            detections.append(Detection(
+                rule_id     = "C15_EVT_RANSOMWARE",
+                severity    = rw.severity,
+                title       = f"Ransomware pattern: {rw.files} files renamed with a new extension in {rw.window_sec}s",
+                description = f"Process {rw.comm} (pid {rw.pid}) wrote and renamed {rw.files} files (known ransom extension: {rw.known_extension}, appended extension: {rw.appended_extension}) -- mass encryption pattern, e.g. {rw.sample_files[0] if rw.sample_files else ''}",
+                confidence  = 95,
+                evidence    = [e],
+            ))
+            _feed_cortex(e_pid, "C15_event_ransomware", f"mass_rename:{rw.files}_files")
+        if d:
+            _observe_threshold(f"rule_{d.rule_id}", d.confidence)
+        # C19: LKRG kernel integrity violations
+        if e.get("type") == "kernel_integrity" and e.get("score", 0) >= 80:
+            detections.append(Detection(
+                rule_id     = "C19_LKRG_INTEGRITY",
+                severity    = "critical",
+                title       = "Kernel integrity violation detected",
+                description = f"LKRG flagged a real kernel/process integrity concern: {e.get('file', '')[:120]}",
+                confidence  = 90,
+                evidence    = [e],
+            ))
+            # C19 feeds Cortex as a HOST-level entity, not PID
+            # -- kernel integrity violations aren't tied to one
+            # process, they compromise the whole machine's
+            # trustworthiness. Every process running on a host
+            # with a kernel integrity violation should
+            # genuinely be treated with elevated suspicion.
+            _feed_cortex_host(e.get("host", "unknown"), "C19_kernel",
+                               e.get("file", "")[:150])
+
     def run_once(self) -> int:
         self.cycle_count += 1
         detections: list[Detection] = []
@@ -722,643 +1362,7 @@ class DetectionEngine:
             log.debug(f"Analyzing {len(new_events)} new events")
             _IDENTITY.observe(new_events, time.time())
             for e in new_events:
-                # Update PID->comm cache for process-chain resolution.
-                # Every event teaches the cache its own PID's current name,
-                # so future children can resolve this event's PID as a parent.
-                e_pid = e.get("pid", 0)
-                _CX.event = e
-                e_comm = e.get("comm", "")
-                if e_pid and e_comm:
-                    if len(self._pid_comm_cache) >= self._PID_CACHE_MAX:
-                        # Evict oldest ~10% when full (simple FIFO via dict order)
-                        for k in list(self._pid_comm_cache.keys())[:self._PID_CACHE_MAX // 10]:
-                            del self._pid_comm_cache[k]
-                    self._pid_comm_cache[_scope(e) + (e_pid,)] = e_comm
-
-                d = check_event(e)
-                if d:
-                    detections.append(d)
-
-                # C14 process-chain: resolve this event's parent comm from
-                # the cache, then check if parent->child matches a known
-                # suspicious chain (wmic->powershell, word->powershell, etc).
-                e_ppid = e.get("ppid", 0)
-                parent_comm = self._pid_comm_cache.get(_scope(e) + (e_ppid,), "")
-                if parent_comm and e_comm:
-                    try:
-                        chain_alert = self._lolbin.check_process_chain(parent_comm, e_comm)
-                    except Exception as _ex_lb:
-                        log.error(f"LOLBin chain detector crashed: {_ex_lb}")
-                        chain_alert = None
-                    if chain_alert:
-                        detections.append(Detection(
-                            rule_id     = "C14_LOLBIN_CHAIN",
-                            severity    = chain_alert.severity,
-                            title       = f"Suspicious process chain: {chain_alert.technique}",
-                            description = f"{parent_comm} -> {e_comm} matches known attack pattern",
-                            confidence  = lolbin_confidence(chain_alert.severity),
-                            evidence    = [e],
-                        ))
-                        _feed_cortex(e_pid, "C14_lolbin", f"chain:{parent_comm}->{e_comm}")
-                # C2: Behavioral AI
-                # Feed every raw event score to Adaptive Threshold
-                # Calibration, regardless of whether any pillar fires --
-                # calibration needs the full baseline distribution, not
-                # just the already-flagged tail.
-                if e.get("score") is not None:
-                    _observe_threshold("C2_behavioral", e.get("score"))
-                # Behavioral DNA: observe this event to build/reinforce
-                # the comm's trusted profile, AND check if this specific
-                # instance's lineage is consistent with that profile --
-                # masquerading detection independent of process name.
-                if e_comm and parent_comm:
-                    _check_and_observe_dna(e_comm, parent_comm, e.get("type", ""), e.get("file", ""))
-                b = self._behavioral.process_event(e)
-                if b:
-                    detections.append(Detection(
-                        rule_id     = "BAI001",
-                        severity    = b.severity,
-                        title       = f"Behavioral anomaly: {b.rationale}",
-                        description = f"Behavioral AI detected anomaly — score={b.score:.2f}",
-                        confidence  = int(b.score * 100),
-                        detection_method = "ml_isolation_forest",
-                        evidence    = [e],
-                    ))
-                    _feed_cortex(e_pid, "C2_behavioral", b.rationale)
-                # Cortex: even when C2 does NOT cross its own threshold,
-                # still feed a light-weight signal if the raw event score
-                # is meaningfully elevated -- this is what lets genuinely
-                # sub-threshold behavioral drift still contribute to
-                # cross-pillar fusion instead of being discarded entirely.
-                elif e.get("score", 0) >= 40:
-                    _feed_cortex(e_pid, "C2_behavioral", f"elevated_event_score:{e.get('score')}")
-                # C15: Ransomware EMA
-                r = self._ransomware.process_event(e)
-                if r:
-                    r_confidence = min(100, int(r.z_score * 20))
-                    detections.append(Detection(
-                        rule_id     = f"C15_{r.trigger}",
-                        severity    = r.severity.lower() if r.severity != "CRITICAL" else "critical",
-                        title       = f"Ransomware EMA: {r.trigger}",
-                        description = f"Ransomware behaviour detected — z_score={r.z_score:.1f}",
-                        confidence  = r_confidence,
-                        detection_method = "statistical_ema",
-                        evidence    = [e],
-                    ))
-                    _feed_cortex(e_pid, "C15_ransomware", f"{r.trigger}:z={r.z_score:.1f}")
-                    _feed_temporal_memory(e.get("host","unknown"), e.get("comm","unknown"), e.get("file","") or "unknown", "C15_ransomware", r.trigger)
-                    _observe_threshold("C15_ransomware", r_confidence)
-                else:
-                    _observe_threshold("C15_ransomware", 0)
-                # C14: LOLBin
-
-                # C10: Identity Intelligence
-
-                try:
-                    pth = self._identity.check_pass_the_hash(e)
-                except Exception as _ex_id:
-                    log.error(f"Identity PtH detector crashed: {_ex_id}")
-                    pth = None
-
-                if pth:
-
-                    _id_confidence = 90 if pth.severity == "critical" else 75
-
-                    detections.append(Detection(
-
-                        rule_id     = "C10_IDENTITY",
-
-                        severity    = pth.severity,
-
-                        title       = f"Identity: {pth.technique}",
-
-                        description = pth.detail,
-
-                        confidence  = _id_confidence,
-
-                        evidence    = [e],
-
-                    ))
-
-                    _feed_cortex(e_pid, "C10_identity", pth.technique)
-
-                    _observe_threshold("C10_identity", _id_confidence)
-
-                else:
-
-                    _observe_threshold("C10_identity", 0)
-
-                try:
-                    travel = self._identity.check_impossible_travel(e)
-                except Exception as _ex_tv:
-                    log.error(f"Identity impossible-travel detector crashed: {_ex_tv}")
-                    travel = None
-
-                if travel:
-
-                    _travel_confidence = 90 if travel.severity == "critical" else 75
-
-                    detections.append(Detection(
-
-                        rule_id     = "C10_IDENTITY_TRAVEL",
-
-                        severity    = travel.severity,
-
-                        title       = f"Identity: {travel.technique}",
-
-                        description = travel.detail,
-
-                        confidence  = _travel_confidence,
-
-                        evidence    = [e],
-
-                    ))
-
-                    _feed_cortex(e_pid, "C10_identity", travel.technique)
-
-                    _observe_threshold("C10_identity_travel", _travel_confidence)
-
-                else:
-
-                    _observe_threshold("C10_identity_travel", 0)
-
-                # MITRE gap coverage — 7 previously-unwired technique
-
-                # detectors (T1027/T1070/T1059/T1055/T1547/T1003/T1490).
-
-                # Two others (T1105 ingress-tool-transfer, T1110 brute
-
-                # force) need fields/state not currently captured on a
-
-                # single event (url field, cross-event failure counting)
-
-                # -- genuinely deferred, not silently skipped.
-
-
-                _mitre_confidence = {"critical": 95, "high": 80, "medium": 60}
-                _cmdline = f"{e_comm} {e.get('args', '') or ''}"
-                _mg_check_fns = [
-                    lambda: check_t1027_obfuscated_execution(e_comm, e.get("args", "") or ""),
-                    lambda: check_t1070_indicator_removal(_cmdline),
-                    lambda: check_t1059_command_interpreter_abuse(_cmdline),
-                    lambda: check_t1055_process_injection(_cmdline),
-                    lambda: check_t1547_persistence(e.get("file", "") or ""),
-                    lambda: check_t1003_credential_dumping(_cmdline, e_comm),
-                    lambda: check_t1490_inhibit_recovery(_cmdline),
-                ]
-                _mg_checks = []
-                for _mg_fn in _mg_check_fns:
-                    try:
-                        _mg_checks.append(_mg_fn())
-                    except Exception as _mg_ex:
-                        log.error(f"MITRE gap detector crashed, skipping just that technique: {_mg_ex}")
-                        _mg_checks.append(None)
-                for _mg in _mg_checks:
-                    if _mg:
-                        _mg_conf = _mitre_confidence.get(_mg.severity, 60)
-
-                        detections.append(Detection(
-
-                            rule_id     = f"MITRE_{_mg.technique_id}",
-
-                            severity    = _mg.severity,
-
-                            title       = f"{_mg.technique_id}: {_mg.technique_name}",
-
-                            description = _mg.reason,
-
-                            confidence  = _mg_conf,
-
-                            evidence    = [e],
-
-                        ))
-
-                        _feed_cortex(e_pid, f"mitre_{_mg.technique_id}", _mg.reason[:100])
-
-                        _observe_threshold(f"mitre_{_mg.technique_id}", _mg_conf)
-
-                # C9-lite: Memory/Exploit unified scorer
-
-                try:
-                    mx = self._memory_exploit.check_event(e)
-                except Exception as _ex_mx:
-                    log.error(f"MemoryExploit detector crashed: {_ex_mx}")
-                    mx = None
-
-                if mx:
-
-                    _mx_confidence = 60 if mx.is_jit else 85
-
-                    detections.append(Detection(
-
-                        rule_id     = "C9_MEMORY_EXPLOIT",
-
-                        severity    = mx.severity,
-
-                        title       = f"Suspicious executable-memory activity: {mx.comm}",
-
-                        description = f"pid {mx.pid} ({mx.comm}) triggered {mx.count} exec-memory events in window -- {mx.reason}",
-
-                        confidence  = _mx_confidence,
-
-                        evidence    = [e],
-
-                    ))
-
-                    _feed_cortex(e_pid, "C9_memory_exploit", f"exec_mem_events:{mx.count}")
-
-                    _observe_threshold("C9_memory_exploit", _mx_confidence)
-
-                else:
-
-                    _observe_threshold("C9_memory_exploit", 0)
-
-                # C14: DoH C2 detection -- only checking known DoH
-
-                # resolvers (Check 2: connection-frequency abuse). Checks
-
-                # 1 and 3 need a bytes_out/payload-size field that isn't
-
-                # captured on any event yet -- calling analyze() on a
-
-                # non-whitelisted dst_ip would spuriously fire Check 1
-
-                # (its bytes_out<1024 condition defaults to always-true
-
-                # with no real payload data), so deliberately gated to
-
-                # only the resolvers where Check 2 is the sole reachable,
-
-                # honest path.
-
-                _daddr = e.get("daddr") or ""
-
-                if _daddr in DOH_WHITELIST:
-
-                    _flow = NetworkFlow(
-
-                        src_ip=e.get("source_ip", "") or "",
-
-                        dst_ip=_daddr,
-
-                        dst_port=int(e.get("dport", 0) or 0),
-
-                    )
-
-                    try:
-                        doh = self._doh.analyze(_flow)
-                    except Exception as _ex_doh:
-                        log.error(f"DoH detector crashed: {_ex_doh}")
-                        doh = None
-
-                    if doh:
-
-                        _doh_confidence = int(doh.score * 100)
-
-                        detections.append(Detection(
-
-                            rule_id     = "C14_DOH",
-
-                            severity    = doh.severity.lower(),
-
-                            title       = f"DoH C2 indicator: {doh.dst_ip}",
-
-                            description = doh.reason,
-
-                            confidence  = _doh_confidence,
-
-                            evidence    = [e],
-
-                        ))
-
-                        _feed_cortex(e_pid, "C14_doh", doh.reason[:100])
-
-                        _observe_threshold("C14_doh", _doh_confidence)
-
-                    else:
-
-                        _observe_threshold("C14_doh", 0)
-
-                # C14: DNS DGA/tunneling analysis -- only on real
-
-                # dns_query events (added this morning: sendmsg-based
-
-                # capture, since sendto never fires for connected UDP
-
-                # sockets that most real resolvers use).
-
-                if e.get("type") == "dns_query" and e.get("file"):
-
-                    try:
-                        dns_alert = self._dns.analyze_query(e.get("file", ""))
-                    except Exception as _ex_dns:
-                        log.error(f"DNS detector crashed: {_ex_dns}")
-                        dns_alert = None
-
-                    if dns_alert:
-
-                        _dns_confidence = int(dns_alert.score * 100)
-
-                        detections.append(Detection(
-
-                            rule_id     = "C14_DNS",
-
-                            severity    = dns_alert.severity.lower(),
-
-                            title       = f"DNS threat: {dns_alert.domain}",
-
-                            description = dns_alert.reason,
-
-                            confidence  = _dns_confidence,
-
-                            evidence    = [e],
-
-                        ))
-
-                        _feed_cortex(e_pid, "C14_dns", dns_alert.reason[:100])
-
-                        _observe_threshold("C14_dns", _dns_confidence)
-
-                    else:
-
-                        _observe_threshold("C14_dns", 0)
-
-                # MITRE T1110 Brute Force -- real data source: auth_watcher.py
-
-                # (new this session) tails /var/log/auth.log for real failed
-
-                # SSH logins and forwards them as type=auth_failure events.
-
-                if e.get("type") == "auth_failure":
-
-                    _src_ip = e.get("daddr") or "unknown"
-
-                    _now_t = time.time()
-
-                    _hist = self._t1110_failures.setdefault((_scope(e)[:2]) + (_src_ip,), [])
-
-                    _hist.append(_now_t)
-
-                    _hist[:] = [t for t in _hist if _now_t - t <= T1110_WINDOW_SEC]
-
-                    _bf = check_t1110_brute_force(len(_hist), T1110_WINDOW_SEC)
-
-                    if _bf:
-
-                        _bf_conf = _mitre_confidence.get(_bf.severity, 60)
-
-                        detections.append(Detection(
-
-                            rule_id     = f"MITRE_{_bf.technique_id}",
-
-                            severity    = _bf.severity,
-
-                            title       = f"{_bf.technique_id}: {_bf.technique_name}",
-
-                            description = f"{_bf.reason} (source: {_src_ip})",
-
-                            confidence  = _bf_conf,
-
-                            evidence    = [e],
-
-                        ))
-
-                        _feed_cortex(e_pid, f"mitre_{_bf.technique_id}", _bf.reason[:100])
-
-                        _observe_threshold(f"mitre_{_bf.technique_id}", _bf_conf)
-
-                        _hist.clear()  # reset window after firing, avoid re-alerting every subsequent event
-
-                    else:
-
-                        _observe_threshold("mitre_T1110", 0)
-
-
-                # MITRE T1105 Ingress Tool Transfer -- doesn't need
-
-                # new capture: check_t1105_ingress_tool_transfer()
-
-                # takes a url param but never actually uses it in its
-
-                # own logic (confirmed by reading the function) --
-
-                # only needs comm (curl/wget) and dest_path, both
-
-                # derivable from existing process_exec args. url
-
-                # left empty since it's genuinely unused downstream.
-
-                if e.get("type") in ("exec", "process_exec") and e.get("comm") in ("curl", "wget"):
-
-                    try:
-
-                        _t1105_args = e.get("args", "") or ""
-
-                        _t1105_tokens = _t1105_args.split()
-
-                        _t1105_dest = ""
-
-                        for _i, _tok in enumerate(_t1105_tokens):
-
-                            if _tok in ("-o", "-O", "--output") and _i + 1 < len(_t1105_tokens):
-
-                                _t1105_dest = _t1105_tokens[_i + 1]
-
-                                break
-
-                        _t1105 = check_t1105_ingress_tool_transfer(e.get("comm", ""), "", _t1105_dest)
-
-                    except Exception as _ex_t1105:
-
-                        log.error(f"T1105 detector crashed: {_ex_t1105}")
-
-                        _t1105 = None
-
-                    if _t1105:
-
-                        _t1105_conf = _mitre_confidence.get(_t1105.severity, 60)
-
-                        detections.append(Detection(
-
-                            rule_id     = f"MITRE_{_t1105.technique_id}",
-
-                            severity    = _t1105.severity,
-
-                            title       = f"{_t1105.technique_id}: {_t1105.technique_name}",
-
-                            description = _t1105.reason,
-
-                            confidence  = _t1105_conf,
-
-                            evidence    = [e],
-
-                        ))
-
-                        _feed_cortex(e_pid, f"mitre_{_t1105.technique_id}", _t1105.reason[:100])
-
-                        _observe_threshold(f"mitre_{_t1105.technique_id}", _t1105_conf)
-
-                    else:
-
-                        _observe_threshold("mitre_T1105", 0)
-
-                # C14: JA4+ TLS fingerprinting -- real data source:
-
-                # eBPF captures the raw TLS ClientHello (both sendmsg
-
-                # and sendto paths, different TLS libraries use
-
-                # different syscalls -- confirmed via real strace).
-
-                # Only the known-C2-hash check is wired; the
-
-                # DoH-resolver check was found to be a guaranteed
-
-                # false-positive flood on all HTTPS traffic and
-
-                # disabled at the detector level (see
-
-                # ja4_fingerprinter.py's own comment).
-
-                if e.get("type") == "tls_client_hello" and e.get("file"):
-
-                    try:
-
-                        _hello_bytes = bytes.fromhex(e.get("file", ""))
-
-                        _flow = TLSFlow(
-
-                            src_ip=e.get("source_ip", "") or "",
-
-                            dst_ip=e.get("daddr", "") or "",
-
-                            dst_port=int(e.get("dport", 0) or 0),
-
-                            client_hello=_hello_bytes,
-
-                        )
-
-                        ja4_alert = self._ja4.analyze(_flow)
-
-                    except Exception as _ex_ja4:
-
-                        log.error(f"JA4 detector crashed: {_ex_ja4}")
-
-                        ja4_alert = None
-
-                    if ja4_alert:
-
-                        _ja4_conf = 95 if ja4_alert.severity == "CRITICAL" else 75
-
-                        detections.append(Detection(
-
-                            rule_id     = "C14_JA4",
-
-                            severity    = ja4_alert.severity.lower(),
-
-                            title       = f"JA4+ C2 fingerprint: {ja4_alert.ja4_hash}",
-
-                            description = ja4_alert.reason,
-
-                            confidence  = _ja4_conf,
-
-                            evidence    = [e],
-
-                        ))
-
-                        _feed_cortex(e_pid, "C14_ja4", ja4_alert.reason[:100])
-
-                        _observe_threshold("C14_ja4", _ja4_conf)
-
-                    else:
-
-                        _observe_threshold("C14_ja4", 0)
-
-
-                try:
-                    l = self._lolbin.check_event(e)
-                except Exception as _ex_lb2:
-                    log.error(f"LOLBin event detector crashed: {_ex_lb2}")
-                    l = None
-                if l:
-                    detections.append(Detection(
-                        rule_id     = "C14_LOLBIN",
-                        severity    = l.severity,
-                        title       = f"LOLBin: {l.technique}",
-                        description = f"Living-off-the-land binary abuse detected",
-                        confidence  = lolbin_confidence(l.severity),
-                        evidence    = [e],
-                    ))
-                    _feed_cortex(e_pid, "C14_lolbin", l.technique)
-                    _observe_threshold("C14_lolbin", lolbin_confidence(l.severity))
-                else:
-                    _observe_threshold("C14_lolbin", 0)
-                # C20: Insider Threat / Bulk Exfiltration
-                xf = self._exfil.check_event(e) if self._exfil is not None else None
-                if xf:
-                    detections.append(Detection(
-                        rule_id     = "C20_EXFILTRATION",
-                        severity    = xf.severity,
-                        title       = f"Bulk file access: {xf.distinct_files} distinct files in {xf.window_sec}s",
-                        description = f"Process {xf.comm} (pid {xf.pid}) accessed {xf.distinct_files} distinct files rapidly -- possible data staging/exfiltration",
-                        confidence  = 90 if xf.severity == "critical" else 75,
-                        evidence    = [e],
-                    ))
-                    _feed_cortex(e_pid, "C20_exfiltration", f"bulk_access:{xf.distinct_files}_files")
-                    _observe_threshold("C20_exfiltration", 90 if xf.severity == "critical" else 75)
-                else:
-                    _observe_threshold("C20_exfiltration", 0)
-                # C21: internal fan-out (one process, many private hosts on remote-admin ports)
-                try:
-                    fo = self._fanout.check_event(e) if self._fanout is not None else None
-                except Exception as _ex_fo:
-                    log.error(f"Internal fan-out detector crashed: {_ex_fo}")
-                    fo = None
-                if fo:
-                    detections.append(Detection(
-                        rule_id     = "C21_INTERNAL_FANOUT",
-                        severity    = fo.severity,
-                        title       = f"Internal fan-out: {fo.peers} private hosts on admin ports in {fo.window_sec}s",
-                        description = f"Internal fan-out: process {fo.comm} (pid {fo.pid}) connected to {fo.peers} distinct private hosts on ports {fo.ports} ({', '.join(fo.sample)}) -- possible lateral movement",
-                        confidence  = 55 if fo.severity == "medium" else 80,
-                        evidence    = [e],
-                    ))
-                # C15 (event-based): mass write-then-rename-with-new-extension from endpoint file events
-                try:
-                    rw = self._ransom_events.check_event(e) if self._ransom_events is not None else None
-                except Exception as _ex_rw:
-                    log.error(f"Event ransomware detector crashed: {_ex_rw}")
-                    rw = None
-                if rw:
-                    detections.append(Detection(
-                        rule_id     = "C15_EVT_RANSOMWARE",
-                        severity    = rw.severity,
-                        title       = f"Ransomware pattern: {rw.files} files renamed with a new extension in {rw.window_sec}s",
-                        description = f"Process {rw.comm} (pid {rw.pid}) wrote and renamed {rw.files} files (known ransom extension: {rw.known_extension}, appended extension: {rw.appended_extension}) -- mass encryption pattern, e.g. {rw.sample_files[0] if rw.sample_files else ''}",
-                        confidence  = 95,
-                        evidence    = [e],
-                    ))
-                    _feed_cortex(e_pid, "C15_event_ransomware", f"mass_rename:{rw.files}_files")
-                if d:
-                    _observe_threshold(f"rule_{d.rule_id}", d.confidence)
-                # C19: LKRG kernel integrity violations
-                if e.get("type") == "kernel_integrity" and e.get("score", 0) >= 80:
-                    detections.append(Detection(
-                        rule_id     = "C19_LKRG_INTEGRITY",
-                        severity    = "critical",
-                        title       = "Kernel integrity violation detected",
-                        description = f"LKRG flagged a real kernel/process integrity concern: {e.get('file', '')[:120]}",
-                        confidence  = 90,
-                        evidence    = [e],
-                    ))
-                    # C19 feeds Cortex as a HOST-level entity, not PID
-                    # -- kernel integrity violations aren't tied to one
-                    # process, they compromise the whole machine's
-                    # trustworthiness. Every process running on a host
-                    # with a kernel integrity violation should
-                    # genuinely be treated with elevated suspicion.
-                    _feed_cortex_host(e.get("host", "unknown"), "C19_kernel",
-                                       e.get("file", "")[:150])
+                self._analyze_event(e, detections)
 
             by_pid: dict[tuple, list] = {}
             for e in new_events:

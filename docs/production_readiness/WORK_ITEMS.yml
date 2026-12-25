@@ -208,7 +208,8 @@ items:
   status: partly-done
   note: 'Characterization harness done: detection/test_engine_golden.py replays a fixed corpus (about 580 events) through the real DetectionEngine.run_once and compares 14 alerts (R003, R004, R015, C14_LOLBIN,
     C14_LOLBIN_CHAIN, C14_DNS, C14_DOH, C15_EVT_RANSOMWARE, C20_EXFILTRATION, C21_INTERNAL_FANOUT, C10_IDENTITY, C9_MEMORY_EXPLOIT, MITRE_T1027, MITRE_T1110) with a frozen golden file; identical over repeated
-    runs. Not covered: JA4, EMA ransomware, impossible travel. Open: split run_once into named stages with this test unchanged (each step must keep it green).'
+    runs. Not covered: JA4, EMA ransomware, impossible travel. Split step 1 done: the per-event detector body (about 640 lines) is now DetectionEngine._analyze_event, moved unchanged (git diff -w shows
+    only the moved header lines); golden test and all detection/test_*.py unchanged and passing. Open: name the remaining stages (fetch, per-event, sequence, dedupe+publish), then the contracts for WI-PL-02.'
 - id: WI-PL-02
   phase: 3
   severity: high
