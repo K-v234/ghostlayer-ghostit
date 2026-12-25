@@ -20,7 +20,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from . import capsule as C
-from . import governor, store
+from . import governor, killswitch, store
 
 log = logging.getLogger("gcrf")
 BAD_CLASSES = ("tampering", "compromise")
@@ -137,6 +137,15 @@ class Engine:
         # a machine is isolated only after a human approves (GCRF_ISOLATION_APPROVAL=off is the explicit opt-out)
         self.isolation_approval = (os.environ.get("GCRF_ISOLATION_APPROVAL", "required").strip().lower() != "off") if isolation_approval is None else isolation_approval
 
+    def _sim(self, tenant, resource):
+        """True when nothing may be sent: simulation is configured, or a kill switch (global, tenant, resource) is on or unreadable."""
+        if self.simulate:
+            return True
+        hit, why = killswitch.blocked(tenant, resource)
+        if hit:
+            log.critical("GCRF: %s: observation only for %s", why, resource)
+        return hit
+
     # ---- stage 4 ------------------------------------------------------------------------------------
     def select_capsule(self, adapter, resource, obs, diag):
         for row in sorted(store.active_capsules(adapter.component), key=lambda r: _vkey(r["manifest"].get("version")), reverse=True):
@@ -166,7 +175,7 @@ class Engine:
         if store.recent_state(resource, (state,), 21600):
             return None                                # already reported: do not flood the log every poll
         log.critical("GCRF escalation for %s: %s", resource, reason)
-        rid = store.new_recovery(tenant, resource, capsule, fingerprint, self.simulate, state=state, reason=reason)
+        rid = store.new_recovery(tenant, resource, capsule, fingerprint, self._sim(tenant, resource), state=state, reason=reason)
         store.finish(rid, state, reason)
         return rid
 
@@ -207,7 +216,7 @@ class Engine:
             needs.append("capsule autonomy tier %s above policy tier %s" % (env.get("autonomy_tier", 1), self.autonomy_tier))
         if m["approval_tier"] == "human":
             needs.append("capsule requires human approval")
-        rid = store.new_recovery(tenant, resource, m, fp, self.simulate)
+        rid = store.new_recovery(tenant, resource, m, fp, self._sim(tenant, resource))
         store.log_stage(rid, 1, "observe", True, {"observation": obs})
         store.log_stage(rid, 2, "diagnose", True, fp["diagnosis"])
         store.log_stage(rid, 3, "counterfactual_impact", not needs, {"impact": imp, "approval_needed": needs})
@@ -298,16 +307,16 @@ class Engine:
     def _isolate_only(self, tenant, resource, adapter, diag, obs, fp):
         if store.recent_state(resource, ("simulated", "isolated"), 900):
             return Result("denied", "", "cooldown")
-        if self.isolation_approval and not self.simulate and getattr(adapter, "isolation_requires_approval", False):
+        if self.isolation_approval and not self._sim(tenant, resource) and getattr(adapter, "isolation_requires_approval", False):
             return self._propose_isolation(tenant, resource, adapter, diag, fp)
         token = store.acquire_lease(resource, self.holder, 60)
         if token is None:
             return Result("lease_busy")
-        rid = store.new_recovery(tenant, resource, None, fp, self.simulate, reason="tampering or compromise: do not restore untrusted state")
+        rid = store.new_recovery(tenant, resource, None, fp, self._sim(tenant, resource), reason="tampering or compromise: do not restore untrusted state")
         ctx = Ctx(rid, tenant, resource, {"capsule_id": None}, self.holder, token, obs, diag)
         try:
             store.log_stage(rid, 2, "diagnose", False, fp["diagnosis"], token=token)
-            if self.simulate:
+            if self._sim(tenant, resource):          # checked again right before acting: a switch thrown meanwhile stops this
                 store.log_stage(rid, 8, "would_isolate", True, {"note": "simulation: no action taken"})
                 store.finish(rid, "simulated", "would isolate and preserve evidence")
                 log.critical("GCRF (simulation) would isolate %s: %s", resource, diag.classification)
@@ -353,11 +362,13 @@ class Engine:
             return Result("lease_busy", rid)
         ctx = Ctx(rid, tenant, resource, m, self.holder, token, obs, diag)
         committed = False
+        sim = self.simulate
         try:
             ctx.checkpoint = adapter.checkpoint(resource)
             store.log_stage(rid, 5, "lease_and_checkpoint", True, {"fencing_token": token, "checkpoint": ctx.checkpoint},
                             state="running", token=token)
-            if self.simulate:
+            sim = self._sim(tenant, resource)         # checked again right before acting: a switch thrown meanwhile stops this
+            if sim:
                 store.log_stage(rid, 6, "planned_repair", True, {"actions": [a["type"] for a in m["actions"]],
                                                                  "command_ids": [ctx.command_id(i) for i in range(len(m["actions"]))],
                                                                  "verification": m["verification"], "note": "simulation: nothing executed"})
@@ -387,7 +398,7 @@ class Engine:
                 return self._compensate(rid, adapter, ctx, str(e))
         finally:
             store.release_lease(resource, self.holder, token)
-            governor.record_outcome(m["capsule_id"], committed, self.limits) if not self.simulate else None
+            governor.record_outcome(m["capsule_id"], committed, self.limits) if not sim else None
 
     def _prove(self, ctx, adapter, m):
         out = []
