@@ -54,6 +54,28 @@ LOLBIN_PATHS = {
     "cmd.exe", "cscript.exe", "wscript.exe",
 }
 
+# WI-DL-07: features that are NOT measured today. They are listed so nothing presents them as real data.
+#   UNAVAILABLE: always 0.0 because the input does not exist yet (needs session history).
+#   ESTIMATED:   a rough stand-in (network_bytes_out = connects x 1500 bytes; the agents do not send byte counters).
+UNAVAILABLE_FEATURES = frozenset({"active_hours_deviation", "session_duration_z"})
+ESTIMATED_FEATURES = frozenset({"network_bytes_out"})
+
+# event names per platform (Linux agent / Windows collector); see docs/production_readiness/EVENT_CONTRACT.md
+EXEC_TYPES = ("exec", "process_exec")
+CONNECT_TYPES = ("connect", "net_connect")
+WRITE_TYPES = ("file_write",)          # Windows reports a write as its own event; Linux reports "open" with write flags
+
+
+def _is_lolbin(path: str) -> bool:
+    """Exact Linux path, or a Windows image whose file name is a known LOLBin (C:/Windows/System32/cmd.exe -> cmd.exe)."""
+    if not path:
+        return False
+    if path in LOLBIN_PATHS:
+        return True
+    base = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return base.endswith(".exe") and base in LOLBIN_PATHS
+
+
 SENSITIVE_EXTENSIONS = {
     ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
     ".pdf", ".jpg", ".jpeg", ".png", ".mp4",
@@ -84,6 +106,7 @@ class FeatureWindow:
     _unique_dst_ips:     set = field(default_factory=set)
     _unique_ext_writes:  set = field(default_factory=set)
     _parent_child_pairs: set = field(default_factory=set)
+    _auth_failures:      int = 0
 
     def add_event(self, event: dict):
         """Add a single event to the window."""
@@ -91,13 +114,13 @@ class FeatureWindow:
         path = event.get("path") or event.get("file") or ""
         comm = event.get("comm", "")
 
-        if t == "exec":
+        if t in EXEC_TYPES:
             self._exec_events.append(event)
             pid  = event.get("pid", 0)
             ppid = event.get("ppid", event.get("parent_pid", 0))
             if pid and ppid:
                 self._parent_child_pairs.add((ppid, pid))
-            if path in LOLBIN_PATHS:
+            if _is_lolbin(path):
                 self._open_events.append({**event, "_lolbin": True})
 
         elif t == "open":
@@ -111,7 +134,16 @@ class FeatureWindow:
             if path in ("/dev/urandom", "/dev/random"):
                 self._open_events.append({**event, "_entropy_read": True})
 
-        elif t == "connect":
+        elif t in WRITE_TYPES:
+            self._open_events.append(event)
+            ext = self._ext(path)
+            if ext in SENSITIVE_EXTENSIONS:
+                self._unique_ext_writes.add(ext)
+
+        elif t == "auth_failure":
+            self._auth_failures += 1
+
+        elif t in CONNECT_TYPES:
             # a coalesced summary stands for several identical connects: count them all (capped against a bad value)
             _w = event.get("coalesced")
             try:
@@ -146,7 +178,7 @@ class FeatureWindow:
 
         lolbin_ct = sum(
             1 for e in self._exec_events
-            if (e.get("path") or e.get("file") or "") in LOLBIN_PATHS
+            if _is_lolbin(e.get("path") or e.get("file") or "")
         )
 
         entropy_reads = sum(
@@ -162,7 +194,7 @@ class FeatureWindow:
             "network_bytes_out":       len(self._connect_events) * 1500 / elapsed_min,
             "file_write_rate":         len(self._open_events) / elapsed_min,
             "file_entropy_delta":      float(len(self._unique_ext_writes)) / max(len(self._open_events), 1),
-            "auth_failure_rate":       0.0,  # Requires auth log integration
+            "auth_failure_rate":       self._auth_failures / elapsed_hr,  # type=auth_failure events (Linux auth-log tail)
             "privilege_escalation_ct": len(self._privilege_events) / elapsed_hr,
             "lolbin_access_ct":        lolbin_ct / elapsed_hr,
             "mmap_exec_rate":          self._mmap_exec_ct / elapsed_hr,
