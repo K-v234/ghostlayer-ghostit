@@ -347,7 +347,11 @@ items:
   test_command: policy tests
   acceptance: unknown dependency blocks repair
   evidence_path: artifacts/acceptance/WI-GC-06/
-  status: open
+  status: partly-done
+  note: 'gcrf/criticality.py reads an operator catalog (owner, criticality_score, blast_radius, dependencies_known, all required). Both adapters take impact from it (the hard-coded scores 30/40 are gone);
+    missing file, bad JSON, no entry or an incomplete entry = unknown = criticality 100 + unknown_dependencies, which the engine already turns into a required human approval. Tests: gcrf/test_criticality.py,
+    one endpoint test showing no restart is sent for an unlisted endpoint. Compose mounts /etc/ghostit/gcrf-criticality.json (create it as a file first; runbook docs/runbooks/gcrf-criticality.md). Open:
+    dashboard editing screen, ownership routing of escalations.'
 - id: WI-GC-07
   phase: 4
   severity: medium

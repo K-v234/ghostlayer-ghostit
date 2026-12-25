@@ -44,6 +44,13 @@ CAPSULE["signer"] = "test-signer"
 
 def setUpModule():
     os.environ["GHOST_PG_DSN"] = DSN
+    # WI-GC-06: an endpoint with no operator-set criticality needs a human, so these tests declare theirs
+    import json, tempfile
+    fd, path = tempfile.mkstemp(suffix=".json")
+    with os.fdopen(fd, "w") as fh:
+        json.dump({r: {"owner": "test-owner", "criticality_score": 30, "blast_radius": 1, "dependencies_known": True}
+                   for r in (RES, "endpoint:tenant-2/desk-9")}, fh)
+    os.environ["GCRF_CRITICALITY_FILE"] = path
 
 
 def tearDownModule():
@@ -160,6 +167,18 @@ class Healing(Base):
         kinds = [r["kind"] for r in self.cmd_rows()]
         self.assertEqual(sorted(set(kinds)), ["ping", "probe_collector", "report_status", "restart_collector"])
         self.assertTrue(all(r["status"] == "done" for r in self.cmd_rows()))
+
+    def test_an_endpoint_not_in_the_operator_catalog_is_not_repaired_on_its_own(self):
+        """WI-GC-06: unknown dependencies mean a human decides; the agent is never sent a restart."""
+        ag = self.agent(collector_up=False)
+        keep = os.environ["GCRF_CRITICALITY_FILE"]
+        os.environ["GCRF_CRITICALITY_FILE"] = "/nonexistent/catalog.json"
+        try:
+            res = self.engine().run(T, RES, self.adapter())
+        finally:
+            os.environ["GCRF_CRITICALITY_FILE"] = keep
+        self.assertEqual(res.outcome, "awaiting_approval", res.reason)
+        self.assertNotIn("restart_collector", ag.seen)
 
     def test_stalled_collector_is_also_restarted(self):
         ag = self.agent(collector_up=True, stalled=True)

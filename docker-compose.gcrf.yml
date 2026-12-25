@@ -35,6 +35,8 @@ services:
       - ${GCRF_KEY_DIR:-/run/user/1000/ghostit}:/run/gcrf/keys:ro
       # kill switches (gcrf/killswitch.py): `sudo touch /etc/ghostit/gcrf-kill/all` (or tenant.<id>, resource.<name>) forces observation only at once
       - /etc/ghostit/gcrf-kill:/run/gcrf/kill:ro
+      # operator-set criticality and owners (gcrf/criticality.py); without an entry GCRF will not repair that resource on its own
+      - /etc/ghostit/gcrf-criticality.json:/etc/ghostit/gcrf-criticality.json:ro
     depends_on:
       postgres:
         condition: service_healthy

@@ -6,6 +6,7 @@ import os
 
 from .engine import Adapter, Diagnosis, Witness
 from .registry import REGISTRY
+from .criticality import lookup as _criticality
 
 log = logging.getLogger("gcrf.adapters")
 
@@ -123,7 +124,7 @@ class ConsumerLagAdapter(Adapter):
         return Diagnosis("benign_failure", sig, 0.8 if "consumer_stalled" in sig else 0.5, {"lag": obs.get("lag")})
 
     def impact(self, resource):
-        return {"criticality_score": 40, "blast_radius_count": 1, "unknown_dependencies": False}
+        return _criticality(resource)         # operator catalog (gcrf/criticality.py); unknown means a human decides
 
     def precondition(self, name, resource, obs, diag):
         if name == "broker_reachable":
