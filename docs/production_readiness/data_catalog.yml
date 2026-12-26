@@ -1,0 +1,396 @@
+# WI-PR-01 data catalog. Checked by scripts/production_readiness/check_data_catalog.py: every table created in db/migrations,
+# db/ch_migrations, causal-engine/*.py and pipeline/ must be listed, and a stated tenant_key must be a real column.
+# tenant_key: <column> | none (then tenant_note says how tenants are separated, or that they are NOT).
+# sensitivity: S0 operational, S1 customer-linked metadata, S2 personal or security-sensitive content, S3 credentials/keys.
+# retention / erasure: what the code does TODAY (verified by reading), "unset" means nothing deletes it. WI-PR-02 closes the gaps.
+stores:
+  postgres:
+    incidents:
+      purpose: grouped alerts for the operator
+      tenant_key: tenant_id
+      sensitivity: S2
+      retention: unset
+      erasure: db/stores.py erase host (by host)
+    alerts:
+      purpose: detection alerts with raw_json
+      tenant_key: tenant_id
+      sensitivity: S2
+      retention: unset
+      erasure: db/stores.py erase host (by host)
+    endpoints:
+      purpose: enrolled endpoint registry
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    policies:
+      purpose: per-tenant response policy
+      tenant_key: tenant_id
+      sensitivity: S0
+      retention: unset
+      erasure: unset
+    commands:
+      purpose: queued signed endpoint commands
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    command_audit:
+      purpose: command channel audit trail
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: 'unset (audit: keep)'
+      erasure: unset
+    consent_records:
+      purpose: DPDP consent log
+      tenant_key: none
+      tenant_note: keyed by data principal, not tenant - NOT tenant-separated
+      sensitivity: S2
+      retention: unset
+      erasure: unset
+    breach_records:
+      purpose: breach notification drafts and state
+      tenant_key: none
+      tenant_note: not tenant-separated
+      sensitivity: S2
+      retention: legal (unset)
+      erasure: unset
+    erasure_records:
+      purpose: record of erasure requests and outcome
+      tenant_key: none
+      tenant_note: not tenant-separated
+      sensitivity: S1
+      retention: keep as evidence
+      erasure: n/a
+    event_files:
+      purpose: catalogue of archived event files
+      tenant_key: none
+      tenant_note: file-level; tenant is in the object path
+      sensitivity: S1
+      retention: objstore_retention.py
+      erasure: objstore_erase.py
+    detector_state:
+      purpose: persisted detector baselines and counters
+      tenant_key: none
+      tenant_note: keyed by detector/endpoint scope in the state key
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    gcrf_capsules:
+      purpose: recovery capsule definitions
+      tenant_key: none
+      tenant_note: global catalogue
+      sensitivity: S0
+      retention: n/a
+      erasure: n/a
+    gcrf_leases:
+      purpose: per-resource action leases
+      tenant_key: none
+      tenant_note: resource name only
+      sensitivity: S0
+      retention: expires
+      erasure: n/a
+    gcrf_recoveries:
+      purpose: recovery attempts and verdicts
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    gcrf_breakers:
+      purpose: circuit breaker state
+      tenant_key: none
+      tenant_note: global per capsule
+      sensitivity: S0
+      retention: n/a
+      erasure: n/a
+    fl_clients:
+      purpose: federated learning participants
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    fl_models:
+      purpose: federated model versions
+      tenant_key: none
+      tenant_note: global
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    fl_rounds:
+      purpose: federated rounds
+      tenant_key: none
+      tenant_note: global
+      sensitivity: S0
+      retention: unset
+      erasure: unset
+    fl_updates:
+      purpose: client model updates
+      tenant_key: none
+      tenant_note: keyed by client id; tenant via fl_clients
+      sensitivity: S2
+      retention: unset
+      erasure: unset
+    fl_events:
+      purpose: federated audit events
+      tenant_key: none
+      tenant_note: not tenant-separated
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    fl_privacy:
+      purpose: privacy budget accounting
+      tenant_key: none
+      tenant_note: keyed by client id
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    tenants:
+      purpose: tenant registry
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: unset
+      erasure: db/live_tenant_lifecycle.py
+    roles:
+      purpose: role names
+      tenant_key: none
+      tenant_note: global
+      sensitivity: S0
+      retention: n/a
+      erasure: n/a
+    role_permissions:
+      purpose: role to permission map
+      tenant_key: none
+      tenant_note: global
+      sensitivity: S0
+      retention: n/a
+      erasure: n/a
+    users:
+      purpose: operator accounts (password hashes)
+      tenant_key: tenant_id
+      sensitivity: S3
+      retention: unset
+      erasure: unset
+    user_roles:
+      purpose: user to role grants
+      tenant_key: none
+      tenant_note: via user
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    approvals:
+      purpose: two-person approvals
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: keep as evidence
+      erasure: n/a
+    auth_audit:
+      purpose: login and permission audit
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: 'unset (audit: keep)'
+      erasure: unset
+    isolation_proposals:
+      purpose: proposed isolations awaiting approval
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    response_outcomes:
+      purpose: results of response actions
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    incident_verdicts:
+      purpose: operator verdicts for the learning loop
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: keep (training evidence)
+      erasure: unset
+    schema_migrations:
+      purpose: applied migration versions
+      tenant_key: none
+      tenant_note: system
+      sensitivity: S0
+      retention: n/a
+      erasure: n/a
+  clickhouse:
+    ghost_events:
+      purpose: all endpoint telemetry
+      tenant_key: none
+      tenant_note: NO tenant column; tenant is implied by machine_id and the dedupe key tenant/endpoint/event_id lives in the gateway - cross-tenant reads rely on the query layer (WI-PR-03)
+      sensitivity: S2
+      retention: TTL in ch_migrations (verify)
+      erasure: db/parquet_erase.py and objstore_erase.py for archives; ClickHouse rows by machine_id
+    schema_migrations:
+      purpose: applied ClickHouse migrations
+      tenant_key: none
+      tenant_note: system
+      sensitivity: S0
+      retention: n/a
+      erasure: n/a
+  causal_engine_sqlite:
+    # per-host SQLite stores written by causal-engine/*.py; no tenant column anywhere: one deployment = one tenant today
+    injections:
+      purpose: deception injections
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    observations:
+      purpose: adaptive threshold observations
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    timeline:
+      purpose: attack replay timeline
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S2
+      retention: unset
+      erasure: unset
+    decisions:
+      purpose: autonomous response decision log (legacy module, not an action authority)
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    profile_observations:
+      purpose: behavioural DNA observations
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S2
+      retention: unset
+      erasure: unset
+    contributions:
+      purpose: cortex contributions
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    pillar_outcomes:
+      purpose: self-evolving architecture outcomes
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S0
+      retention: unset
+      erasure: unset
+    pending_recommendations:
+      purpose: self-evolving recommendations
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S0
+      retention: unset
+      erasure: unset
+    prov_nodes:
+      purpose: provenance graph nodes
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S2
+      retention: unset
+      erasure: unset
+    prov_edges:
+      purpose: provenance graph edges
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S2
+      retention: unset
+      erasure: unset
+    sightings:
+      purpose: temporal memory sightings per host
+      tenant_key: none
+      tenant_note: host column only; no tenant
+      sensitivity: S2
+      retention: unset
+      erasure: unset
+    immunity_signals:
+      purpose: threat mesh signals
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    immunity_confirmers:
+      purpose: threat mesh confirmers
+      tenant_key: none
+      tenant_note: single-tenant store
+      sensitivity: S1
+      retention: unset
+      erasure: unset
+    entities:
+      purpose: world model entities per host
+      tenant_key: none
+      tenant_note: host column only; no tenant
+      sensitivity: S2
+      retention: unset
+      erasure: unset
+  legacy_pipeline:
+    events:
+      purpose: legacy pipeline/ DuckDB events (pipeline/server.py, pipeline/storage/db.py)
+      tenant_key: none
+      tenant_note: legacy single-tenant, retire per scripts/retire-pipeline
+      sensitivity: S2
+      retention: unset
+      erasure: unset
+topics:
+  ghost.events.v2:
+    purpose: raw endpoint events
+    tenant_key: in message
+    sensitivity: S2
+    retention: broker setting (unverified)
+    erasure: not erasable per tenant
+  ghost.events.critical.v2:
+    purpose: priority lane events
+    tenant_key: in message
+    sensitivity: S2
+    retention: broker setting (unverified)
+    erasure: not erasable per tenant
+  ghost.events.supplemental.v1:
+    purpose: supplemental events
+    tenant_key: in message
+    sensitivity: S2
+    retention: broker setting (unverified)
+    erasure: not erasable per tenant
+  ghost.alerts.v1:
+    purpose: alerts
+    tenant_key: in message
+    sensitivity: S2
+    retention: broker setting (unverified)
+    erasure: not erasable per tenant
+  ghost.alerts.deception.v1:
+    purpose: deception alerts
+    tenant_key: in message
+    sensitivity: S2
+    retention: broker setting (unverified)
+    erasure: not erasable per tenant
+object_store:
+  archive_parquet:
+    purpose: raw event archive (parquet) and ledger
+    tenant_key: path prefix
+    sensitivity: S2
+    retention: db/objstore_retention.py
+    erasure: db/objstore_erase.py and parquet_erase.py
+files:
+  model_state:
+    purpose: anti-rollback highest version (/var/lib/ghostit/model_state)
+    tenant_key: none
+    sensitivity: S0
+    retention: keep
+    erasure: n/a
+  gcrf_keys_and_kill:
+    purpose: /run/gcrf keys, /etc/ghostit/gcrf-kill, gcrf-criticality.json
+    tenant_key: none
+    sensitivity: S3
+    retention: operator
+    erasure: operator
+  replay_state:
+    purpose: gateway replay window state
+    tenant_key: none
+    sensitivity: S1
+    retention: rolling
+    erasure: n/a

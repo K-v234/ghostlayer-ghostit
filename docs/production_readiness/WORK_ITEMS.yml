@@ -638,7 +638,11 @@ items:
   test_command: catalog completeness test against schemas
   acceptance: every table and topic listed
   evidence_path: artifacts/acceptance/WI-PR-01/
-  status: open
+  status: done-unit-tested
+  note: 'docs/production_readiness/data_catalog.yml lists 49 tables across Postgres, ClickHouse, causal-engine SQLite, legacy pipeline, plus 5 topics, the archive and state files; check_data_catalog.py
+    (CI, security.yml) fails on any table created in code but not catalogued, a tenant_key that is not a column, or none without a note. FINDINGS: ClickHouse ghost_events has NO tenant column; all 14 causal-engine
+    stores are single-tenant (host column at most); 8 Postgres tables are not tenant-separated; retention is "unset" for most tables; topics cannot be erased per tenant; ClickHouse TTL and broker retention
+    are unverified. These feed PR-02/PR-03.'
 - id: WI-PR-02
   phase: 9
   severity: critical
