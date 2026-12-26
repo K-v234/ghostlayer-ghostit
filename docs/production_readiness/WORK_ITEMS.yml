@@ -393,7 +393,11 @@ items:
   test_command: graph restart tests
   acceptance: no duplicate edges after replay
   evidence_path: artifacts/acceptance/WI-CA-02/
-  status: open
+  status: partly-done
+  note: 'causal-engine/store.py: scope + source_event_id columns on nodes and edges (old databases upgrade in place, tested with indexes), content-derived edge id so replay makes no duplicate edge, durable
+    pipeline-offset checkpoint (ensemble advances it only after the events are stored; before, it advanced at fetch and a crash lost the batch), erase_tenant(tenant) (prefix-exact: tenant a does not match
+    ab; unscoped legacy rows are counted, never deleted), cleanup_old TTL exists. 4 tests (test_prov_store.py). Open: nothing calls cleanup_old on a schedule; erase_tenant is not wired into the erasure
+    workflow (PR-02); old rows have no scope; graph edges in memory (graph.py) are not persisted.'
 - id: WI-CA-03
   phase: 5
   severity: medium
@@ -405,7 +409,10 @@ items:
   test_command: tests
   acceptance: explanation rebuilt from event ids
   evidence_path: artifacts/acceptance/WI-CA-03/
-  status: open
+  status: partly-done
+  note: 'causal-engine/explain_payload.py explanation_for(): edges with the event id that produced each, the unique event_ids, context from the operator criticality catalog only (unknown stays unknown,
+    criticality 100), complete=false with a missing list when any edge has no event id. 4 tests. Open: nothing in the dashboard or GCRF calls it yet; rows written before CA-02 have no event ids; "service/dependency
+    context" is only what the operator catalog holds (no discovery).'
 - id: WI-DE-01
   phase: 6
   severity: critical
@@ -649,9 +656,9 @@ items:
   evidence_path: artifacts/acceptance/WI-PR-01/
   status: done-unit-tested
   note: 'docs/production_readiness/data_catalog.yml lists 49 tables across Postgres, ClickHouse, causal-engine SQLite, legacy pipeline, plus 5 topics, the archive and state files; check_data_catalog.py
-    (CI, security.yml) fails on any table created in code but not catalogued, a tenant_key that is not a column, or none without a note. FINDINGS: ClickHouse ghost_events has NO tenant column; all 14 causal-engine
-    stores are single-tenant (host column at most); 8 Postgres tables are not tenant-separated; retention is "unset" for most tables; topics cannot be erased per tenant; ClickHouse TTL and broker retention
-    are unverified. These feed PR-02/PR-03.'
+    (CI, security.yml) fails on any table created in code but not catalogued, a tenant_key that is not a column, or none without a note. FINDINGS: CORRECTION: ClickHouse ghost_events has customer_id; all
+    14 causal-engine stores are single-tenant (host column at most); 8 Postgres tables are not tenant-separated; retention is "unset" for most tables; topics cannot be erased per tenant; ClickHouse TTL
+    and broker retention are unverified. These feed PR-02/PR-03.'
 - id: WI-PR-02
   phase: 9
   severity: critical
@@ -663,7 +670,12 @@ items:
   test_command: failure/retry tests
   acceptance: cannot report complete if a store failed
   evidence_path: artifacts/acceptance/WI-PR-02/
-  status: open
+  status: partly-done
+  note: 'Existing flow already: two-person approval, per-store detail, status failed if any store failed, retry on ClickHouse errors. Added: federated updates and client registrations deleted by tenant;
+    causal-engine provenance DuckDB erased by scope prefix with unattributable (unscoped) rows counted and reported; detail.gaps lists stores that were not configured/could not attribute so a complete record
+    never hides a gap; NOT_COVERED now names federated weights and tenant-less tables. 4 new tests (compliance/test_erasure_stores.py). Open: no durable resume if the process dies mid-erasure (record stays
+    pending, no automatic retry), no retention jobs for fl_/gcrf_/outcomes/topics/object versions, detector_state and other tenant-less tables cannot be erased per tenant, broker topics cannot be erased,
+    backups are not covered.'
 - id: WI-PR-03
   phase: 9
   severity: high
@@ -677,8 +689,8 @@ items:
   status: done-unit-tested
   note: 'db/test_cross_tenant.py (8 tests, CI): endpoints, policies, command claim, dashboard payload with tenant isolate. The four gaps are fixed with optional tenant arguments: get_incident/close_incident(tenant=),
     erase_host(host, tenant=), complete_command(tenant_id=, endpoint_id=), cancel_command(tenant_id=). No caller in the repo used complete/cancel/erase_host. The unscoped form stays all-tenant on purpose
-    (alert-engine internals) and is pinned by a test, so any customer-facing path must pass a tenant. STILL OPEN: ClickHouse ghost_events has no tenant column (queries rely on machine_id); the dashboard
-    API and ClickHouse query paths are not covered by tests here; make tenant mandatory on customer paths.'
+    (alert-engine internals) and is pinned by a test, so any customer-facing path must pass a tenant. STILL OPEN: ClickHouse ghost_events carries customer_id (an earlier note saying it has no tenant column
+    was wrong); the dashboard API and ClickHouse query paths are not covered by tests here; make tenant mandatory on customer paths.'
 - id: WI-PR-04
   phase: 9
   severity: high
@@ -758,8 +770,8 @@ items:
   evidence_path: artifacts/acceptance/WI-EC-01/
   status: partly-done
   note: 'scripts/ops/metering.py (attribute events/bytes to tenants through the endpoint registry, visible (unattributed) bucket, reconcile against the source total, cost only from operator-supplied rates,
-    no built-in prices) + 4 reconciliation tests; scripts/ops/collect_usage.sh (read-only VM collector, UNVERIFIED on the lab: the bytes figure is an approximation of row size, not on-disk size). Because
-    ghost_events has no tenant column attribution depends on machine_id == endpoint_id in the registry. Open: run collector on the VM, use ClickHouse system.parts for real bytes, infrastructure/compute
+    no built-in prices) + 4 reconciliation tests; scripts/ops/collect_usage.sh (read-only VM collector, UNVERIFIED on the lab: the bytes figure is an approximation of row size, not on-disk size). The collector
+    now keys usage by the ClickHouse customer_id column (rows with an empty customer_id show as unattributed). Open: run collector on the VM, use ClickHouse system.parts for real bytes, infrastructure/compute
     metering, operator rates file.'
 - id: WI-EC-02
   phase: 11

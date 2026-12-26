@@ -101,4 +101,7 @@ def erase_customer(conn, customer_id) -> dict:
         o = conn.execute("DELETE FROM response_outcomes WHERE tenant_id = %s", (customer_id,)).rowcount        # before proposals (foreign key)
         p = conn.execute("DELETE FROM isolation_proposals WHERE tenant_id = %s", (customer_id,)).rowcount
         r = conn.execute("DELETE FROM gcrf_recoveries WHERE tenant_id = %s", (customer_id,)).rowcount
-    return {"alerts": a, "incidents": i, "consents": c, "isolation_outcomes": o, "isolation_proposals": p, "recoveries": r}
+        fu = conn.execute("DELETE FROM fl_updates WHERE client_id IN (SELECT client_id FROM fl_clients WHERE tenant_id = %s)", (customer_id,)).rowcount   # before clients (foreign key)
+        fc = conn.execute("DELETE FROM fl_clients WHERE tenant_id = %s", (customer_id,)).rowcount
+    return {"alerts": a, "incidents": i, "consents": c, "isolation_outcomes": o, "isolation_proposals": p, "recoveries": r,
+            "federated_updates": fu, "federated_clients": fc}

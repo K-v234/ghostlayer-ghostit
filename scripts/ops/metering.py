@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """WI-EC-01 tenant metering and cost-to-serve (read-only).
 
-ClickHouse ghost_events has NO tenant column (data_catalog.yml), so tenant usage is attributed through the endpoint
-registry (Postgres endpoints: tenant_id, endpoint_id == machine_id). Events from a machine that is not in the registry go
-to the visible bucket '(unattributed)' - never dropped, never guessed. The report REFUSES to look complete unless
+ghost_events carries customer_id; collect_usage.sh keys usage by it (registry maps key->tenant; an empty customer_id is not in it).
+Usage with no known tenant goes to the visible bucket '(unattributed)' - never dropped, never guessed. The report REFUSES to look complete unless
 per-tenant + unattributed equals the source total (reconcile).
 
   metering.py report --usage usage.json --rates rates.json [--tolerance 0.001]
