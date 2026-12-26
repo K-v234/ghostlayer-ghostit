@@ -331,7 +331,8 @@ items:
     (AST scan, with self-test): no os.kill with a real signal and no state-changing ufw/iptables/systemctl/kill outside gcrf/, control/ and the honeypot orchestrator; the four legacy host-repair helpers
     (self_heal, config_drift, service_healer, persistence_removal) are now unimported, so unreachable. Open: sidestores still instantiates the retired engine in decision.py to LOG simulated decisions and
     serves /autonomous-response/history from it; replace with a structured recommendation to GCRF/operator workflow, The four legacy helpers (self_heal, config_drift, service_healer, persistence_removal)
-    are now DELETED (the CI check keeps their names as a tripwire).'
+    are now DELETED (the CI check keeps their names as a tripwire). /autonomous-response/history now returns simulation_only=true, actions_enabled=false. The retired engine is still imported for history;
+    full replacement by a GCRF recommendation still open.'
 - id: WI-GC-05
   phase: 4
   severity: high
@@ -685,7 +686,8 @@ items:
     causal-engine provenance DuckDB erased by scope prefix with unattributable (unscoped) rows counted and reported; detail.gaps lists stores that were not configured/could not attribute so a complete record
     never hides a gap; NOT_COVERED now names federated weights and tenant-less tables. 4 new tests (compliance/test_erasure_stores.py). Open: no durable resume if the process dies mid-erasure (record stays
     pending, no automatic retry), no retention jobs for fl_/gcrf_/outcomes/topics/object versions, detector_state and other tenant-less tables cannot be erased per tenant, broker topics cannot be erased,
-    backups are not covered.'
+    backups are not covered. Failed erasures can now be re-run (ErasureAPI.retry_failed; pending records awaiting a second approver are never touched); test in compliance/test_erasure_stores.py. A crash
+    between start and finish still leaves a record pending with no automatic retry, and retention jobs for fl_/gcrf_/outcomes/topics/object versions are still not built.'
 - id: WI-PR-03
   phase: 9
   severity: high

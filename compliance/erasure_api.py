@@ -163,6 +163,18 @@ class ErasureAPI:
         total, detail = self._execute_erasure(r)
         return self._complete(r.erasure_id, total, detail)
 
+    def retry_failed(self, limit=20):
+        """Re-runs erasures that ended 'failed'. Safe to repeat: each step deletes only what is still present. Rows deleted by the earlier
+        run are kept in the total. A record still 'pending' is NOT touched: it may be waiting for the second operator's approval."""
+        out = []
+        with self._conn() as con:
+            rows = cs.failed_erasures(con, limit)
+        for row in rows:
+            r = ErasureRecord(**row)
+            total, detail = self._execute_erasure(r)
+            out.append(self._complete(r.erasure_id, total + (r.rows_deleted or 0), detail))
+        return out
+
     # ---- one method per store; each returns (detail, rows) and never raises
     def _erase_postgres(self, cid):
         try:

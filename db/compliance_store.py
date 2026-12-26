@@ -88,6 +88,12 @@ def erasures_for(conn, customer_id):
                         "ORDER BY requested_at", (customer_id,)).fetchall()
 
 
+def failed_erasures(conn, limit=20):
+    """Erasures that ended 'failed' (a store was down or a step errored). Re-running is safe: every step deletes what is still there."""
+    return conn.execute("SELECT " + _ERASURE_COLS + " FROM erasure_records WHERE status = 'failed' ORDER BY requested_at LIMIT %s",
+                        (limit,)).fetchall()
+
+
 def erase_customer(conn, customer_id) -> dict:
     """Delete a customer's alerts, incidents, consent records, isolation cases and GCRF recovery records in ONE transaction (all or nothing).
     Alerts and incidents belong to a customer through tenant_id; the host column is a machine name and says nothing about ownership.

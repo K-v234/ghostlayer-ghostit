@@ -1577,7 +1577,9 @@ def autonomous_response_history(entity_id: str = Query(None), limit: int = Query
         _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
         from autonomous_response import AutonomousResponseEngine
     engine = AutonomousResponseEngine()
-    return JSONResponse({"decisions": engine.get_decision_history(entity_id, limit)})
+    # The engine is retired: it never acts (test_autonomous_retired.py). These rows are simulated recommendations only; real response goes
+    # through GCRF and the operator workflow.
+    return JSONResponse({"decisions": engine.get_decision_history(entity_id, limit), "simulation_only": True, "actions_enabled": False})
 @app.get("/predict/{tactic}")
 def predict_next(tactic: str):
     """

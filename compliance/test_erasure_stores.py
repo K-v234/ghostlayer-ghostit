@@ -74,5 +74,36 @@ class Provenance(unittest.TestCase):
         self.assertEqual(self.api()._erase_provenance("tenant-a")[0]["status"], "failed")
 
 
+class Retry(unittest.TestCase):
+    def setUp(self):
+        T.fresh()
+
+    def test_a_failed_erasure_is_retried_and_a_pending_one_is_left_alone(self):
+        api = E.ErasureAPI(dsn=DSN, ch=None)
+        calls = []
+        names = ("_erase_postgres", "_erase_parquet", "_erase_objstore", "_erase_clickhouse", "_erase_legacy_events", "_erase_provenance")
+        orig = {n: getattr(E.ErasureAPI, n) for n in names}
+        state = {"fail": True}
+        def pg(self_, cid):
+            calls.append(cid)
+            return ({"status": "failed", "reason": "down"}, 0) if state["fail"] else ({"status": "done"}, 0)
+        E.ErasureAPI._erase_postgres = pg
+        try:
+            for name in ("_erase_parquet", "_erase_objstore", "_erase_clickhouse", "_erase_legacy_events", "_erase_provenance"):
+                setattr(E.ErasureAPI, name, lambda s, c: ({"status": "not_configured"}, 0))
+            r = api.request_erasure("tenant-a")
+            self.assertEqual(r.status, "failed")
+            waiting = api.create_erasure("tenant-b")            # awaiting the second operator
+            state["fail"] = False
+            done = api.retry_failed()
+            self.assertEqual([d.status for d in done], ["complete"])
+            self.assertEqual(api.get_status(waiting.erasure_id).status, "pending")
+            self.assertNotIn("tenant-b", calls)
+            self.assertEqual(api.retry_failed(), [])            # nothing left to retry
+        finally:
+            for n, f in orig.items():
+                setattr(E.ErasureAPI, n, f)
+
+
 if __name__ == "__main__":
     unittest.main()
