@@ -15,6 +15,7 @@ import json
 import logging
 import threading
 import urllib.request
+from entity_key import process_key, scope_of, proc_node_id
 from typing import Optional
 
 sys.path.insert(0, os.path.expanduser("~/ghostlayer"))
@@ -105,16 +106,17 @@ class CausalEngine:
             etype = event.get("event_type", event.get("type", ""))
             path  = event.get("path", "")
             ts    = event.get("ts", time.time() * 1e9) / 1e9
-            node_id = f"proc:{pid}"
+            node_id = proc_node_id(event, pid)
             self.store.save_node(node_id, "process",
                 {"pid": pid, "comm": event.get("comm", "")}, ts)
             if path:
-                fnode = f"file:{path}"
+                sc = scope_of(event)
+                fnode = f"file:{sc}|{path}" if sc else f"file:{path}"
                 self.store.save_node(fnode, "file", {"path": path}, ts)
                 self.store.save_edge(node_id, fnode, etype, ts)
 
-    def analyze_pid(self, pid: int) -> Optional[dict]:
-        subgraph = self.graph.get_subgraph(pid)
+    def analyze_pid(self, pid: int, scope: str = "") -> Optional[dict]:
+        subgraph = self.graph.get_subgraph(pid, scope=scope)
         if len(subgraph.get("nodes", [])) < self.SUBGRAPH_SIZE:
             return None
         violation = _inv_mod.check_invariants(subgraph)
@@ -157,10 +159,11 @@ class CausalEngine:
                     new_pids = 0
                     for event in events:
                         pid = event.get("pid", 0)
-                        if pid > 0 and pid not in seen_pids:
-                            seen_pids.add(pid)
+                        key = process_key(event, pid)
+                        if pid > 0 and key not in seen_pids:
+                            seen_pids.add(key)
                             new_pids += 1
-                            self.analyze_pid(pid)
+                            self.analyze_pid(pid, scope_of(event))
                     log.info(f"[DIAG] Analyzed {new_pids} new pids")
             except Exception as e:
                 log.error(f"[DIAG] Loop error: {e}", exc_info=True)

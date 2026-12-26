@@ -11,6 +11,9 @@ import time
 import logging
 from enum import Enum
 from dataclasses import dataclass, field
+import sys as _s, os as _o
+_s.path.insert(0, _o.path.dirname(_o.path.abspath(__file__)))
+from entity_key import scope_of, process_key, proc_node_id
 from typing import Optional, List, Dict, Set
 
 log = logging.getLogger(__name__)
@@ -64,7 +67,9 @@ class ProvenanceGraph:
     def __init__(self):
         self.nodes: Dict[str, GraphNode] = {}
         self.edges: List[GraphEdge] = []
-        self._pid_to_node: Dict[int, str] = {}
+        self._scope = ""
+        self._event: dict = {}
+        self._pid_to_node: Dict[tuple, str] = {}   # (scope, pid) -> node id; pids repeat across boots, machines and tenants
 
     def add_event(self, event: dict):
         """Process a single eBPF event and update graph."""
@@ -74,6 +79,9 @@ class ProvenanceGraph:
         comm  = event.get("comm", "")
         path  = event.get("path", "")
         ts    = event.get("ts", time.time())
+        sc    = scope_of(event)
+        self._scope = sc
+        self._event = event
 
         if etype in ("exec", "fork", "clone", "vfork"):
             self._handle_process(pid, ppid, comm, ts)
@@ -88,7 +96,8 @@ class ProvenanceGraph:
             self._handle_credential(pid, comm, etype, ts)
 
     def _handle_process(self, pid: int, ppid: int, comm: str, ts: float):
-        node_id = f"proc:{pid}"
+        sc = self._scope
+        node_id = proc_node_id(self._event, pid)
         if node_id not in self.nodes:
             self.nodes[node_id] = GraphNode(
                 node_id=node_id,
@@ -96,10 +105,10 @@ class ProvenanceGraph:
                 attrs={"pid": pid, "comm": comm},
                 ts=ts
             )
-            self._pid_to_node[pid] = node_id
+            self._pid_to_node[(sc, pid)] = node_id
 
         # Add edge from parent
-        parent_id = self._pid_to_node.get(ppid)
+        parent_id = self._pid_to_node.get((sc, ppid))
         if parent_id:
             self.edges.append(GraphEdge(
                 src_id=parent_id,
@@ -111,7 +120,7 @@ class ProvenanceGraph:
     def _handle_file(self, pid: int, path: str, etype: str, ts: float):
         if not path:
             return
-        file_id = f"file:{path}"
+        file_id = f"file:{self._scope}|{path}" if self._scope else f"file:{path}"
         if file_id not in self.nodes:
             self.nodes[file_id] = GraphNode(
                 node_id=file_id,
@@ -119,7 +128,7 @@ class ProvenanceGraph:
                 attrs={"path": path},
                 ts=ts
             )
-        proc_id = self._pid_to_node.get(pid)
+        proc_id = self._pid_to_node.get((self._scope, pid))
         if proc_id:
             edge_type = EdgeType.WROTE if "write" in etype else EdgeType.READ
             self.edges.append(GraphEdge(
@@ -132,7 +141,7 @@ class ProvenanceGraph:
     def _handle_network(self, pid: int, dst: str, ts: float):
         if not dst:
             return
-        net_id = f"net:{dst}"
+        net_id = f"net:{self._scope}|{dst}" if self._scope else f"net:{dst}"
         if net_id not in self.nodes:
             self.nodes[net_id] = GraphNode(
                 node_id=net_id,
@@ -140,7 +149,7 @@ class ProvenanceGraph:
                 attrs={"dst": dst},
                 ts=ts
             )
-        proc_id = self._pid_to_node.get(pid)
+        proc_id = self._pid_to_node.get((self._scope, pid))
         if proc_id:
             self.edges.append(GraphEdge(
                 src_id=proc_id,
@@ -150,7 +159,7 @@ class ProvenanceGraph:
             ))
 
     def _handle_credential(self, pid: int, comm: str, etype: str, ts: float):
-        cred_id = f"cred:{pid}:{etype}"
+        cred_id = f"cred:{process_key(self._event, pid)}:{etype}"
         if cred_id not in self.nodes:
             self.nodes[cred_id] = GraphNode(
                 node_id=cred_id,
@@ -158,7 +167,7 @@ class ProvenanceGraph:
                 attrs={"type": etype, "comm": comm},
                 ts=ts
             )
-        proc_id = self._pid_to_node.get(pid)
+        proc_id = self._pid_to_node.get((self._scope, pid))
         if proc_id:
             self.edges.append(GraphEdge(
                 src_id=proc_id,
@@ -167,9 +176,9 @@ class ProvenanceGraph:
                 ts=ts
             ))
 
-    def get_subgraph(self, root_pid: int, depth: int = 3) -> dict:
+    def get_subgraph(self, root_pid: int, depth: int = 3, scope: str = "") -> dict:
         """Get subgraph rooted at a process — for GNN input."""
-        root_id = self._pid_to_node.get(root_pid)
+        root_id = self._pid_to_node.get((scope, root_pid))
         if not root_id:
             return {"nodes": [], "edges": []}
 
