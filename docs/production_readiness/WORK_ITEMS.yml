@@ -409,7 +409,10 @@ items:
   test_command: tests
   acceptance: explanation rebuilt from event ids
   evidence_path: artifacts/acceptance/WI-CA-03/
-  status: open
+  status: partly-done
+  note: 'causal-engine/explain_payload.py explanation_for(): edges with the event id that produced each, the unique event_ids, context from the operator criticality catalog only (unknown stays unknown,
+    criticality 100), complete=false with a missing list when any edge has no event id. 4 tests. Open: nothing in the dashboard or GCRF calls it yet; rows written before CA-02 have no event ids; "service/dependency
+    context" is only what the operator catalog holds (no discovery).'
 - id: WI-DE-01
   phase: 6
   severity: critical
