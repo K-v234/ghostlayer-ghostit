@@ -96,4 +96,18 @@ class T(unittest.TestCase):
         self.assertNotIn("r1", {r.scenario_id for r in rows}); self.assertNotIn("malicious", {r.label for r in rows})
         with self.assertRaises(C.CaptureError): C.build_rows(self.ep, self.cp, exclude=("nope",))
 
+    def test_boot_relative_ts_uses_wall_and_never_a_fake_time(self):
+        write(self.cp, cap(*BASE)); self.events()
+        evs = [json.loads(l) for l in open(self.ep)]
+        for e in evs:
+            e["wall"] = int(e["ts"] / 1e9); e["ts"] = 11105089687003 + len(str(e["event_uuid"]))   # Linux style: nanoseconds since boot
+        evs.sort(key=lambda e: e["wall"]); write(self.ep, evs)
+        rows, st = C.build_rows(self.ep, self.cp)
+        self.assertGreater(len(rows), 0); self.assertIn("malicious", {r.label for r in rows}); self.assertNotIn("event_time_not_a_wall_clock", st["dropped"])
+        for e in evs: e.pop("wall")                                                  # without `wall` the boot-relative ts is refused, not guessed
+        write(self.ep, evs)
+        rows, st = C.build_rows(self.ep, self.cp)
+        self.assertEqual(rows, []); self.assertGreater(st["dropped"]["event_time_not_a_wall_clock"], 0)
+        with self.assertRaises(C.CaptureError): C.build_dataset(os.path.join(self.d, "x"), self.ep, self.cp, "t")
+
 if __name__ == "__main__": unittest.main()
