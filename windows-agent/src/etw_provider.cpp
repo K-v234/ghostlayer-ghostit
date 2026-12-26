@@ -582,6 +582,25 @@ void EtwProvider::enqueue_for_ppid_enrichment(ghost_event_t evt)
 // queued events using whatever the map currently has (a few seconds
 // of staleness is harmless -- parent-child relationships don't change
 // after a process starts).
+// Command line -> arguments only (what LOLBin / shadow-copy rules match, e.g. "delete shadows /all /quiet"); handles quoted and unquoted programs.
+static std::string args_from_cmdline(const std::string& cmdline_utf8)
+{
+    size_t args_start = std::string::npos;
+    if (!cmdline_utf8.empty() && cmdline_utf8[0] == '"') {
+        size_t close_quote = cmdline_utf8.find('"', 1);
+        if (close_quote != std::string::npos) args_start = close_quote + 1;
+    } else {
+        size_t space_pos = cmdline_utf8.find(" -");
+        if (space_pos == std::string::npos) space_pos = cmdline_utf8.find(" /");
+        if (space_pos == std::string::npos) space_pos = cmdline_utf8.find(' ');   // "vssadmin.exe delete shadows": no dash or slash before the first word
+        if (space_pos != std::string::npos) args_start = space_pos;
+    }
+    std::string args_only = (args_start != std::string::npos && args_start < cmdline_utf8.size()) ? cmdline_utf8.substr(args_start) : cmdline_utf8;
+    size_t first_nonspace = args_only.find_first_not_of(' ');
+    if (first_nonspace != std::string::npos) args_only = args_only.substr(first_nonspace);
+    return args_only;
+}
+
 void EtwProvider::ppid_worker_loop()
 {
     auto last_refresh = std::chrono::steady_clock::now() - std::chrono::seconds(10);
@@ -621,6 +640,22 @@ void EtwProvider::ppid_worker_loop()
             // Keep a CRITICAL priority set by the detectors (canary, ETW-TI, temp image loads); everything
             // else stays "high" as before. GHOST_LAYER_ETW (0x02) belongs in the layer field, not priority.
             // Name every event by its process, not just ProcessStart: use the cache, then the Win32 lookup.
+            // Command line: Windows announces a process before its start-up parameters can always be read. Try once more here, a moment later,
+            // while the process may still be running (a few-millisecond program is gone by then and stays without arguments).
+            if (evt.reserved[0] == 1 && evt.reserved[1] != 1 && evt.pid > 4) {
+                std::wstring cl = read_process_cmdline(evt.pid);
+                if (!cl.empty()) {
+                    std::string args = args_from_cmdline(wstr_to_utf8(cl));
+                    strncpy(evt.path, args.c_str(), sizeof(evt.path) - 1);
+                    evt.path[sizeof(evt.path) - 1] = 0;
+                    evt.reserved[1] = 1;
+                    ++cmdline_ok_retry_;
+                } else {
+                    ++cmdline_missing_;
+                }
+            } else if (evt.reserved[0] == 1 && evt.reserved[1] == 1) {
+                ++cmdline_ok_first_;
+            }
             // A ProcessStart names its own process: remember it, so file/network events that arrive after a fast exit still carry the name.
             if (evt.reserved[0] == 1 && evt.comm[0] != 0 && evt.pid > 4) {
                 std::lock_guard<std::mutex> mlk(snapshot_map_mutex_);
@@ -757,34 +792,16 @@ bool EtwProvider::parse_process_event(PEVENT_RECORD record, ghost_event_t& out)
         std::wstring cmdline = read_process_cmdline(out.pid);
         if (!cmdline.empty()) {
             std::string cmdline_utf8 = wstr_to_utf8(cmdline);
-            // Strip the executable path, keep only arguments -- that's
-            // what LOLBin detection actually matches against (e.g.
-            // "-urlcache -f http://..." not the full certutil.exe path).
-            // Handles both quoted ("C:\path\app.exe" -args) and
-            // unquoted (C:\path\app.exe -args) command lines.
-            size_t args_start = std::string::npos;
-            if (!cmdline_utf8.empty() && cmdline_utf8[0] == '"') {
-                size_t close_quote = cmdline_utf8.find('"', 1);
-                if (close_quote != std::string::npos) args_start = close_quote + 1;
-            } else {
-                size_t space_pos = cmdline_utf8.find(" -");
-                if (space_pos == std::string::npos) space_pos = cmdline_utf8.find(" /");
-                if (space_pos != std::string::npos) args_start = space_pos;
-            }
-            std::string args_only = (args_start != std::string::npos && args_start < cmdline_utf8.size())
-                ? cmdline_utf8.substr(args_start)
-                : cmdline_utf8;
-            // Trim leading whitespace
-            size_t first_nonspace = args_only.find_first_not_of(' ');
-            if (first_nonspace != std::string::npos) args_only = args_only.substr(first_nonspace);
-
+            std::string args_only = args_from_cmdline(cmdline_utf8);
             strncpy(out.path, args_only.c_str(), sizeof(out.path)-1);
             out.path[sizeof(out.path)-1] = 0;
+            out.reserved[1] = 1;   // path holds the arguments
         }
         // The process was already gone (fast exit) so there is no command line to read: keep the image path from the event, as before.
         if (out.path[0] == 0 && !img_path.empty()) {
             strncpy(out.path, img_path.c_str(), sizeof(out.path)-1);
             out.path[sizeof(out.path)-1] = 0;
+            out.reserved[1] = 2;   // path holds the image path (no arguments could be read yet)
         }
     }
 
@@ -1395,6 +1412,7 @@ void EtwProvider::watchdog_loop()
                       << " network=" << raw_network_ << " file=" << raw_file_ << " other=" << raw_other_
                       << " | parsed=" << parsed_ << " dropped=" << unparsed_
                       << " | forwarded=" << events_captured_ << " queue_dropped=" << queue_dropped_
+                      << " | cmdline first=" << cmdline_ok_first_ << " retry=" << cmdline_ok_retry_ << " missing=" << cmdline_missing_
                       << " | session events_lost=" << events_lost << " rt_buffers_lost=" << rt_buffers_lost
                       << " buffers_written=" << buffers_written << "\n";
             last_stats_total_ = raw_total ? raw_total : 1;
