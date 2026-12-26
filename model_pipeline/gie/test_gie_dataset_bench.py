@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import pickle
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -138,7 +139,7 @@ class Bench(unittest.TestCase):
 
     def test_baselines_are_present_and_the_trivial_one_detects_nothing(self):
         r = bench.run(self.d, tempfile.mkdtemp(), 7)
-        self.assertEqual(set(r["candidates"]), {"always_benign", "robust_zscore", "isolation_forest"})
+        self.assertEqual(set(r["candidates"]), {"always_benign", "robust_zscore", "feature_calibrated_z", "isolation_forest"})
         self.assertEqual(r["candidates"]["always_benign"]["test"]["recall"], 0.0)
 
     def test_metrics_include_the_required_views(self):
@@ -180,6 +181,23 @@ class TestSplitFloor(unittest.TestCase):
             S.assert_no_leakage(sp)
             for name in ("train", "val", "test"):
                 self.assertEqual({r.family for r in sp[name]}, {"dev_build", "office", "ransomware_like"}, (seed, name))
+
+
+class TestFeatureCalibrated(unittest.TestCase):
+    def test_a_quiet_feature_rise_is_seen_when_a_noisy_feature_sets_the_global_threshold(self):
+        import numpy as np
+        rng = np.random.RandomState(1)
+        n = 200
+        X = np.column_stack([rng.normal(50, 1.0, n), rng.normal(10, 5, n)])          # col 0 quiet, col 1 noisy
+        X[::10, 1] += 200                                                              # the noisy one has big benign bursts
+        M = np.ones_like(X, dtype=bool)
+        plain, cal = bench.RobustZ().fit(X, M), bench.FeatureCalibratedZ().fit(X, M)
+        thr_plain = float(np.quantile(plain.score(X, M), 0.99)); thr_cal = float(np.quantile(cal.score(X, M), 0.99))
+        attack = np.array([[58.0, 10.0]]); am = np.ones_like(attack, dtype=bool)       # 8 sigma on the quiet feature only
+        self.assertLess(plain.score(attack, am)[0], thr_plain)                           # masked by the noisy benign bursts
+        self.assertGreater(cal.score(attack, am)[0], thr_cal)                            # seen
+        self.assertEqual(len(pickle.loads(cal.blob())), 4)
+
 
 
 if __name__ == "__main__":
