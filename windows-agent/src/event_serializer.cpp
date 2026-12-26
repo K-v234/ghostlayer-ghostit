@@ -80,6 +80,9 @@ std::string serialize_event(const ghost_event_t& evt) {
     // nlohmann auto-escapes backslashes in std::string
     std::string path_str(evt.path, strnlen(evt.path, sizeof(evt.path)));
     j["path"]       = path_str;
+    // LC-05: for a process start whose command-line arguments were read (reserved[1]==1), path holds the arguments. The platform maps the
+    // "cmdline" field to the stored args; the old pipeline copied path into args, the new sender/gateway path does not.
+    if (evt.event_type == GHOST_EVT_PROCESS_CREATE && evt.reserved[1] == 1 && !path_str.empty()) j["cmdline"] = path_str;
     j["agent"]      = "windows-c9";
     j["machine_id"]  = get_machine_hostname();
     if (evt.event_type == GHOST_EVT_FILE_RENAME && evt.reserved[12] == 1) {
