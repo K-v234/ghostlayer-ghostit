@@ -53,17 +53,24 @@ jobs:
 
   python-static:
     runs-on: ubuntu-22.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: pip install bandit pip-audit
-      - name: Static analysis (high severity blocks; medium findings are reviewed by hand, most are noise)
-        run: bandit -r . -x ./tests,./node_modules,./dashboard/node_modules -lll -q
-      - name: Dependency audit
-        run: pip-audit -r requirements-ci.txt
+      - run: pip install bandit==1.9.4 pip-audit==2.9.0
+      - name: Scanner gate self-test (a broken tool must not read as clean)
+        run: python3 scripts/production_readiness/test_scan_gate.py
+      - name: Static analysis (a NEW high finding blocks; a tool failure blocks as TOOL FAILURE; baseline in scan_baseline.json)
+        run: python3 scripts/production_readiness/scan_gate.py bandit --sarif bandit.sarif -- -r . -x ./tests,./node_modules,./dashboard/node_modules
+      - name: Dependency audit (a new known vulnerability blocks)
+        run: python3 scripts/production_readiness/scan_gate.py pip-audit --sarif pip-audit.sarif -- -r requirements-ci.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scan-sarif
+          path: "*.sarif"
+          if-no-files-found: ignore
 
   rust-audit:
     runs-on: ubuntu-22.04
