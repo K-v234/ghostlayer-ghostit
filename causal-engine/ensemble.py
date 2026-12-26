@@ -59,7 +59,8 @@ class CausalEngine:
         self.graph    = _graph_mod.ProvenanceGraph()
         self.store    = _store_mod.ProvenanceStore()
         self.ensemble = _gnn_mod.GraphSAGEEnsemble()
-        self._offset  = 0
+        self._offset  = self.store.get_checkpoint("pipeline_offset")   # durable: a restart resumes, it does not start over
+        self._pending = 0
         self._lock    = threading.Lock()
         log.info("C4 Causal Engine initialized")
 
@@ -69,8 +70,7 @@ class CausalEngine:
             with urllib.request.urlopen(url, timeout=10) as r:
                 data = json.loads(r.read())
             events = data.get("events", [])
-            if events:
-                self._offset += len(events)
+            self._pending = len(events)    # the offset moves only after these are stored (see _commit)
             return events
         except Exception as e:
             log.error(f"Pipeline fetch error: {e}")
@@ -107,13 +107,18 @@ class CausalEngine:
             path  = event.get("path", "")
             ts    = event.get("ts", time.time() * 1e9) / 1e9
             node_id = proc_node_id(event, pid)
+            sc, eid = scope_of(event), str(event.get("event_id") or "")
             self.store.save_node(node_id, "process",
-                {"pid": pid, "comm": event.get("comm", "")}, ts)
+                {"pid": pid, "comm": event.get("comm", "")}, ts, scope=sc, source_event_id=eid)
             if path:
-                sc = scope_of(event)
                 fnode = f"file:{sc}|{path}" if sc else f"file:{path}"
-                self.store.save_node(fnode, "file", {"path": path}, ts)
-                self.store.save_edge(node_id, fnode, etype, ts)
+                self.store.save_node(fnode, "file", {"path": path}, ts, scope=sc, source_event_id=eid)
+                self.store.save_edge(node_id, fnode, etype, ts, scope=sc, source_event_id=eid)
+
+    def _commit(self):
+        self._offset += self._pending
+        self._pending = 0
+        self.store.set_checkpoint("pipeline_offset", self._offset)
 
     def analyze_pid(self, pid: int, scope: str = "") -> Optional[dict]:
         subgraph = self.graph.get_subgraph(pid, scope=scope)
@@ -156,6 +161,7 @@ class CausalEngine:
                 log.info(f"[DIAG] Fetched {len(events)} events")
                 if events:
                     self.process_events(events)
+                    self._commit()
                     new_pids = 0
                     for event in events:
                         pid = event.get("pid", 0)

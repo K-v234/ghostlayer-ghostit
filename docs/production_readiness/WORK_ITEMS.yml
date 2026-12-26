@@ -393,7 +393,11 @@ items:
   test_command: graph restart tests
   acceptance: no duplicate edges after replay
   evidence_path: artifacts/acceptance/WI-CA-02/
-  status: open
+  status: partly-done
+  note: 'causal-engine/store.py: scope + source_event_id columns on nodes and edges (old databases upgrade in place, tested with indexes), content-derived edge id so replay makes no duplicate edge, durable
+    pipeline-offset checkpoint (ensemble advances it only after the events are stored; before, it advanced at fetch and a crash lost the batch), erase_tenant(tenant) (prefix-exact: tenant a does not match
+    ab; unscoped legacy rows are counted, never deleted), cleanup_old TTL exists. 4 tests (test_prov_store.py). Open: nothing calls cleanup_old on a schedule; erase_tenant is not wired into the erasure
+    workflow (PR-02); old rows have no scope; graph edges in memory (graph.py) are not persisted.'
 - id: WI-CA-03
   phase: 5
   severity: medium

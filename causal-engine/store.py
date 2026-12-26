@@ -54,25 +54,33 @@ class ProvenanceStore:
                 PRIMARY KEY (edge_id)
             )
         """)
+        # WI-CA-02: who/where/which event a node or edge came from, so it can be erased by tenant and rebuilt from event ids
+        for t in ("prov_nodes", "prov_edges"):
+            self.conn.execute(f"ALTER TABLE {t} ADD COLUMN IF NOT EXISTS scope VARCHAR")
+            self.conn.execute(f"ALTER TABLE {t} ADD COLUMN IF NOT EXISTS source_event_id VARCHAR")
+        self.conn.execute("CREATE TABLE IF NOT EXISTS prov_checkpoint (name VARCHAR PRIMARY KEY, value BIGINT NOT NULL)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_prov_src ON prov_edges(src_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_prov_dst ON prov_edges(dst_id)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_prov_ts  ON prov_nodes(ts)")
 
-    def save_node(self, node_id: str, ntype: str, attrs: dict, ts: float):
+    def save_node(self, node_id: str, ntype: str, attrs: dict, ts: float, scope: str = "", source_event_id: str = ""):
         try:
             self.conn.execute("""
-                INSERT OR REPLACE INTO prov_nodes VALUES (?, ?, ?, ?)
-            """, [node_id, ntype, json.dumps(attrs), ts])
+                INSERT OR REPLACE INTO prov_nodes (node_id, ntype, attrs, ts, scope, source_event_id) VALUES (?, ?, ?, ?, ?, ?)
+            """, [node_id, ntype, json.dumps(attrs), ts, scope or None, source_event_id or None])
         except Exception as e:
             log.error(f"Failed to save node {node_id}: {e}")
 
-    def save_edge(self, src_id: str, dst_id: str, etype: str, ts: float, attrs: dict | None = None):
+    def save_edge(self, src_id: str, dst_id: str, etype: str, ts: float, attrs: dict | None = None,
+                  scope: str = "", source_event_id: str = ""):
+        """The edge id is derived from its content, so replaying the same events never makes a second edge."""
         attrs = attrs or {}
         edge_id = f"{src_id}:{etype}:{dst_id}:{ts}"
         try:
             self.conn.execute("""
-                INSERT OR IGNORE INTO prov_edges VALUES (?, ?, ?, ?, ?, ?)
-            """, [edge_id, src_id, dst_id, etype, ts, json.dumps(attrs)])
+                INSERT OR IGNORE INTO prov_edges (edge_id, src_id, dst_id, etype, ts, attrs, scope, source_event_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """, [edge_id, src_id, dst_id, etype, ts, json.dumps(attrs), scope or None, source_event_id or None])
         except Exception as e:
             log.error(f"Failed to save edge {src_id}→{dst_id}: {e}")
 
@@ -124,6 +132,33 @@ class ProvenanceStore:
         self.conn.execute("DELETE FROM prov_nodes WHERE ts < ?", [cutoff])
         self.conn.execute("DELETE FROM prov_edges WHERE ts < ?", [cutoff])
         log.info(f"Provenance store cleaned: removed data older than {days} days")
+
+    # ---- WI-CA-02
+    def get_checkpoint(self, name: str) -> int:
+        r = self.conn.execute("SELECT value FROM prov_checkpoint WHERE name = ?", [name]).fetchone()
+        return int(r[0]) if r else 0
+
+    def set_checkpoint(self, name: str, value: int):
+        """Durable position. Call it only AFTER the events up to it are stored; a crash then replays, and replay is idempotent."""
+        self.conn.execute("INSERT OR REPLACE INTO prov_checkpoint VALUES (?, ?)", [name, int(value)])
+
+    def erase_tenant(self, tenant: str) -> dict:
+        """Delete every node and edge that came from a tenant (scope tenant:machine:boot). Nothing without a scope is touched:
+        those rows predate scoping and need an operator decision."""
+        pre = tenant + ":"
+        e = self.conn.execute("SELECT count(*) FROM prov_edges WHERE starts_with(scope, ?)", [pre]).fetchone()[0]
+        n = self.conn.execute("SELECT count(*) FROM prov_nodes WHERE starts_with(scope, ?)", [pre]).fetchone()[0]
+        self.conn.execute("DELETE FROM prov_edges WHERE starts_with(scope, ?)", [pre])
+        self.conn.execute("DELETE FROM prov_nodes WHERE starts_with(scope, ?)", [pre])
+        return {"nodes": n, "edges": e}
+
+    def unscoped_counts(self) -> dict:
+        return {"nodes": self.conn.execute("SELECT count(*) FROM prov_nodes WHERE scope IS NULL").fetchone()[0],
+                "edges": self.conn.execute("SELECT count(*) FROM prov_edges WHERE scope IS NULL").fetchone()[0]}
+
+    def events_behind(self, edge_id: str) -> str:
+        r = self.conn.execute("SELECT source_event_id FROM prov_edges WHERE edge_id = ?", [edge_id]).fetchone()
+        return r[0] if r and r[0] else ""
 
 # Singleton
 provenance_store = ProvenanceStore()
