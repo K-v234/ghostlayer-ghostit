@@ -468,7 +468,10 @@ items:
   test_command: 'tests: synthetic refused for signing'
   acceptance: production signing refuses synthetic data
   evidence_path: artifacts/acceptance/WI-ML-01/
-  status: open
+  status: done-unit-tested
+  note: 'model_pipeline/signing_guard.py: train.py now refuses to export or sign a model trained on synthetic or unknown data unless --allow-synthetic is given AND GHOST_PROFILE is not production/pilot
+    (then refused always). CI smoke run passes the flag. Verified: running train.py on this machine exported and signed nothing. learn.py stays the single gated lifecycle (build, shadow, human promotion).
+    Tests: model_pipeline/test_signing_guard.py.'
 - id: WI-ML-02
   phase: 7
   severity: high
@@ -479,7 +482,11 @@ items:
   test_command: restore and downgrade tests
   acceptance: recreate preserves state; downgrade refused
   evidence_path: artifacts/acceptance/WI-ML-02/
-  status: open
+  status: partly-done
+  note: 'Anti-rollback (highest accepted version) already existed in inference/signing.py and learn.py promotions.jsonl. Added: a corrupt/unreadable state file now refuses the load instead of resetting
+    to "nothing accepted"; in production/pilot an unrecordable version refuses the load; docker-compose.models.yml mounts ./data/model_state (persistent host path) and sets GHOST_MODEL_STATE. Tests inference/test_anti_rollback.py;
+    model_pipeline/test_learn.py (26) still passes. Open: create data/model_state before deploy; live check that recreating the detection container keeps the version; registry.py (C16) is a separate unused
+    list, retire or wire.'
 - id: WI-IN-01
   phase: 8
   severity: critical

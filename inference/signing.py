@@ -145,8 +145,14 @@ def _anti_rollback(model_path: str, manifest: dict) -> None:
     try:
         with open(state_path) as f:
             state = json.load(f)
-    except (OSError, ValueError):
-        state = {}
+        if not isinstance(state, dict):
+            raise ValueError("not a mapping")
+    except FileNotFoundError:
+        state = {}                       # first run: nothing accepted yet
+    except (OSError, ValueError) as e:
+        # WI-ML-02: an unreadable or corrupt state file must not silently reset the protection to "nothing accepted"
+        raise SecurityError(f"model version state {state_path} is unreadable or corrupt ({type(e).__name__}): refusing to load {model_path}. "
+                            "Restore it from backup; do not delete it to get past this")
     highest = state.get(name)
     v = manifest.get("model_version")
     if highest is not None:
@@ -162,6 +168,9 @@ def _anti_rollback(model_path: str, manifest: dict) -> None:
                 json.dump(state, f)
             os.replace(tmp, state_path)
         except OSError as e:
+            if os.environ.get("GHOST_PROFILE", "dev").strip().lower().startswith(("production", "prod", "pilot")):
+                # WI-ML-02: in production an unrecorded version means a later downgrade could not be detected
+                raise SecurityError(f"could not record accepted model version ({e}): refusing to load {model_path}; set GHOST_MODEL_STATE to a writable persistent path")
             log.warning(f"could not record accepted model version ({e}): set GHOST_MODEL_STATE to a writable path")
 
 

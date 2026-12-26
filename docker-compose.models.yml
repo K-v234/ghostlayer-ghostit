@@ -4,9 +4,12 @@ services:
   detection:
     environment:
       GHOST_TRUST_DIR: /etc/ghostit/trust-pub
+      # highest accepted model version, on a persistent host path so recreating the container cannot reset anti-rollback (WI-ML-02)
+      GHOST_MODEL_STATE: /var/lib/ghostit/model_state/model_versions.json
       GHOST_MODEL_KEYS_DIR: /etc/ghostit/model-pub
       GHOST_ONNX_SCORING: "${GHOST_ONNX_SCORING:-0}"
     volumes:
+      - ./data/model_state:/var/lib/ghostit/model_state
       - ./data/models/isolation_forest.onnx:/root/ghostlayer/data/models/isolation_forest.onnx:ro
       - ./data/models/isolation_forest.onnx.sig:/root/ghostlayer/data/models/isolation_forest.onnx.sig:ro
       - ./data/models/isolation_forest.onnx.hybrid.sig:/root/ghostlayer/data/models/isolation_forest.onnx.hybrid.sig:ro
