@@ -49,6 +49,27 @@ class RobustZ:
         return pickle.dumps((self.med.tolist(), self.scale.tolist(), self.usable.tolist()))
 
 
+class FeatureCalibratedZ(RobustZ):
+    """Same median/MAD z-scores as RobustZ, but each feature's z is divided by how far BENIGN TRAINING windows reach on that feature
+    (their 95th percentile of |z|, at least 1), and the score is the largest of those ratios. RobustZ lets the noisiest benign features
+    (an admin script's process starts, a backup's writes) set one threshold for every feature, which hides a clear rise on a quiet feature
+    (lab capture 2: a beacon's connection rate was 2-3x normal but below that threshold). Uses benign training windows only."""
+    name = "feature_calibrated_z"
+
+    def fit(self, X, M):
+        super().fit(X, M)
+        z = np.abs((X - self.med) / self.scale)
+        self.ref = np.array([max(float(np.quantile(z[M[:, j], j], 0.95)) if M[:, j].any() else 1.0, 1.0) for j in range(X.shape[1])])
+        return self
+
+    def score(self, X, M):
+        z = np.abs((X - self.med) / self.scale) / self.ref * (M & self.usable)
+        return z.max(axis=1)
+
+    def blob(self):
+        return pickle.dumps((self.med.tolist(), self.scale.tolist(), self.usable.tolist(), self.ref.tolist()))
+
+
 class IForest:
     name = "isolation_forest"
 
@@ -192,7 +213,7 @@ def run(dataset_dir, out_dir, seed=7, holdout_families=(), target_fpr=0.01):
     all_trusted = all(r.trusted for r in rows if r.label in ("benign", "malicious"))
     cpu0 = time.process_time()
     results = {}
-    for cand in (AlwaysBenign(), RobustZ(), IForest(seed)):
+    for cand in (AlwaysBenign(), RobustZ(), FeatureCalibratedZ(), IForest(seed)):
         model = cand.fit(Xt, Mt)
         thr = float(np.quantile(model.score(Xv, Mv), 1.0 - target_fpr)) if cand.name != "always_benign" else float("inf")
         results[cand.name] = {"threshold": None if thr == float("inf") else round(thr, 6), "model_sha256": hashlib.sha256(model.blob()).hexdigest(),
