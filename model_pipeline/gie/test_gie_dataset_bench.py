@@ -198,6 +198,31 @@ class TestFeatureCalibrated(unittest.TestCase):
         self.assertGreater(cal.score(attack, am)[0], thr_cal)                            # seen
         self.assertEqual(len(pickle.loads(cal.blob())), 4)
 
+class TestExplainPersistence(unittest.TestCase):
+    class R:
+        def __init__(self, run, ts, label):
+            self.scenario_id, self.label = run, label
+            self.record = type("Rec", (), {"ts": ts})()
+
+    def test_k_of_n_flags_a_window_only_after_enough_anomalies_inside_the_same_run(self):
+        from model_pipeline.gie import explain as X
+        rows = [self.R("a", t, "benign") for t in range(5)] + [self.R("b", t, "malicious") for t in range(5)]
+        raw = [False, True, False, False, False] + [False, True, True, True, False]
+        fl = X.persistent_flags(rows, raw, 2, 3)
+        self.assertEqual(list(fl[:5]), [False, False, False, False, False])           # one isolated spike in run a never reaches 2 of 3
+        self.assertEqual(list(fl[5:]), [False, False, True, True, True])              # sustained anomalies in run b do; the last window still has 2 of the last 3
+        fb, nb, dm, nm, delay = X.run_level(rows, fl)
+        self.assertEqual((fb, nb, dm, nm, delay), (0, 1, 1, 1, 2.0))
+
+    def test_explain_runs_on_a_dataset_and_reports_the_rules(self):
+        from model_pipeline.gie import explain as X
+        d = tempfile.mkdtemp()
+        lab.build_dataset(d, seed=3)
+        out = X.explain(d, holdout=("c2",), quantiles=(0.99,), rules=((1, 1), (2, 3)))
+        self.assertIn("threshold (99th pct", out)
+        self.assertIn("1 of last 1", out)
+        self.assertIn("2 of last 3", out)
+
 
 
 if __name__ == "__main__":
