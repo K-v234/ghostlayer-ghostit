@@ -100,6 +100,15 @@ class Retry(unittest.TestCase):
             self.assertEqual(api.get_status(waiting.erasure_id).status, "pending")
             self.assertNotIn("tenant-b", calls)
             self.assertEqual(api.retry_failed(), [])            # nothing left to retry
+            # a run that died after starting: pending with a stale running mark is re-run, a fresh one is not
+            crashed = api.create_erasure("tenant-c")
+            with G.connect(DSN) as c:
+                CS.mark_erasure_running(c, crashed.erasure_id)
+            self.assertEqual(api.retry_failed(), [])            # started a moment ago: may still be running
+            with G.connect(DSN) as c:
+                c.execute("UPDATE erasure_records SET detail = jsonb_build_object('running_since', (now() - interval '2 hours')::text) WHERE erasure_id = %s", (crashed.erasure_id,))
+            self.assertEqual([d.status for d in api.retry_failed()], ["complete"])
+            self.assertEqual(api.get_status(waiting.erasure_id).status, "pending")
         finally:
             for n, f in orig.items():
                 setattr(E.ErasureAPI, n, f)

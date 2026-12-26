@@ -88,10 +88,19 @@ def erasures_for(conn, customer_id):
                         "ORDER BY requested_at", (customer_id,)).fetchall()
 
 
-def failed_erasures(conn, limit=20):
-    """Erasures that ended 'failed' (a store was down or a step errored). Re-running is safe: every step deletes what is still there."""
-    return conn.execute("SELECT " + _ERASURE_COLS + " FROM erasure_records WHERE status = 'failed' ORDER BY requested_at LIMIT %s",
-                        (limit,)).fetchall()
+def mark_erasure_running(conn, erasure_id):
+    """Written just before the stores are touched. A record that is still 'pending' with this mark was started and never finished
+    (the process died): it is safe to re-run. A pending record WITHOUT the mark is waiting for a second approver and must not be run."""
+    conn.execute("UPDATE erasure_records SET detail = COALESCE(detail, '{}'::jsonb) || jsonb_build_object('running_since', now()::text) "
+                 "WHERE erasure_id = %s AND status = 'pending'", (erasure_id,))
+
+
+def failed_erasures(conn, limit=20, stale_minutes=30):
+    """Erasures that ended 'failed' (a store was down or a step errored), and ones that were started and never finished (a crash).
+    Re-running is safe: every step deletes what is still there."""
+    return conn.execute("SELECT " + _ERASURE_COLS + " FROM erasure_records WHERE status = 'failed' "
+                        "OR (status = 'pending' AND detail ? 'running_since' AND (detail->>'running_since')::timestamptz < now() - make_interval(mins => %s)) "
+                        "ORDER BY requested_at LIMIT %s", (stale_minutes, limit)).fetchall()
 
 
 def erase_customer(conn, customer_id) -> dict:

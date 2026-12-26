@@ -22,6 +22,20 @@ def ev(i, **k):
     return d
 
 
+def client_hello(ciphers, exts):
+    """A minimal valid TLS ClientHello record (what the eBPF probe ships as hex in the event's file field)."""
+    import struct
+    body = b"\x03\x03" + bytes(32) + b"\x00" + struct.pack("!H", 2 * len(ciphers)) + b"".join(struct.pack("!H", c) for c in ciphers) + b"\x01\x00"
+    ex = b"".join(struct.pack("!HH", t, 0) for t in exts)
+    body += struct.pack("!H", len(ex)) + ex
+    hs = b"\x01" + struct.pack("!I", len(body))[1:] + body
+    return b"\x16\x03\x01" + struct.pack("!H", len(hs)) + hs
+
+
+C2_HELLO = client_hello([0x1301, 0xc02f, 0x009c], [0x0000, 0x000a, 0x0017])
+BENIGN_HELLO = client_hello([0x1301, 0x1302], [0x0000, 0x002b])
+
+
 def corpus():
     c = [ev(1), ev(2, comm="powershell.exe", type="process_exec", args="-enc SQBFAFgA", ppid=999),
          ev(3, comm="wmic.exe", type="process_exec", pid=3000, ppid=1),
@@ -63,6 +77,9 @@ def corpus():
     # impossible travel (WI-PL-01 wider corpus): the same uid logs in from two different source addresses back to back
     c.append(ev(900, comm="sshd", type="ssh_login", uid=1500, source_ip="198.51.100.20", args=""))
     c.append(ev(901, comm="sshd", type="ssh_login", uid=1500, source_ip="203.0.113.77", args=""))
+    # JA4: one ClientHello whose fingerprint is on the known-C2 list (alerts) and one that is not (silent)
+    c.append(ev(910, comm="beacon", type="tls_client_hello", file=C2_HELLO.hex(), source_ip="10.0.0.5", daddr="192.0.2.50", dport=443, args=""))
+    c.append(ev(911, comm="firefox", type="tls_client_hello", file=BENIGN_HELLO.hex(), source_ip="10.0.0.5", daddr="192.0.2.51", dport=443, args=""))
     return c
 
 
@@ -70,6 +87,7 @@ def run():
     sent = []
     E.send_to_pipeline = lambda d, h, p: sent.extend(d)
     eng = E.DetectionEngine("http://x", 1, 100, "127.0.0.1", 1)
+    eng._ja4._c2_hashes.add(eng._ja4.compute_ja4(C2_HELLO))      # in memory only: the on-disk C2 list is not touched
     cor = corpus()
     eng._fetch_new = lambda: cor
     eng._fetch_supplemental = lambda: []
