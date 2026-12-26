@@ -579,8 +579,9 @@ items:
   evidence_path: artifacts/acceptance/WI-SEC-01/
   status: partly-done
   note: 'scripts/production_readiness/scan_gate.py wraps bandit and pip-audit: tool missing/crash/unreadable output/zero lines scanned = exit 3 TOOL FAILURE (never clean); new high/critical vs scan_baseline.json
-    blocks; SARIF written and uploaded. Versions pinned in security.yml; python-static no longer continue-on-error. 4 tests incl. broken tool. Open: gitleaks (secret-scan still advisory and downloads unpinned/unverified
-    binary), cargo-audit, npm audit, Trivy (download fails in CI) still advisory; pip-audit has no severity so any vuln blocks.'
+    blocks; SARIF written and uploaded. Versions pinned in security.yml; python-static no longer continue-on-error. 4 tests incl. broken tool. gitleaks 8.18.4 now pinned with sha256 verified, blocks on
+    a NEW leak (baseline scripts/production_readiness/gitleaks_baseline.json = 7 redacted canary/test-fixture findings; exit other than 0/1 = TOOL FAILURE). Open: cargo-audit, npm audit, Trivy (download
+    fails in CI) still advisory; pip-audit has no severity so any vuln blocks.'
 - id: WI-SEC-02
   phase: 9
   severity: high

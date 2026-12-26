@@ -100,15 +100,24 @@ jobs:
 
   secret-scan:
     runs-on: ubuntu-22.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Scan the history for secrets
+      - name: Fetch gitleaks, pinned version, checksum verified (a mismatch fails the job)
         run: |
-          curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz | tar -xz gitleaks
-          ./gitleaks detect --source . --redact --no-banner || echo "findings: the revoked key e5fc... is expected in history"
+          set -euo pipefail
+          curl -sSfL -o gitleaks.tgz https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz
+          echo "ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d  gitleaks.tgz" | sha256sum -c -
+          tar -xzf gitleaks.tgz gitleaks
+      - name: Scan the whole history (exit 1 = NEW leak; any other exit = tool failure; baseline holds the 7 known canary/test fixtures)
+        run: |
+          set +e
+          ./gitleaks detect --source . --redact --no-banner --baseline-path scripts/production_readiness/gitleaks_baseline.json
+          rc=$?
+          if [ "$rc" = "0" ]; then echo "no new leaks"; exit 0; fi
+          if [ "$rc" = "1" ]; then echo "NEW LEAK FOUND"; exit 1; fi
+          echo "TOOL FAILURE (gitleaks exit $rc): this is NOT a clean result"; exit 3
 
   container-scan:
     runs-on: ubuntu-22.04
