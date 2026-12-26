@@ -1,0 +1,27 @@
+# WI-IN-01: deployment profiles. A profile is an ordered list of compose files plus the rules the validator enforces on them.
+# scripts/deploy/validate_profile.py <profile> resolves it (files exist and parse, every required ${VAR} is provided, published ports and
+# privileges are inside the profile's allowances) and prints the dry-run plan. It starts nothing.
+# A profile with an empty compose_files list is NOT ready: capture the lab's real list first with scripts/deploy/capture_profile.sh
+# (read-only, run on the platform VM), review it, and paste it here. Never write a list from memory: a wrong list drops services.
+version: 1
+profiles:
+  dev:
+    description: developer laptop; base compose file only, nothing hardened
+    compose_files: [docker-compose.yml]
+    public_ports: any
+    allow_privileged: any
+    required_env: []
+  pilot-single-node:
+    description: one customer, one host (the lab VM shape); published ports private unless listed
+    status: needs-lab-capture
+    compose_files: []
+    public_ports: ["ghostit-gateway:*", "dashboard:*"]       # gateway (agents) and the dashboard behind the proxy; everything else loopback
+    allow_privileged: []
+    required_env: [GHOST_PG_PASSWORD, GHOST_INTERNAL_SECRET]
+  production:
+    description: pilot-single-node plus every hardening overlay; no unlisted public port, no privileged container
+    status: needs-lab-capture
+    compose_files: []
+    public_ports: ["ghostit-gateway:*"]
+    allow_privileged: []
+    required_env: [GHOST_PG_PASSWORD, GHOST_INTERNAL_SECRET]

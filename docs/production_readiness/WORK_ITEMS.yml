@@ -497,7 +497,11 @@ items:
   test_command: validator test over OVERLAY_INVENTORY
   acceptance: manifest resolves all required variables
   evidence_path: artifacts/acceptance/WI-IN-01/
-  status: open
+  status: partly-done
+  note: 'deploy/profiles.yml (dev, pilot-single-node, production) and scripts/deploy/validate_profile.py: resolves a profile (files exist and parse, every ${VAR} without a default or with :? is provided,
+    required_env, published ports loopback-only unless listed, no privileged/host network/docker socket/cap_add unless allowed) and prints the dry-run plan; starts nothing. Exit 2 = profile not captured
+    yet. 7 tests. dev resolves. pilot and production lists are EMPTY on purpose: capture the real list on the VM with scripts/deploy/capture_profile.sh (read-only, from container labels), review, paste
+    in, then run the validator with --env-file. Open: that capture (needs the VM), versioned manifest signing.'
 - id: WI-IN-02
   phase: 8
   severity: critical
@@ -591,7 +595,12 @@ items:
   test_command: profile lint test
   acceptance: no open default
   evidence_path: artifacts/acceptance/WI-SEC-03/
-  status: open
+  status: partly-done
+  note: 'Validator run over all 95 overlays as a production profile found: control publishes 9444 with default bind ${GHOST_CTL_BIND:-0.0.0.0} (default is open; the lab must set GHOST_CTL_BIND, owner decision
+    to change the default because endpoints reach control over the LAN); canary 8080 and honeypot-ssh 2222 are public by design (decoys); gateway 9443 is loopback in base and LAN-bound only by the gateway-lan
+    overlay with a required address (good). Variables with no default across overlays: CONTROL_USER, GHOST_CH_PASSWORD, GHOST_PG_PASSWORD, GHOST_UID/GID, GHOST_SIEM_HOST, GRAFANA_ADMIN_PASSWORD (secrets
+    by design). Infra images (clickhouse, postgres, redpanda, grafana, prometheus, tempo, deception-relay) may run as root. Open: decide control bind default; run validate_profile on the captured production
+    list.'
 - id: WI-SEC-04
   phase: 9
   severity: high
