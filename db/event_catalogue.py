@@ -22,12 +22,26 @@ def known_paths(conn, since=None) -> set:
     return {r["path"] for r in rows}
 
 
+def backoff_seconds(attempts, base=30, cap=3600):
+    """Wait before the next try: base * 2^attempts, capped. The jitter (x0.5..1.5) is applied in the query so files do not retry in step."""
+    return min(cap, base * (2 ** max(0, attempts)))
+
+
 def todo(conn, limit=50, max_attempts=10):
-    """Files still to ship, oldest first."""
+    """Files due to ship, oldest first. A failed file is due again only after its backoff (with jitter); after max_attempts it is
+    left alone until an operator replays it (see requeue / `event_shipper.py replay`)."""
     return conn.execute(
         "SELECT path, kind, partition_hour, rows, attempts FROM event_files "
-        "WHERE state IN ('pending', 'failed') AND attempts < %s ORDER BY partition_hour, path LIMIT %s",
+        "WHERE state IN ('pending', 'failed') AND attempts < %s "
+        "AND (last_attempt_at IS NULL OR last_attempt_at + (LEAST(3600, 30 * power(2, attempts)) * (0.5 + random()) * interval '1 second') <= now()) "
+        "ORDER BY partition_hour, path LIMIT %s",
         (max_attempts, limit)).fetchall()
+
+
+def dead(conn, max_attempts=10):
+    """Files that gave up (every attempt used): they need a person and then a replay."""
+    return conn.execute("SELECT path, attempts, last_error FROM event_files WHERE state = 'failed' AND attempts >= %s ORDER BY partition_hour, path",
+                        (max_attempts,)).fetchall()
 
 
 def mark_shipped(conn, path):
@@ -36,12 +50,17 @@ def mark_shipped(conn, path):
 
 
 def mark_failed(conn, path, error):
-    conn.execute("UPDATE event_files SET state = 'failed', attempts = attempts + 1, last_error = %s "
+    conn.execute("UPDATE event_files SET state = 'failed', attempts = attempts + 1, last_attempt_at = now(), last_error = %s "
                  "WHERE path = %s", (str(error)[:500], path))
 
 
 def requeue(conn, path):
-    conn.execute("UPDATE event_files SET state = 'pending', attempts = 0, last_error = NULL WHERE path = %s", (path,))
+    conn.execute("UPDATE event_files SET state = 'pending', attempts = 0, last_attempt_at = NULL, last_error = NULL WHERE path = %s", (path,))
+
+
+def requeue_dead(conn, max_attempts=10) -> int:
+    return conn.execute("UPDATE event_files SET state = 'pending', attempts = 0, last_attempt_at = NULL, last_error = NULL "
+                        "WHERE state = 'failed' AND attempts >= %s", (max_attempts,)).rowcount
 
 
 def totals(conn) -> list:

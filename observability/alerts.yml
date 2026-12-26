@@ -1,0 +1,31 @@
+# WI-PL-04: external probes for services that have no in-container healthcheck (distroless images) and for the pipeline lanes.
+# Prometheus already scrapes these jobs; 'up == 0' is the probe. Alertmanager routing is not configured in this repo, so these
+# fire in Prometheus/Grafana only until the owner wires a receiver.
+groups:
+  - name: ghostit-probes
+    rules:
+      - alert: TempoDown
+        expr: up{job="ghostit-tempo"} == 0
+        for: 2m
+        labels: {severity: warning}
+        annotations: {summary: "tempo is not answering on :3200 (distroless image: no in-container healthcheck)", runbook: "docs/runbooks/pipeline-health.md"}
+      - alert: GatewayDown
+        expr: up{job="ghostit-gateway"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "gateway metrics endpoint down: endpoints cannot deliver", runbook: "docs/runbooks/pipeline-health.md"}
+      - alert: DetectionDown
+        expr: up{job="ghostit-detection"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations: {summary: "detection engine metrics down", runbook: "docs/runbooks/pipeline-health.md"}
+      - alert: DetectionEventErrors
+        expr: increase(ghostit_detection_event_errors_total[15m]) > 0
+        for: 0m
+        labels: {severity: warning}
+        annotations: {summary: "detection quarantined at least one poison event; see the poison_events file", runbook: "docs/runbooks/pipeline-health.md"}
+      - alert: RedpandaDown
+        expr: up{job="redpanda"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "broker metrics down", runbook: "docs/runbooks/pipeline-health.md"}

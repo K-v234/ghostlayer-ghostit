@@ -50,6 +50,8 @@ jobs:
         run: python3 scripts/production_readiness/check_single_action_authority.py
       - name: Every table is in the data catalog (WI-PR-01)
         run: python3 scripts/production_readiness/check_data_catalog.py
+      - name: Alert rules name an existing runbook and a scraped job (WI-PL-04)
+        run: python3 scripts/production_readiness/check_alert_rules.py
       - name: Recovery map covers every store and publishes no unmeasured RPO/RTO (WI-DR-01)
         run: python3 scripts/production_readiness/check_recovery_map.py
       - name: Feature contract document is current (WI-DE-01)
@@ -78,25 +80,38 @@ jobs:
 
   rust-audit:
     runs-on: ubuntu-22.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
-      - run: cargo install cargo-audit --locked
-      - name: Audit every lockfile
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: cargo install cargo-audit --locked --version 0.23.0
+      - name: Audit every lockfile through the gate (a new vulnerability blocks; a tool failure is not clean)
         run: |
+          rc=0
           for d in gateway agent/sender agent/control agent/rust pqcrypto; do
-            (cd "$d" && cargo audit) || echo "findings in $d"
+            python3 scripts/production_readiness/scan_gate.py cargo-audit --baseline scripts/production_readiness/scan_baseline.json --sarif "cargo-$(echo $d | tr / -).sarif" -- --file "$d/Cargo.lock" || rc=1
           done
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cargo-sarif
+          path: "*.sarif"
+          if-no-files-found: ignore
 
   dashboard-audit:
     runs-on: ubuntu-22.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - run: |
           cd dashboard
           npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          npm audit --omit=dev
+      - name: npm audit through the gate (production dependencies)
+        run: cd dashboard && python3 ../scripts/production_readiness/scan_gate.py npm-audit --baseline ../scripts/production_readiness/scan_baseline.json -- --omit=dev
 
   secret-scan:
     runs-on: ubuntu-22.04
