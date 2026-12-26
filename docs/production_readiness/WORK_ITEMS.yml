@@ -693,7 +693,11 @@ items:
   test_command: document review
   acceptance: map covers every store
   evidence_path: artifacts/acceptance/WI-DR-01/
-  status: open
+  status: done-unit-tested
+  note: 'docs/production_readiness/recovery_map.yml: 7 groups with source-of-truth vs derived, recovery order, backup that exists today, what is lost; check_recovery_map.py (CI) fails if a catalog group
+    is missing or an RPO/RTO number is written before a drill. FINDINGS: Postgres dumps are the only copy of alerts/incidents and the ssh off-host path is untested on a real host; ClickHouse is derived
+    and depends on the archive replica which is not configured in the lab; causal-engine SQLite is probably not in the backup tar (unverified); offhost config bundle lists only .env by default; broker topics
+    have no backup. RPO/RTO all unmeasured.'
 - id: WI-DR-02
   phase: 10
   severity: critical

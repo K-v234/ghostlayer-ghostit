@@ -1,0 +1,69 @@
+# WI-DR-01 source-of-truth map and recovery order. Checked by scripts/production_readiness/check_recovery_map.py:
+# every store group in data_catalog.yml must appear here, with a role, a way back, and the backup that exists TODAY.
+# RPO/RTO are deliberately "unmeasured": nothing here may be quoted to a customer until a drill fills them (runbooks/backup-and-rebuild.md).
+order:   # restore in this order; a step needs the ones above it
+  - config_and_secrets
+  - postgres
+  - broker_topics
+  - clickhouse
+  - object_store
+  - causal_engine_sqlite
+  - gcrf_files
+  - model_state
+groups:
+  postgres:
+    role: source_of_truth
+    holds: incidents, alerts, endpoints, policies, commands, identity, gcrf state, compliance records
+    backup_today: scripts/backup_postgres.sh (AES-256 dumps, last 8 kept) + scripts/ops/offhost_copy.sh (off-host copy; ssh path NOT tested against a real second host)
+    rebuild_from: newest decrypted dump; no other copy exists, alerts are not re-derivable once raw_json ages out
+    loss_effect: lose incidents/alerts since the last dump, command queue, approvals, audit trail
+    rpo: unmeasured
+    rto: unmeasured
+  clickhouse:
+    role: derived
+    holds: ghost_events (queryable telemetry)
+    backup_today: none directly
+    rebuild_from: replay of the Parquet archive in the object store (scripts/archive_replicate.sh target); events after the last archived file are lost
+    loss_effect: dashboards and hunting lose history until replay finishes
+    rpo: unmeasured
+    rto: unmeasured
+  causal_engine_sqlite:
+    role: source_of_truth_for_learned_state
+    holds: provenance graph, behavioural profiles, thresholds, threat mesh state, temporal memory
+    backup_today: scripts/backup.sh tars the data volume (local, 7 days; whether the SQLite files are inside it is UNVERIFIED)
+    rebuild_from: slow re-learning from new events; history cannot be rebuilt
+    loss_effect: detection falls back to cold-start baselines
+    rpo: unmeasured
+    rto: unmeasured
+  legacy_pipeline:
+    role: retired
+    holds: old DuckDB events
+    backup_today: scripts/backup.sh (same tar)
+    rebuild_from: not needed once scripts/retire-pipeline is done
+    loss_effect: none after retirement
+    rpo: n/a
+    rto: n/a
+  topics:
+    role: transient
+    holds: events and alerts in flight (Redpanda)
+    backup_today: none
+    rebuild_from: endpoints re-send from the agent offline buffer / Windows ack replay (WI-DL-09); events not yet acknowledged are the only exposure
+    loss_effect: in-flight events lost if the broker volume dies before consumers commit
+    rpo: unmeasured
+    rto: unmeasured
+  object_store:
+    role: source_of_truth
+    holds: raw event archive (Parquet) and its ledger
+    backup_today: scripts/archive_replicate.sh (own off-host target settings; not configured in the lab)
+    rebuild_from: replica only; without the off-host target the archive is a single copy on the VM disk
+    loss_effect: loses the ability to rebuild ClickHouse, and the evidence record
+    rpo: unmeasured
+    rto: unmeasured
+  files:
+    role: mixed
+    holds: /etc/ghostit config and sealed keys, gcrf kill and criticality files, model_state, gateway replay state
+    backup_today: offhost_copy.sh config bundle lists only the repo .env by default; the rest must be added to the config list by the operator
+    rebuild_from: config bundle; command keys re-unsealed by the operator with the HSM token and PIN; model_state recreated empty (anti-rollback then restarts from the signed registry)
+    loss_effect: command signing stops until unsealed; an empty model_state weakens rollback protection until the highest version is re-recorded
+    rpo: unmeasured
+    rto: unmeasured
