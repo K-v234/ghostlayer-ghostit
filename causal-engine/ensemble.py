@@ -162,6 +162,10 @@ class CausalEngine:
                 if events:
                     self.process_events(events)
                     self._commit()
+                    try:
+                        import ttl_job; ttl_job.maybe_run(self.store)
+                    except Exception as ex:   # retention must never stop detection
+                        log.warning(f"TTL job failed: {ex}")
                     new_pids = 0
                     for event in events:
                         pid = event.get("pid", 0)

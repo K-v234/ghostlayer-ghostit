@@ -27,7 +27,7 @@ from __future__ import annotations
 
 
 
-def compute_risk(pid: int, pillar: str, reason: str) -> dict:
+def compute_risk(pid, pillar: str, reason: str) -> dict:
 
     """Returns the same dict shape Cortex.contribute() already
 
@@ -36,8 +36,9 @@ def compute_risk(pid: int, pillar: str, reason: str) -> dict:
     contributions."""
 
     from cortex import Cortex, CortexContribution
+    from entity_key import entity_id   # pid may be the full tenant:machine:boot:pid:start key (WI-CA-01)
 
     cortex = Cortex()
 
-    return cortex.contribute(CortexContribution(f"pid:{pid}", pillar, reason))
+    return cortex.contribute(CortexContribution(entity_id(pid), pillar, reason))
 
