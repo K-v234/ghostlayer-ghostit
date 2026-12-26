@@ -94,7 +94,7 @@ stores:
       purpose: recovery attempts and verdicts
       tenant_key: tenant_id
       sensitivity: S1
-      retention: unset
+      retention: db/retention.py (finished rows only), OFF until GHOST_RETENTION_DAYS_GCRF_RECOVERIES is set
       erasure: unset
     gcrf_breakers:
       purpose: circuit breaker state

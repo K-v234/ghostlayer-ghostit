@@ -39,6 +39,13 @@ class Retention(unittest.TestCase):
         self.assertEqual(self.c.execute("SELECT count(*) AS n FROM alerts").fetchone()["n"], before - 1)
         self.assertEqual(R.run(self.c, apply=True, env=env)["alerts"]["deleted"], 0)       # a re-run finds nothing
 
+    def test_open_gcrf_recoveries_are_never_deleted(self):
+        for st, fin in (("committed", "now() - interval '400 days'"), ("running", "now() - interval '400 days'"), ("committed", "now()")):
+            self.c.execute("INSERT INTO gcrf_recoveries (tenant_id, resource, state, finished_at) VALUES ('t','r',%s," + fin + ")", (st,))
+        r = R.run(self.c, apply=True, env={"GHOST_RETENTION_DAYS_GCRF_RECOVERIES": "365"})
+        self.assertEqual(r["gcrf_recoveries"]["deleted"], 1)
+        self.assertEqual(self.c.execute("SELECT count(*) AS n FROM gcrf_recoveries").fetchone()["n"], 2)
+
     def test_a_bad_period_is_refused(self):
         with self.assertRaises(ValueError):
             R.run(self.c, env={"GHOST_RETENTION_DAYS_ALERTS": "0"})

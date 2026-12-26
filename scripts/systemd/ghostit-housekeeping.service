@@ -1,0 +1,12 @@
+[Unit]
+Description=Ghost IT housekeeping: retry failed erasures and apply retention (off unless /etc/ghostit/housekeeping.env exists)
+After=docker.service
+Requires=docker.service
+# Skipped until the owner has set retention periods
+ConditionPathExists=/etc/ghostit/housekeeping.env
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ghostit/scripts/housekeeping.sh
+TimeoutStartSec=900
+# A non-zero exit means a step failed: the unit shows "failed" in systemctl --failed and monitoring.

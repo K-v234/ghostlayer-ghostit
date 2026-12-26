@@ -226,7 +226,8 @@ items:
     runs. Corpus widened with impossible travel (C10_IDENTITY_TRAVEL): 15 alerts, the 14 old ones unchanged. JA4 known-C2 fingerprint (C14_JA4) added: 16 alerts, earlier 15 unchanged, stable over repeated
     runs. EMA-ratio ransomware trigger still not covered (C15_EVT_RANSOMWARE already is); needs a baseline-building sequence. Split step 1 done: the per-event detector body (about 640 lines) is now DetectionEngine._analyze_event,
     moved unchanged (git diff -w shows only the moved header lines); golden test and all detection/test_*.py unchanged and passing. Open: name the remaining stages (fetch, per-event, sequence, dedupe+publish),
-    then the contracts for WI-PL-02.'
+    then the contracts for WI-PL-02. EMA ransomware window trigger NOT added: ema_detector flushes on a wall-clock 60 s window, so it cannot sit in a deterministic golden corpus without injecting a clock
+    into the detector.'
 - id: WI-PL-02
   phase: 3
   severity: high
@@ -333,7 +334,8 @@ items:
     (self_heal, config_drift, service_healer, persistence_removal) are now unimported, so unreachable. Open: sidestores still instantiates the retired engine in decision.py to LOG simulated decisions and
     serves /autonomous-response/history from it; replace with a structured recommendation to GCRF/operator workflow, The four legacy helpers (self_heal, config_drift, service_healer, persistence_removal)
     are now DELETED (the CI check keeps their names as a tripwire). /autonomous-response/history now returns simulation_only=true, actions_enabled=false. The retired engine is still imported for history;
-    full replacement by a GCRF recommendation still open.'
+    full replacement by a GCRF recommendation still open. DONE in code: decision.py no longer imports or calls the retired engine; causal-engine/recommendation.py returns a structured advice-only recommendation
+    (requires_human_approval always true, no store, no signals; test_recommendation.py). The retired module remains only for the old history endpoint.'
 - id: WI-GC-05
   phase: 4
   severity: high
@@ -693,7 +695,9 @@ items:
     between start and finish still leaves a record pending with no automatic retry, and retention jobs for fl_/gcrf_/outcomes/topics/object versions are still not built. Then added: a pending erasure that
     was started and never finished (running mark older than 30 min) is re-run by retry_failed; db/retention.py (dry run by default, deletes nothing unless GHOST_RETENTION_DAYS_ALERTS / _FL_UPDATES / _OUTCOMES
     is set, batched, test_retention.py). Not covered: retention for gcrf_*, topics, object versions (objstore_retention.py exists separately); nothing schedules retention.py yet (run it from cron/the ops
-    host after the owner picks periods); retry_failed is not called by any scheduler yet.'
+    host after the owner picks periods); retry_failed is not called by any scheduler yet. Later: retention now also covers finished gcrf_recoveries; scripts/housekeeping.sh + systemd timer run the erasure
+    retry and retention daily (off unless /etc/ghostit/housekeeping.env exists; runbook docs/runbooks/housekeeping.md). Object-store versions already have scripts/objstore_retention.sh. Redpanda topic retention
+    is a broker setting that is NOT verified: the runbook gives the rpk command to read it. Still open: nothing has been run on the VM, periods are the owner decision.'
 - id: WI-PR-03
   phase: 9
   severity: high

@@ -5,9 +5,9 @@ Ghost IT -- Decision and action (Week 2 Cortex split, part 3 of 3)
 
 
 
-Wraps everything that acts on a risk score: Autonomous Response's
+Wraps everything that reacts to a risk score: the recommendation
 
-decide(), Safety Governor's pre-action review, Contradiction Engine's
+(recommendation.py: advice only, nothing acts), Safety Governor's pre-action review, Contradiction Engine's
 
 belief-consistency check, Threat Mesh's cross-deployment broadcast,
 
@@ -41,11 +41,9 @@ def decide_and_act(pid: int, pillar: str, reason: str, result: dict) -> None:
 
     try:
 
-        from autonomous_response import AutonomousResponseEngine
+        from recommendation import recommend
 
-        engine = AutonomousResponseEngine()
-
-        decision = engine.decide(
+        decision = recommend(
 
             entity_id(pid), result["score"], result["pillars"],
 

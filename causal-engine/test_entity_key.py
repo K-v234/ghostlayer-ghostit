@@ -18,12 +18,11 @@ class T(unittest.TestCase):
 
     def test_decide_uses_the_key_it_is_given(self):
         seen = {}
-        class Eng:
-            def decide(self, eid, score, pillars, why):
-                seen["eid"] = eid
-                return {"tier": 0}
-        ar = types.ModuleType("autonomous_response"); ar.AutonomousResponseEngine = Eng
-        self._stub(autonomous_response=ar)
+        def rec(eid, score, pillars, why):
+            seen["eid"] = eid
+            return {"tier": 0}
+        ar = types.ModuleType("recommendation"); ar.recommend = rec
+        self._stub(recommendation=ar)
         decision.decide_and_act(KEY, "p", "r", {"score": 1.0, "pillars": [], "distinct_pillars": 1})
         self.assertEqual(seen["eid"], KEY)
         decision.decide_and_act(7, "p", "r", {"score": 1.0, "pillars": [], "distinct_pillars": 1})
