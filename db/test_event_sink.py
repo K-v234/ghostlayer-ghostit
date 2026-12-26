@@ -69,6 +69,8 @@ class Shipping(SinkBase):
         with G.connect(DSN) as c:
             self.assertEqual(c.execute("SELECT state FROM event_files").fetchone()["state"], "failed")
         sink.reset_backoff()
+        with G.connect(DSN) as _c:
+            _c.execute("UPDATE event_files SET last_attempt_at = now() - interval '2 hours'")    # the backoff has elapsed
         r = sh.run_once(self.ch, self.root)                                      # what the background loop does
         self.assertEqual((r["shipped_files"], r["failed_files"]), (1, 0))
         self.assertEqual(events_ch.count_events(self.ch), 3)
@@ -88,6 +90,8 @@ class Shipping(SinkBase):
         self.ch.fail_next = 1
         self.assertFalse(sink.ship_written(self.root, path, events))             # the immediate ship fails
         sink.reset_backoff()
+        with G.connect(DSN) as _c:
+            _c.execute("UPDATE event_files SET last_attempt_at = now() - interval '2 hours'")    # the backoff has elapsed
         r = sh.run_once(self.ch, self.root)                                      # the loop ships it without extras
         self.assertEqual((r["shipped_files"], r["failed_files"]), (1, 0))
         rows = self.ch_rows("SELECT customer_id, machine_id, host, agent FROM ghost_events ORDER BY id")
