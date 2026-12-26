@@ -12,19 +12,35 @@ def _bucket(seed, key):
 
 def split_rows(rows, seed=7, holdout_families=(), fractions=(0.6, 0.2, 0.2)):
     """-> {"train": [...], "val": [...], "test": [...], "holdout": [...]} (lists of rows). Runs are ranked by hash inside each (family, label) group and
-    dealt out by fraction, so every family with at least 3 runs has a run in each split (a pure hash can leave test without any attack)."""
+    dealt out by fraction with a floor of one run per split, so every family with at least 3 runs has a run in train, val and test (a pure hash, or a plain proportional deal, can leave val or test empty). A run is assigned once, by its trusted label."""
+    # one label per run (its first trusted label: benign/malicious; a run that is only 'uncertain' keeps that), so a run is assigned exactly once
+    run_label = {}
+    for r in rows:
+        if r.family in holdout_families:
+            continue
+        if r.label != "uncertain":
+            run_label[r.scenario_id] = r.label
+        else:
+            run_label.setdefault(r.scenario_id, "uncertain")
     runs = {}
     for r in rows:
         if r.family not in holdout_families:
-            runs.setdefault((r.family, r.label), set()).add(r.scenario_id)
+            runs.setdefault((r.family, run_label[r.scenario_id]), set()).add(r.scenario_id)
     assign = {}
-    a, b = fractions[0], fractions[0] + fractions[1]
     for g, ids in runs.items():
         ordered = sorted(ids, key=lambda i: _bucket(seed, i))
         n = len(ordered)
-        for k, i in enumerate(ordered):
-            x = (k + 0.5) / n
-            assign[i] = "train" if x < a else "val" if x < b else "test"
+        if n >= 3:                       # at least one run in val and in test; the rest train
+            n_val = max(1, int(round(n * fractions[1])))
+            n_test = max(1, int(round(n * fractions[2])))
+            n_train = n - n_val - n_test
+            if n_train < 1:
+                n_train, n_val = 1, n - 1 - n_test
+            cut = ["train"] * n_train + ["val"] * n_val + ["test"] * n_test
+        else:                            # 1 run: train; 2 runs: train and test (a threshold needs val, so these groups cannot supply one)
+            cut = ["train", "test"][:n]
+        for i, name in zip(ordered, cut):
+            assign[i] = name
     out = {"train": [], "val": [], "test": [], "holdout": []}
     for r in rows:
         out["holdout" if r.family in holdout_families else assign[r.scenario_id]].append(r)
