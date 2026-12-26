@@ -60,6 +60,9 @@ def corpus():
         f = "/home/u/data/file%d.docx" % j
         c.append(ev(200 + 2 * j, pid=7200, comm="cryptor", type="file_write", file=f, path=f))
         c.append(ev(201 + 2 * j, pid=7200, comm="cryptor", type="file_rename", file=f + ".locked", path=f + ".locked"))
+    # impossible travel (WI-PL-01 wider corpus): the same uid logs in from two different source addresses back to back
+    c.append(ev(900, comm="sshd", type="ssh_login", uid=1500, source_ip="198.51.100.20", args=""))
+    c.append(ev(901, comm="sshd", type="ssh_login", uid=1500, source_ip="203.0.113.77", args=""))
     return c
 
 

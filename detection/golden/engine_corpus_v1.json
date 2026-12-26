@@ -120,6 +120,16 @@
   "title": "Bulk file access: 5 distinct files in 60s"
  },
  {
+  "confidence": 90,
+  "evidence_ids": [
+   "e901"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C10_IDENTITY_TRAVEL",
+  "severity": "critical",
+  "title": "Identity: impossible_travel"
+ },
+ {
   "confidence": 95,
   "evidence_ids": [
    "e004"

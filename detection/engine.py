@@ -1578,6 +1578,9 @@ class DetectionEngine:
 
                 _t0 = time.time_ns()
                 n = self.run_once()
+                _sp = getattr(self, "_supp", None)
+                if _sp is not None:
+                    _sp.confirm()      # WI-PL-03: the supplemental offsets may be committed only after the cycle that used them succeeded
                 if getattr(self, "_last_fetch_n", 0):
                     ghost_otel.record("detection.cycle", _t0, time.time_ns(), events=self._last_fetch_n, detections=n)
                 self._ckpt.maybe_save()

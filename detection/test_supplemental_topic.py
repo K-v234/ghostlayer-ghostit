@@ -116,21 +116,44 @@ class Commit(unittest.TestCase):
     def test_offsets_are_committed_after_the_engine_took_the_events(self):
         r, c = self.mk([Msg(ev(1), 0, 10), Msg(ev(2), 1, 7)])
         r.poll_once(); self.assertEqual(len(r.drain()), 2)
+        r.confirm()
         r.poll_once()
         self.assertEqual(sorted(c.commits[0]), [("t", 0, 11), ("t", 1, 8)])
         r.poll_once(); self.assertEqual(len(c.commits), 1)  # not repeated
 
     def test_an_event_queued_after_the_drain_is_not_covered_by_the_commit(self):
         r, c = self.mk([Msg(ev(1), 0, 10)])
-        r.poll_once(); r.drain()
+        r.poll_once(); r.drain(); r.confirm()
         c.msgs.append(Msg(ev(2), 0, 11)); r.poll_once()   # commits the first, then reads the second
         self.assertEqual(c.commits, [[("t", 0, 11)]])
         self.assertEqual(len(r._out), 1)
 
     def test_duplicates_and_garbage_still_advance_the_offset(self):
         r, c = self.mk([Msg(b"nope", 0, 5), Msg(ev(1), 0, 6), Msg(ev(1), 0, 7)])
-        r.poll_once(); r.drain(); r.poll_once()
+        r.poll_once(); r.drain(); r.confirm(); r.poll_once()
         self.assertEqual(c.commits[0], [("t", 0, 8)])
+
+    def test_nothing_is_committed_until_the_engine_confirms_the_cycle(self):
+        r, c = self.mk([Msg(ev(1), 0, 10)])
+        r.poll_once(); self.assertEqual(len(r.drain()), 1)
+        r.poll_once(); r.poll_once()
+        self.assertEqual(c.commits, [])           # drained and being analysed: a crash now must re-read it
+
+    def test_a_failed_cycle_never_confirms_so_a_restart_re_reads(self):
+        r, c = self.mk([Msg(ev(1), 0, 10)])
+        r.poll_once(); r.drain()                  # engine takes it, then the cycle raises: confirm() is not called
+        r.poll_once()
+        self.assertEqual(c.commits, [])
+        r2, c2 = self.mk([Msg(ev(1), 0, 10)])     # the restarted reader starts from the last COMMITTED offset (none): reads it again
+        r2.poll_once()
+        self.assertEqual(len(r2.drain()), 1)
+
+    def test_a_later_drain_does_not_confirm_an_earlier_unconfirmed_batch_by_itself(self):
+        r, c = self.mk([Msg(ev(1), 0, 10)])
+        r.poll_once(); r.drain(); r.confirm()
+        c.msgs.append(Msg(ev(2), 0, 11)); r.poll_once(); r.drain()   # second batch handed, not confirmed
+        r.poll_once()
+        self.assertEqual(c.commits, [[("t", 0, 11)]])               # only the first batch's offset
 
 
 if __name__ == "__main__":
