@@ -120,7 +120,7 @@ class T(unittest.TestCase):
         r = self.api(Ch()).request_erasure("cust")
         self.assertEqual(set(r.to_dict()), {"erasure_id", "customer_id", "requested_at", "completed_at", "rows_deleted", "status"})
         self.assertEqual(self.api().get_status(r.erasure_id).status, "complete"); self.assertIsNone(self.api().get_status("nope"))
-        self.assertEqual(set(self.detail(r.erasure_id)), {"postgres", "clickhouse", "legacy_events", "not_covered"})
+        self.assertEqual(set(self.detail(r.erasure_id)), {"postgres", "clickhouse", "legacy_events", "not_covered", "gaps"})
 
     def test_postgres_erasure_is_atomic(self):
         self.c.execute("ALTER TABLE consent_records RENAME TO consent_gone"); self.c.commit()
