@@ -23,8 +23,8 @@
     "GIE-03": {
       "status": "PARTIAL",
       "label": "Built-not-wired",
-      "evidence": "model_pipeline/gie/test_gie_dataset_bench.py; docs/intelligence/DATASET_PLAYBOOK.md",
-      "limits": "only a SYNTHETIC dataset exists; controlled lab capture BLOCKED (owner VMs); no public adapter (licence and feature fit not reviewed)"
+      "evidence": "model_pipeline/gie/test_gie_dataset_bench.py; docs/intelligence/DATASET_PLAYBOOK.md; model_pipeline/gie/capture.py + test_gie_capture.py (lab-capture builder), scripts/lab/capture_{linux.sh,windows.ps1}, docs/runbooks/lab-capture.md",
+      "limits": "only a SYNTHETIC dataset exists; controlled lab capture BLOCKED (owner VMs); no public adapter (licence and feature fit not reviewed); the lab capture is BUILT and tested on fixtures but NOT YET RUN: no real observed_lab dataset exists until the owner runs docs/runbooks/lab-capture.md"
     },
     "GIE-04": {
       "status": "PASS",
