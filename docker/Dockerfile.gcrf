@@ -7,5 +7,6 @@ COPY control/ ./control/
 COPY db/ ./db/
 # learn-report reads the suppression rules (never-suppressible families); this one stdlib-only file is all it needs from detection/
 COPY detection/suppression.py ./detection/suppression.py
+COPY model_pipeline/gie/feedback.py ./model_pipeline/gie/feedback.py
 ENV PYTHONPATH=/app:/app/db
 CMD ["python3", "-m", "gcrf.service"]

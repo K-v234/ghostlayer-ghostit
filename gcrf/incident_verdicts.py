@@ -4,7 +4,7 @@ import uuid  # noqa: F401  (kept for symmetry with outcomes.py)
 
 from psycopg.types.json import Jsonb
 
-VERDICTS = ("true_positive", "false_positive", "unknown")
+VERDICTS = ("true_positive", "false_positive", "unknown", "benign_admin_activity", "needs_more_evidence", "duplicate")
 
 
 class VerdictError(Exception):
