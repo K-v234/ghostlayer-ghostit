@@ -59,6 +59,7 @@ jobs:
           python3 model_pipeline/train.py \
             --output-dir "$RUNNER_TEMP/models" \
             --model-name isolation_forest \
+            --allow-synthetic \
             --verify
 
       - name: The production public key must not verify a CI-signed model

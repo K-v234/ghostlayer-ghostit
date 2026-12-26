@@ -155,6 +155,8 @@ def main():
     ap = argparse.ArgumentParser(description="Ghost IT Model Training Pipeline")
     ap.add_argument("--output-dir", default=MODELS_DIR)
     ap.add_argument("--model-name", default="isolation_forest")
+    ap.add_argument("--allow-synthetic", action="store_true",
+                    help="development/CI smoke run only: allow export and signing of a model trained on synthetic data (refused in production profiles)")
     ap.add_argument("--verify",     action="store_true",
                     help="Verify signature after signing")
     args = ap.parse_args()
@@ -165,6 +167,13 @@ def main():
     # Step 1: Load data
     log.info("=== Ghost IT Model Training Pipeline ===")
     X = load_training_data()
+
+    # WI-ML-01: refuse to export or sign a model whose training data is not real
+    from model_pipeline.signing_guard import check, SigningRefused
+    try:
+        check(_DATA_SOURCE["value"], args.allow_synthetic)
+    except SigningRefused as e:
+        raise SystemExit("REFUSED: %s" % e)
 
     # Step 2: Train
     model = train_isolation_forest(X)
