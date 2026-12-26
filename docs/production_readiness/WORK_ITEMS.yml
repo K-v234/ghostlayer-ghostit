@@ -238,8 +238,9 @@ items:
   status: partly-done
   note: 'Engine part done: an event whose analysis raises is counted (ghostit_detection_event_errors_total), written to a bounded quarantine file (GHOST_POISON_FILE, default $GHOST_STATE_DIR/poison_events.jsonl,
     1000 lines) and skipped; the cycle and every other event continue. Fault-injection test detection/test_engine_isolation.py fails on the old code (TypeError aborts the cycle) and passes now; golden corpus
-    unchanged. Storage lane too: an event that fails conversion is counted (stats poison=) and skipped, test in lanes/test_storage_filter.py fails on the old code. Open: same for other stages (enricher,
-    ransomware lane, shipper), bounded retry with jitter, a replay command that keeps event ids.'
+    unchanged. Storage lane too: an event that fails conversion is counted (stats poison=) and skipped, test in lanes/test_storage_filter.py fails on the old code. UPDATE: shipper (db/event_shipper.py)
+    now backs off per file (30 s x 2^attempts, cap 1 h, x0.5-1.5 jitter, migration 0017 last_attempt_at), gives up after 10 attempts, `event_shipper.py dead` lists the files that gave up and `replay [--path
+    P]` requeues them (same dedup tokens, so no duplicate rows); 3 tests (db/test_shipper_backoff.py). Open: poison-event replay of the detection quarantine file is still manual.'
 - id: WI-PL-03
   phase: 3
   severity: high
@@ -270,7 +271,9 @@ items:
   note: 'Inventory and guard done (HEALTH_INVENTORY.md). Probes written for redpanda (rpk cluster health), gateway (bash /dev/tcp to its metrics listener :9445) and the five Python lanes (storage, ransomware,
     archive-writer, archive-writer-raw, alert-enricher: lanes/liveness.py heartbeat from the main loop, unhealthy after 120 s). None of them runs anywhere yet: containers pick the probes up when recreated
     with their compose file lists (use ~/redeploy.sh <container>). Still without a probe: objstore, siem-exporter, tempo (third-party images, probe depends on what the image ships). Open: tenant-safe metrics
-    review, alert-to-runbook check, lab check that every probe reports healthy.'
+    review, alert-to-runbook check, lab check that every probe reports healthy. UPDATE: tempo (distroless) and the other no-healthcheck cases now have an external probe: observability/alerts.yml (TempoDown,
+    GatewayDown, DetectionDown, DetectionEventErrors, RedpandaDown) loaded by prometheus.yml and mounted in docker-compose.yml; scripts/production_readiness/check_alert_rules.py (CI) checks each rule names
+    an existing runbook and a scraped job. No Alertmanager receiver is configured: rules fire in Prometheus/Grafana only until the owner wires one. Needs prometheus recreated to load them.'
 - id: WI-GC-01
   phase: 4
   severity: critical
@@ -589,7 +592,10 @@ items:
   note: 'scripts/production_readiness/scan_gate.py wraps bandit and pip-audit: tool missing/crash/unreadable output/zero lines scanned = exit 3 TOOL FAILURE (never clean); new high/critical vs scan_baseline.json
     blocks; SARIF written and uploaded. Versions pinned in security.yml; python-static no longer continue-on-error. 4 tests incl. broken tool. gitleaks 8.18.4 now pinned with sha256 verified, blocks on
     a NEW leak (baseline scripts/production_readiness/gitleaks_baseline.json = 51 redacted findings in the full history; exit other than 0/1 = TOOL FAILURE). Open: cargo-audit, npm audit, Trivy (download
-    fails in CI) still advisory; pip-audit has no severity so any vuln blocks.'
+    fails in CI) still advisory; pip-audit has no severity so any vuln blocks. UPDATE: cargo-audit (per lockfile, v0.23.0 pinned) and npm audit now go through the same gate and block on NEW advisories.
+    cargo-audit finds 19 known advisories today, baselined (not fixed): gateway serde_json x3; agent/control and pqcrypto curve25519-dalek, pqcrypto-mldsa x2 (ML-DSA verify accepts non-conforming signatures
+    with avx2; sign_ctx uninitialised memory) and pyo3 x2; agent/rust quinn-proto x7, quinn-udp, url, webpki-roots (distrusted emSign roots), h2. These are crypto/wire libraries: upgrades need a VM/PC test
+    and the owner decision. npm audit: 0. Trivy container-scan still cannot download in CI (advisory).'
 - id: WI-SEC-02
   phase: 9
   severity: high
@@ -771,9 +777,9 @@ items:
   evidence_path: artifacts/acceptance/WI-EC-01/
   status: partly-done
   note: 'scripts/ops/metering.py (attribute events/bytes to tenants through the endpoint registry, visible (unattributed) bucket, reconcile against the source total, cost only from operator-supplied rates,
-    no built-in prices) + 4 reconciliation tests; scripts/ops/collect_usage.sh (read-only VM collector, UNVERIFIED on the lab: the bytes figure is an approximation of row size, not on-disk size). The collector
-    now keys usage by the ClickHouse customer_id column (rows with an empty customer_id show as unattributed). Open: run collector on the VM, use ClickHouse system.parts for real bytes, infrastructure/compute
-    metering, operator rates file.'
+    no built-in prices) + 4 reconciliation tests; scripts/ops/collect_usage.sh (read-only VM collector, UNVERIFIED on the lab: bytes use ClickHouse byteSize (uncompressed row size per tenant) and the ClickHouse
+    compressed on-disk size from system.parts is reported under infra). The collector now keys usage by the ClickHouse customer_id column (rows with an empty customer_id show as unattributed). Open: run
+    collector on the VM, use ClickHouse system.parts for real bytes, infrastructure/compute metering, operator rates file.'
 - id: WI-EC-02
   phase: 11
   severity: high

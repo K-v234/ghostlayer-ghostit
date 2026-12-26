@@ -51,5 +51,33 @@ class Gate(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
 
 
+class Parsers(unittest.TestCase):
+    def fake(self, name, out, rc=0):
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, name)
+        open(f, "w").write("#!/bin/sh\ncat <<'EOF'\n" + out + "\nEOF\nexit %d\n" % rc)
+        os.chmod(f, 0o755)
+        return d
+
+    def test_npm_error_json_is_a_tool_failure_not_clean(self):
+        d = self.fake("npm", json.dumps({"error": {"code": "ENOLOCK"}}), 1)
+        r = gate("npm-audit", "--baseline", os.path.join(d, "b.json"), "--", path=d + ":/bin:/usr/bin:" + os.path.dirname(sys.executable))
+        self.assertEqual(r.returncode, 3, r.stdout)
+
+    def test_npm_high_blocks_and_clean_passes(self):
+        bad = {"vulnerabilities": {"left-pad": {"severity": "high", "range": "<2"}}, "metadata": {}}
+        d = self.fake("npm", json.dumps(bad), 1)
+        self.assertEqual(gate("npm-audit", "--baseline", os.path.join(d, "b.json"), "--", path=d + ":/bin:/usr/bin:" + os.path.dirname(sys.executable)).returncode, 1)
+        d = self.fake("npm", json.dumps({"vulnerabilities": {}, "metadata": {}}), 0)
+        self.assertEqual(gate("npm-audit", "--baseline", os.path.join(d, "b.json"), "--", path=d + ":/bin:/usr/bin:" + os.path.dirname(sys.executable)).returncode, 0)
+
+    def test_cargo_vulnerability_blocks_garbage_is_failure(self):
+        bad = {"vulnerabilities": {"list": [{"advisory": {"id": "RUSTSEC-1", "title": "t"}, "package": {"name": "x"}}]}}
+        d = self.fake("cargo", json.dumps(bad), 1)
+        self.assertEqual(gate("cargo-audit", "--baseline", os.path.join(d, "b.json"), "--", path=d + ":/bin:/usr/bin:" + os.path.dirname(sys.executable)).returncode, 1)
+        d = self.fake("cargo", "not json", 0)
+        self.assertEqual(gate("cargo-audit", "--baseline", os.path.join(d, "b.json"), "--", path=d + ":/bin:/usr/bin:" + os.path.dirname(sys.executable)).returncode, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

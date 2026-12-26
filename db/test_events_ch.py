@@ -213,6 +213,8 @@ class Shipping(Base):
         self.assertEqual(self.pgn("SELECT count(*) AS n FROM event_files WHERE state = 'failed' AND attempts = 1"), 2)
         self.assertEqual(events_ch.count_events(self.ch), 0)
         self.ch.fail_next = 0
+        with G.connect(DSN) as _c:
+            _c.execute("UPDATE event_files SET last_attempt_at = now() - interval '2 hours'")    # the backoff has elapsed
         out = sh.ship_pending(self.ch, self.root)
         self.assertEqual((out["shipped_files"], out["failed_files"]), (2, 0))
         self.assertEqual(events_ch.count_events(self.ch), 8)
@@ -222,6 +224,8 @@ class Shipping(Base):
         out = sh.ship_pending(self.ch, self.root)
         self.assertEqual(out["failed_files"], 1)
         self.assertEqual(out["shipped_files"], 1)
+        with G.connect(DSN) as _c:
+            _c.execute("UPDATE event_files SET last_attempt_at = now() - interval '2 hours'")    # the backoff has elapsed
         self.assertEqual(sh.ship_pending(self.ch, self.root)["shipped_files"], 1)
         self.assertEqual(events_ch.count_events(self.ch), 8)
 

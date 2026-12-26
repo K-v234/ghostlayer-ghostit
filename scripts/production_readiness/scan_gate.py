@@ -2,7 +2,7 @@
 """WI-SEC-01: run a scanner so that a broken tool is never read as a clean result.
 
   scan_gate.py bandit  [--baseline FILE] [--sarif OUT] [--update-baseline] -- <bandit args>
-  scan_gate.py pip-audit [...] -- <pip-audit args>
+  scan_gate.py pip-audit|npm-audit|cargo-audit [...] -- <tool args>
 
 Outcomes (exit code): 0 clean or only baselined findings; 1 NEW high/critical finding; 3 the tool itself failed
 (not installed, crashed, unreadable output) - printed as TOOL FAILURE, never as 'no findings'.
@@ -62,6 +62,40 @@ def parse_pip_audit(cmd):
     return out
 
 
+def parse_npm_audit(cmd):
+    p = run(["npm", "audit", "--json"] + cmd)
+    try:
+        d = json.loads(p.stdout)
+    except Exception as e:
+        raise ToolFailure(f"npm audit output unreadable: {e}")
+    if "error" in d or "vulnerabilities" not in d:
+        raise ToolFailure("npm audit reported an error: " + json.dumps(d.get("error", d))[:300])
+    out = []
+    for name, v in d["vulnerabilities"].items():
+        sev = {"critical": "critical", "high": "high", "moderate": "medium", "low": "low"}.get(v.get("severity"), "low")
+        out.append({"key": f"npm:{name}:{v.get('severity')}", "severity": sev, "rule": name, "file": "package-lock.json", "line": 1,
+                    "msg": f"{name} {v.get('range', '')} ({v.get('severity')})"})
+    return out
+
+
+def parse_cargo_audit(cmd):
+    p = run(["cargo", "audit", "--json"] + cmd)
+    if p.returncode not in (0, 1):
+        raise ToolFailure(f"cargo audit exit {p.returncode}: {p.stderr.strip()[-300:]}")
+    try:
+        d = json.loads(p.stdout)
+        lst = d["vulnerabilities"]["list"]
+    except Exception as e:
+        raise ToolFailure(f"cargo audit output unreadable: {e}")
+    out = []
+    for v in lst:
+        a = v["advisory"]
+        pkg = v.get("package", {}).get("name", a.get("package", "?"))
+        # RustSec gives no severity: every vulnerability counts as high until triaged (warnings such as 'unmaintained' are not in this list)
+        out.append({"key": f"cargo:{a['id']}:{pkg}", "severity": "high", "rule": a["id"], "file": pkg, "line": 1, "msg": f"{pkg}: {a.get('title', '')}"})
+    return out
+
+
 def sarif(findings, tool):
     lvl = {"critical": "error", "high": "error", "medium": "warning", "low": "note"}
     return {"version": "2.1.0", "$schema": "https://json.schemastore.org/sarif-2.1.0.json", "runs": [{
@@ -72,7 +106,7 @@ def sarif(findings, tool):
 
 def main(argv):
     ap = argparse.ArgumentParser()
-    ap.add_argument("tool", choices=["bandit", "pip-audit"])
+    ap.add_argument("tool", choices=["bandit", "pip-audit", "npm-audit", "cargo-audit"])
     ap.add_argument("--baseline", default=BASELINE)
     ap.add_argument("--sarif")
     ap.add_argument("--update-baseline", action="store_true")
@@ -80,7 +114,7 @@ def main(argv):
     a = ap.parse_args(argv[:i])
     rest = argv[i + 1:]
     try:
-        findings = (parse_bandit if a.tool == "bandit" else parse_pip_audit)(rest)
+        findings = {"bandit": parse_bandit, "pip-audit": parse_pip_audit, "npm-audit": parse_npm_audit, "cargo-audit": parse_cargo_audit}[a.tool](rest)
     except ToolFailure as e:
         print(f"TOOL FAILURE ({a.tool}): {e}\nThis is NOT a clean result.")
         return 3

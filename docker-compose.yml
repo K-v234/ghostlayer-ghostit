@@ -94,6 +94,7 @@ services:
     container_name: ghostit-prometheus
     volumes:
       - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
       - ghostit-prometheus-data:/prometheus
     ports:
       - "127.0.0.1:9090:9090"

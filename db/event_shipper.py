@@ -246,7 +246,8 @@ def run_once(ch, root, since_hours=3, max_seconds=None) -> dict:
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["backfill", "once", "loop", "verify"])
+    ap.add_argument("cmd", choices=["backfill", "once", "loop", "verify", "dead", "replay"])
+    ap.add_argument("--path", help="replay: one catalogue path; without it, every file that used all its attempts")
     ap.add_argument("--root", default=os.environ.get("GHOST_PARQUET_DIR", "/data/parquet"))
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
@@ -254,6 +255,17 @@ def main(argv=None):
     if a.dry_run:
         since = None if a.cmd == "backfill" else datetime.now(timezone.utc) - timedelta(hours=3)
         print("dry run: %d unregistered files under %s" % (register_new(a.root, since, dry_run=True), a.root))
+        return 0
+    if a.cmd in ("dead", "replay"):
+        with ghostit_db.connect() as con:
+            if a.cmd == "dead":
+                rows = cat.dead(con)
+                for r in rows:
+                    print("%s attempts=%s %s" % (r["path"], r["attempts"], (r["last_error"] or "")[:120]))
+                print("%d files gave up" % len(rows))
+            else:
+                n = (cat.requeue(con, a.path) or 1) if a.path else cat.requeue_dead(con)
+                print("requeued %s file(s); they ship again on the next run with the same dedup tokens (no duplicate rows)" % n)
         return 0
     ch = events_ch.connect()
     events_ch.migrate(ch)
