@@ -28,7 +28,7 @@ Run Linux and Windows one after the other, or together if you leave both alone.
 ## 3. Export the events (VM, after both finish)
 Take the first and last `t` from the capture logs (`head -1` / `tail -1` of each `capture.jsonl`, minus/plus 60 s), then:
 ```
-docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query "SELECT ts,type,comm,args,file,daddr,pid,ppid,machine_id,event_uuid FROM ghostit.ghost_events WHERE machine_id IN ('vm-test','win-test-01') AND received_dt BETWEEN toDateTime(START) AND toDateTime(END) FORMAT JSONEachRow" > ~/ghostlab_capture/events.jsonl
+docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query "SELECT ts,type,comm,args,file,daddr,pid,ppid,machine_id,event_uuid FROM ghostit.ghost_events WHERE machine_id IN ('vm-test','win-test-01') AND received_dt BETWEEN toDateTime(START) AND toDateTime(END) ORDER BY ts FORMAT JSONEachRow" > ~/ghostlab_capture/events.jsonl
 cat ~/ghostlab_capture/capture.jsonl  # the Windows log: copy it over with the file server, append to this file
 ```
 Replace START/END with epoch seconds. Both machines' `capture.jsonl` go into one file.
