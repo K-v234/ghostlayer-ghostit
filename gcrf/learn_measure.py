@@ -7,6 +7,8 @@ suppression hid something). It also reports how many recent incidents have a hum
 Honest limits: a drop can also come from a quieter week; the report says how many days it looked at and says "too early" under MIN_DAYS_AFTER.
 Incidents are only created from alerts that were NOT suppressed, so the incident count is the number of things a person had to look at."""
 import time
+
+from . import rates
 from collections import defaultdict
 
 MIN_DAYS_AFTER = 7
@@ -63,8 +65,8 @@ def measure(incidents, entries, verdicts, now=None, window_days=14):
 
 def render(rep):
     c = rep["coverage"]
-    lines = ["incidents in the last %d days: %d, with a human verdict: %d%s" % (
-        c["window_days"], c["incidents"], c["with_verdict"], (" (%d%%)" % round(100 * c["share"])) if c["share"] is not None else "")]
+    lines = ["incidents in the last %d days: %d; human verdict on %s" % (
+        c["window_days"], c["incidents"], rates.fmt(c["with_verdict"], c["incidents"], "incidents"))]
     if not rep["entries"]:
         lines.append("no suppression entries: nothing to compare yet")
     for r in rep["entries"]:
