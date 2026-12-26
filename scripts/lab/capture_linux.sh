@@ -21,6 +21,7 @@ b_office_idle(){ date >/dev/null; sleep 4; ls /usr/bin | head -20 >/dev/null; }
 b_backup_job() { mkdir -p "$WORK/src"; for i in $(seq 1 30); do head -c 20000 /dev/urandom > "$WORK/src/f$i.dat"; done; tar czf "$WORK/bk.tgz" -C "$WORK" src; rm -f "$WORK/bk.tgz"; sleep 2; }
 b_admin_script(){ id >/dev/null; ps aux >/dev/null; df -h >/dev/null; systemctl list-units --no-pager >/dev/null 2>&1 || true; ss -tn >/dev/null; sleep 2; }
 b_patching()   { apt-get -s upgrade >/dev/null 2>&1 || true; dpkg -l >/dev/null; sleep 2; }
+# The privilege simulation calls setuid/setgid with the process's OWN ids (what the detector watches; changes no privilege), plus sudo/su attempts that fail without a password.
 # ---- harmless simulations (names match model_pipeline/gie/scenarios_v1.json) ----
 s_bulk_file_modify(){ mkdir -p "$WORK/victim"; for i in $(seq 1 40); do head -c 8000 /dev/urandom > "$WORK/victim/doc$i.docx"; mv "$WORK/victim/doc$i.docx" "$WORK/victim/doc$i.docx.locked"; done; rm -f "$WORK"/victim/*; sleep 1; }
 s_beacon(){ python3 - <<'PY'
@@ -32,7 +33,7 @@ for _ in range(6):
 PY
 }
 s_auth_bruteforce(){ for i in 1 2 3 4 5 6 7 8; do ssh -o BatchMode=yes -o ConnectTimeout=2 -o StrictHostKeyChecking=no "ghostlab_nouser$i@127.0.0.1" true 2>/dev/null || true; done; sleep 1; }
-s_priv_misuse(){ sudo -n -k true 2>/dev/null || true; sudo -n id >/dev/null 2>&1 || true; su -c true ghostlab_nouser </dev/null 2>/dev/null || true; sleep 2; }
+s_priv_misuse(){ python3 -c "import os; os.setuid(os.getuid()); os.setgid(os.getgid())" 2>/dev/null || true; sudo -n -k true 2>/dev/null || true; sudo -n id >/dev/null 2>&1 || true; su -c true ghostlab_nouser </dev/null 2>/dev/null || true; sleep 2; }
 s_lolbin_chain(){ bash -c 'python3 -c "import subprocess; subprocess.run([\"/bin/bash\",\"-c\",\"curl -s -m 2 http://127.0.0.1:9/ || true\"])"'; sleep 1; }
 
 echo "capture log: $LOG  host=$HOST rounds=$ROUNDS (do not use this machine for anything else while it runs)"

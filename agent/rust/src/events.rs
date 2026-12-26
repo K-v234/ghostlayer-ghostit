@@ -166,6 +166,9 @@ pub struct GhostEvent {
     /// directory with the same properties. Set only when all of that was checked; any failure leaves it false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub exe_trusted: bool,
+    /// Exec events only: the redacted arguments (after the program name), when the optional exec-argv capture saw this exec. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cmdline: Option<String>,
 }
 
 /// A connect's destination, from the first six path bytes (IPv4 address, big-endian port).
@@ -699,6 +702,7 @@ impl GhostEvent {
             entropy,
             host_automation,
             exe_trusted,
+            cmdline: if matches!(et, EventType::Exec) { crate::exec_argv::lookup(exe_pid, { raw.timestamp_ns }) } else { None },
         })
     }
 }
@@ -726,6 +730,7 @@ pub async fn run_event_loop(
 ) -> Result<()> {
     let bpf_path = bpf_obj_path();
     info!(path = %bpf_path, "Loading BPF object");
+    crate::exec_argv::start_from_env();   // optional (GHOST_EXEC_ARGV_OBJ); never affects the main collector
 
     // std channel: ring buffer thread -> async task
     let (tx_critical, rx_critical) = mpsc::sync_channel::<serde_json::Value>(50000); // critical: large buffer, never drop
@@ -1322,6 +1327,32 @@ fn open_tp_counter(id: u64, cpu: i32) -> Option<std::os::fd::OwnedFd> {
     };
     let fd = unsafe { libc::syscall(libc::SYS_perf_event_open, &attr as *const PerfAttr, -1i32, cpu, -1i32, 8 as libc::c_ulong) };
     if fd >= 0 { Some(unsafe { <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) }) } else { None }
+}
+
+/// The LP#2170225 workaround for a program that sits on a syscall tracepoint (see bpf_session): a counting event on every CPU but 0.
+/// Used by the optional exec-argv object, which has the same need. Returns how many counters were opened (they stay open as long as `fds` lives).
+pub(crate) fn open_tp_counters_for(prog: &libbpf_rs::ProgramMut<'_>, fds: &mut Vec<(u64, i32, std::os::fd::OwnedFd)>) -> usize {
+    if !matches!(prog.prog_type(), libbpf_rs::ProgramType::Tracepoint) {
+        return 0;
+    }
+    let sec = prog.section().to_string_lossy().to_string();
+    let mut it = sec.splitn(3, '/');
+    let (Some(kind), Some(cat), Some(name)) = (it.next(), it.next(), it.next()) else { return 0 };
+    if kind != "tp" && kind != "tracepoint" {
+        return 0;
+    }
+    let Some(id) = ["/sys/kernel/tracing", "/sys/kernel/debug/tracing"].iter()
+        .find_map(|b| std::fs::read_to_string(format!("{}/events/{}/{}/id", b, cat, name)).ok())
+        .and_then(|s| s.trim().parse::<u64>().ok()) else { return 0 };
+    let ncpu = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_CONF) };
+    let mut opened = 0;
+    for cpu in 1..ncpu.max(1) as i32 {
+        if let Some(fd) = open_tp_counter(id, cpu) {
+            fds.push((id, cpu, fd));
+            opened += 1;
+        }
+    }
+    opened
 }
 
 /// Online CPU numbers from /sys/devices/system/cpu/online ("0-3,5"); empty when unreadable.
