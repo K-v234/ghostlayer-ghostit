@@ -212,6 +212,7 @@ bool EtwProvider::start()
     running_          = true;
     watchdog_running_ = true;
 
+    audit_.start();   // optional: silent until process-creation auditing is on
     ppid_worker_running_ = true;
     ppid_worker_thread_  = std::thread(&EtwProvider::ppid_worker_loop, this);
 
@@ -243,7 +244,7 @@ void EtwProvider::stop()
     ppid_worker_running_ = false;
     ppid_queue_cv_.notify_all();
     if (ppid_worker_thread_.joinable()) ppid_worker_thread_.join();
-
+    audit_.stop();
 }
 
 bool EtwProvider::is_running() const { return running_.load(); }
@@ -604,10 +605,25 @@ static std::string args_from_cmdline(const std::string& cmdline_utf8)
 void EtwProvider::ppid_worker_loop()
 {
     auto last_refresh = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+    // Process starts still waiting for their Security 4688 command line (only used while that subscription is active); worker thread only.
+    std::vector<std::pair<std::chrono::steady_clock::time_point, ghost_event_t>> deferred;
     while (ppid_worker_running_) {
         std::unique_lock<std::mutex> lk(ppid_queue_mutex_);
         ppid_queue_cv_.wait_for(lk, std::chrono::milliseconds(500),
             [this] { return !ppid_queue_.empty() || !ppid_worker_running_; });
+
+        // Release deferred starts as soon as 4688 has reported their command line, or after 1.5 s.
+        if (!deferred.empty()) {
+            const auto t = std::chrono::steady_clock::now();
+            for (size_t i = 0; i < deferred.size();) {
+                std::string probe;
+                if (t >= deferred[i].first || audit_.lookup(deferred[i].second.pid, probe)) {
+                    deferred[i].second.reserved[2] = 9;   // already waited once: decide now
+                    ppid_queue_.push(deferred[i].second);
+                    deferred.erase(deferred.begin() + static_cast<long>(i));
+                } else ++i;
+            }
+        }
 
         // Refresh the map at most once every 2 seconds, decoupled from
         // queue draining -- so a burst of processes doesn't trigger a
@@ -651,7 +667,21 @@ void EtwProvider::ppid_worker_loop()
                     evt.reserved[1] = 1;
                     ++cmdline_ok_retry_;
                 } else {
-                    ++cmdline_missing_;
+                    // Still nothing: the program may be too short-lived for ETW. Windows (Security 4688) may know its command line.
+                    std::string full;
+                    if (audit_.lookup(evt.pid, full)) {
+                        std::string args = args_from_cmdline(full);
+                        strncpy(evt.path, args.c_str(), sizeof(evt.path) - 1);
+                        evt.path[sizeof(evt.path) - 1] = 0;
+                        evt.reserved[1] = 1;
+                        ++cmdline_ok_audit_;
+                    } else if (audit_.active() && evt.reserved[2] != 9) {
+                        deferred.emplace_back(std::chrono::steady_clock::now() + std::chrono::milliseconds(1500), evt);
+                        lk.lock();
+                        continue;
+                    } else {
+                        ++cmdline_missing_;
+                    }
                 }
             } else if (evt.reserved[0] == 1 && evt.reserved[1] == 1) {
                 ++cmdline_ok_first_;
@@ -1412,7 +1442,7 @@ void EtwProvider::watchdog_loop()
                       << " network=" << raw_network_ << " file=" << raw_file_ << " other=" << raw_other_
                       << " | parsed=" << parsed_ << " dropped=" << unparsed_
                       << " | forwarded=" << events_captured_ << " queue_dropped=" << queue_dropped_
-                      << " | cmdline first=" << cmdline_ok_first_ << " retry=" << cmdline_ok_retry_ << " missing=" << cmdline_missing_
+                      << " | cmdline first=" << cmdline_ok_first_ << " retry=" << cmdline_ok_retry_ << " audit=" << cmdline_ok_audit_ << " missing=" << cmdline_missing_
                       << " | session events_lost=" << events_lost << " rt_buffers_lost=" << rt_buffers_lost
                       << " buffers_written=" << buffers_written << "\n";
             last_stats_total_ = raw_total ? raw_total : 1;

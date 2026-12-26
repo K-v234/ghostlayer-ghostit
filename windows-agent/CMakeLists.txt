@@ -56,6 +56,7 @@ set(GHOST_AGENT_SOURCES
     src/pipeline_forwarder.cpp      # TCP send (JSON lines) to the sidecar
     src/event_serializer.cpp        # ghost_event_t → JSON
     src/account_cache.cpp           # which account a process runs as
+    src/audit_cmdline.cpp           # Security 4688 command lines (LC-05)
 )
 
 set(GHOST_AGENT_HEADERS
@@ -93,6 +94,7 @@ target_link_libraries(GhostITAgent PRIVATE
     ws2_32       # Winsock2 — TCP pipeline forwarder
     kernel32     # Core Win32
     ntdll        # RtlGetVersion (coverage_mode)
+    wevtapi      # Windows event log subscription (Security 4688)
     wintrust     # WinVerifyTrust — Authenticode signature verification (C15 Tier 2 trust scoring)
     crypt32      # Certificate chain validation, used internally by WinVerifyTrust
 )

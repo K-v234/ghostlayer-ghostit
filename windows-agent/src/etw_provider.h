@@ -17,6 +17,7 @@
 #include <wintrust.h>
 #include <softpub.h>
 #include <winternl.h>
+#include "audit_cmdline.h"
 
 // MinGW-w64's tdh.h omits TdhFormatProperty despite the symbol existing
 // in libtdh.a (confirmed via nm). Manual prototype matching the real
@@ -196,7 +197,8 @@ private:
     // Diagnostics: raw callbacks per provider and parse outcome, printed by the watchdog every 5 s.
     std::atomic<uint64_t> raw_ti_{0}, raw_process_{0}, raw_network_{0}, raw_file_{0}, raw_other_{0};
     std::atomic<uint64_t> parsed_{0}, unparsed_{0}, queue_dropped_{0};
-    std::atomic<uint64_t> cmdline_ok_first_{0}, cmdline_ok_retry_{0}, cmdline_missing_{0};   // process-start command-line outcomes (LC-05)
+    std::atomic<uint64_t> cmdline_ok_first_{0}, cmdline_ok_retry_{0}, cmdline_missing_{0}, cmdline_ok_audit_{0};
+    AuditCmdline          audit_;   // Security 4688 command lines (LC-05): start-up parameters of programs that exit before they can be read   // process-start command-line outcomes (LC-05)
     uint64_t              last_stats_total_ = 0;
     bool                  ti_enabled_ = false;
 
