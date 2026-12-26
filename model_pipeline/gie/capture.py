@@ -1,7 +1,7 @@
 """GIE-03: turn a CONTROLLED LAB CAPTURE into a labelled dataset.
 
 Inputs
-  events.jsonl   what the real agents sent, exported from ghost_events for the lab hosts (one JSON object per line: ts, type, comm, args, file/path, daddr,
+  events.jsonl   (sorted by ts) what the real agents sent, exported from ghost_events for the lab hosts (one JSON object per line: ts, type, comm, args, file/path, daddr,
                  pid, ppid, flags, machine_id, event_uuid, optional platform). Nothing is generated here.
   capture.jsonl  written by the lab runner while it ran: {"kind": "baseline_start"|"baseline_end"|"run_start"|"run_end", "host", "platform", "t" (epoch s),
                  "scenario_id" (run_*), "run_id" (run_*), "operator"}.  Only periods the operator DECLARED are labelled; everything else is ignored.
@@ -88,10 +88,35 @@ def _label(ws, we, ps):
 
 
 def build_rows(events_path, capture_path, window_s=WINDOW_S):
+    """Streams events (input must be sorted by ts: export with ORDER BY ts). One 15 s window per host is open at a time, so memory does not grow with the capture."""
     cat = L.catalogue()
     per = periods(capture_path, cat)
-    seen, by_host = set(), {}
+    seen = set()
     stats = {"events": 0, "duplicates": 0, "hosts_without_periods": 0, "dropped": {}, "rows": 0}
+    rows = []
+    t0 = {h: min(p["start"] for p in ps) for h, ps in per.items()}
+    t1 = {h: max(p["end"] for p in ps) for h, ps in per.items()}
+    plat = {h: next((p["platform"] for p in ps if p["platform"]), "") for h, ps in per.items()}
+    cur = {}          # host -> [bucket index, WindowV2]
+    done = {h: set() for h in per}   # buckets that had events
+
+    def drop(why):
+        stats["dropped"][why] = stats["dropped"].get(why, 0) + 1
+
+    def finish(host, i, w):
+        ws = t0[host] + i * window_s
+        p, why = _label(ws, ws + window_s, per[host])
+        if p is None:
+            return drop(why)
+        if not w.usable_for_training():
+            return drop("degraded_window:" + ",".join(sorted(set(w.quality()) & {"telemetry_loss", "clock_skew", "unknown_platform"})))
+        v, o, q = w.compute()
+        label = p["label"] if why == "labelled" else "uncertain"
+        rec = D.FR.import_record(D.FR.writer_record_v2(v, o, ws, "observed", q, machine_id=host, platform=plat[host], entity=p["run_id"]))
+        prov = {"kind": "ground_truth_scenario", "reviewer": p["operator"] or None, "evidence": "declared %s run %s (%s)" % (p["kind"], p["run_id"], why),
+                "ts": None, "confidence": 1.0 if why == "labelled" else 0.0}
+        rows.append(D.Row(rec, label, prov, host, p["run_id"], p["family"], p["attack"]))
+
     for e in _jsonl(events_path):
         stats["events"] += 1
         u = e.get("event_uuid")
@@ -101,51 +126,37 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S):
                 continue
             seen.add(u)
         h = e.get("machine_id") or e.get("host")
-        if h in per:
-            by_host.setdefault(h, []).append(e)
-        else:
+        if h not in per:
             stats["hosts_without_periods"] += 1
-    rows = []
-
-    def drop(why):
-        stats["dropped"][why] = stats["dropped"].get(why, 0) + 1
-
-    for host, ps in per.items():
-        evs = by_host.get(host, [])
-        plat = next((p["platform"] for p in ps if p["platform"]), "")
-        t0, t1 = min(p["start"] for p in ps), max(p["end"] for p in ps)
-        buckets = {}
-        for e in evs:
-            ts = e.get("ts")
-            if not isinstance(ts, (int, float)) or isinstance(ts, bool):
-                drop("event_without_time")
+            continue
+        ts = e.get("ts")
+        if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+            drop("event_without_time")
+            continue
+        sec = ts / 1e9 if ts > 1e12 else float(ts)
+        if not (t0[h] - GUARD_S <= sec <= t1[h] + GUARD_S):
+            continue
+        i = int((sec - t0[h]) // window_s)
+        c = cur.get(h)
+        if c is not None and i < c[0]:
+            drop("out_of_order_event")             # input must be sorted by ts; a few are tolerated, many mean a bad export
+            continue
+        if c is None or i != c[0]:
+            if c is not None:
+                finish(h, c[0], c[1])
+            ws = t0[h] + i * window_s
+            c = cur[h] = [i, L.V2.WindowV2(h, plat[h] or "unknown", window_start=ws, window_sec=window_s)]
+            done[h].add(i)
+        c[1].add_event(e)
+    for h, c in cur.items():
+        finish(h, c[0], c[1])
+    for h, ps in per.items():                      # windows with no events at all
+        for i in range(int((t1[h] - t0[h]) // window_s) + 1):
+            if i in done[h]:
                 continue
-            sec = ts / 1e9 if ts > 1e12 else float(ts)
-            if t0 - GUARD_S <= sec <= t1 + GUARD_S:
-                buckets.setdefault(int((sec - t0) // window_s), []).append(e)
-        n = int((t1 - t0) // window_s) + 1
-        for i in range(n):
-            ws = t0 + i * window_s
-            we = ws + window_s
-            p, why = _label(ws, we, ps)
-            if p is None:
-                drop(why)
-                continue
-            if i not in buckets:
-                drop("no_events_from_host")          # silence is not 'benign': the agent may have been down
-                continue
-            w = L.V2.WindowV2(host, plat or "unknown", window_start=ws, window_sec=window_s)
-            for e in buckets[i]:
-                w.add_event(e)
-            if not w.usable_for_training():
-                drop("degraded_window:" + ",".join(sorted(set(w.quality()) & {"telemetry_loss", "clock_skew", "unknown_platform"})))
-                continue
-            v, o, q = w.compute()
-            label = p["label"] if why == "labelled" else "uncertain"
-            rec = D.FR.import_record(D.FR.writer_record_v2(v, o, ws, "observed", q, machine_id=host, platform=plat, entity=p["run_id"]))
-            prov = {"kind": "ground_truth_scenario", "reviewer": p["operator"] or None, "evidence": "declared %s run %s (%s)" % (p["kind"], p["run_id"], why),
-                    "ts": None, "confidence": 1.0 if why == "labelled" else 0.0}
-            rows.append(D.Row(rec, label, prov, host, p["run_id"], p["family"], p["attack"]))
+            ws = t0[h] + i * window_s
+            p, why = _label(ws, ws + window_s, ps)
+            drop("no_events_from_host" if p is not None else why)   # silence is not 'benign': the agent may have been down
     stats["rows"] = len(rows)
     return rows, stats
 

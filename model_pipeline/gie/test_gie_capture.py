@@ -32,6 +32,7 @@ class T(unittest.TestCase):
             out.append(ev(t, uuid="u%d" % t, comm="bash"))
             if 200 <= t < 260: out.append(ev(t, "open", uuid="w%d" % t, flags=1, file="/data/f%d.locked" % t))
         out += list(extra)
+        out.sort(key=lambda e: e['ts'])
         write(self.ep, out)
 
     def test_labels_edges_gaps(self):
