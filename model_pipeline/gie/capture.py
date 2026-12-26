@@ -26,6 +26,13 @@ WINDOW_S = 15.0
 GUARD_S = 30.0
 
 
+def _int(x):
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return 0
+
+
 class CaptureError(ValueError):
     pass
 
@@ -68,7 +75,7 @@ def periods(capture_path, catalogue):
             else:
                 c = sc[s["scenario_id"]]
                 p = dict(start=s["start"], end=float(t), scenario_id=c["id"], run_id=s["run_id"], label=c["label"], family=c["family"], attack=c.get("attack") or "", kind="run")
-            p.update(platform=s.get("platform", ""), operator=s.get("operator", ""))
+            p.update(platform=s.get("platform", ""), operator=s.get("operator", ""), pid=s.get("pid"))
             out.setdefault(host, []).append(p)
     if open_:
         raise CaptureError("periods never closed: %s" % sorted(map(str, open_)))
@@ -87,7 +94,7 @@ def _label(ws, we, ps):
     return None, "outside_declared"
 
 
-def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=()):
+def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=(), scope="host"):
     """Streams events (input must be sorted by ts: export with ORDER BY ts). One 15 s window per host is open at a time, so memory does not grow with the capture."""
     cat = L.catalogue()
     per = periods(capture_path, cat)
@@ -98,8 +105,14 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=()):
     # an excluded run is treated as undeclared (its windows are dropped), never relabelled: used when the agent could not see the scenario's signal
     per = {h: [p for p in ps if p["scenario_id"] not in ex] for h, ps in per.items()}
     per = {h: ps for h, ps in per.items() if ps}
+    if scope not in ("host", "runner_tree"):
+        raise CaptureError("scope must be host or runner_tree")
+    # runner_tree: only events of the process tree that the lab runner started count. On a machine that runs a whole platform the host-wide totals
+    # (about 1,700 events/s on the lab VM) are far larger than a simulation's footprint, so a host-wide window cannot show it.
+    root = {h: next((p["pid"] for p in ps if p.get("pid")), None) for h, ps in per.items()}
+    tree = {h: ({int(root[h])} if root[h] else set()) for h in per}
     seen = set()
-    stats = {"events": 0, "duplicates": 0, "hosts_without_periods": 0, "dropped": {}, "rows": 0}
+    stats = {"events": 0, "out_of_scope_events": 0, "duplicates": 0, "hosts_without_periods": 0, "dropped": {}, "rows": 0}
     rows = []
     t0 = {h: min(p["start"] for p in ps) for h, ps in per.items()}
     t1 = {h: max(p["end"] for p in ps) for h, ps in per.items()}
@@ -138,6 +151,19 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=()):
             continue
         # Time source: `wall` (epoch seconds when the platform received the event) when the export provides it, else `ts`.
         # The Linux agent's `ts` is a boot-relative clock (about 3 hours after boot, not an epoch time), so it cannot place an event in a window.
+        if scope == "runner_tree":
+            pid, ppid = _int(e.get("pid")), _int(e.get("ppid"))
+            t_ = tree[h]
+            if not root[h] and "capture_" in (e.get("args") or "") and ("capture_linux.sh" in e["args"] or "capture_windows.ps1" in e["args"]) and pid:
+                root[h] = pid; t_.add(pid)          # older capture logs carry no runner pid: find the runner by its own command line
+            if pid and pid not in t_ and ppid and ppid in t_:
+                t_.add(pid)
+            in_tree = bool(pid) and pid in t_
+            if (e.get("type") or "") in ("exit", "process_exit") and pid and pid != root[h]:
+                t_.discard(pid)
+            if not in_tree:
+                stats["out_of_scope_events"] += 1
+                continue
         ts = e.get("wall")
         if ts is None:
             ts = e.get("ts")
@@ -174,7 +200,10 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=()):
             ws = t0[h] + i * window_s
             p, why = _label(ws, ws + window_s, ps)
             drop("no_events_from_host" if p is not None else why)   # silence is not 'benign': the agent may have been down
+    if scope == "runner_tree" and any(not root[h] for h in per):
+        raise CaptureError("runner_tree scope: no runner process found for %s (give the runner pid in the capture log)" % sorted(h for h in per if not root[h]))
     stats["rows"] = len(rows)
+    stats["scope"] = scope
     return rows, stats
 
 
@@ -200,10 +229,11 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--events", required=True); ap.add_argument("--capture", required=True)
     ap.add_argument("--out", required=True); ap.add_argument("--id", required=True)
+    ap.add_argument("--scope", default="host", choices=("host", "runner_tree"), help="runner_tree: only the process tree the lab runner started")
     ap.add_argument("--exclude", default="", help="comma-separated scenario ids whose signal the agent could not see")
     a = ap.parse_args()
     try:
-        _, st = build_dataset(a.out, a.events, a.capture, a.id, exclude=tuple(x for x in a.exclude.split(",") if x))
+        _, st = build_dataset(a.out, a.events, a.capture, a.id, exclude=tuple(x for x in a.exclude.split(",") if x), scope=a.scope)
     except (CaptureError, D.BadRow) as ex:
         sys.exit("refused: %s" % ex)
     print(json.dumps(st, indent=2, sort_keys=True))

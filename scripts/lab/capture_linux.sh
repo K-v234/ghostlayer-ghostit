@@ -8,7 +8,7 @@ ROUNDS=3; [ "${1:-}" = "--rounds" ] && ROUNDS="${2:?}"
 OUT="${GHOSTLAB_OUT:-$HOME/ghostlab_capture}"; WORK="${GHOSTLAB_WORK:-/tmp/ghostlab}"; OP="${GHOSTLAB_OPERATOR:-${USER:-operator}}"
 mkdir -p "$OUT" "$WORK"; LOG="$OUT/capture.jsonl"; : >> "$LOG"
 now() { date +%s.%N; }
-mark() { printf '{"kind":"%s","host":"%s","platform":"linux","operator":"%s","t":%s%s}\n' "$1" "$HOST" "$OP" "$(now)" "${2:-}" >> "$LOG"; }
+mark() { printf '{"kind":"%s","host":"%s","platform":"linux","operator":"%s","pid":%s,"t":%s%s}\n' "$1" "$HOST" "$OP" "$$" "$(now)" "${2:-}" >> "$LOG"; }
 period() {  # period SCENARIO RUN_ID FUNC DURATION
   mark run_start ",\"scenario_id\":\"$1\",\"run_id\":\"$2\""
   local end=$(( $(date +%s) + $4 )); while [ "$(date +%s)" -lt "$end" ]; do "$3" || true; done

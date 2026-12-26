@@ -110,4 +110,28 @@ class T(unittest.TestCase):
         self.assertEqual(rows, []); self.assertGreater(st["dropped"]["event_time_not_a_wall_clock"], 0)
         with self.assertRaises(C.CaptureError): C.build_dataset(os.path.join(self.d, "x"), self.ep, self.cp, "t")
 
+    def test_runner_tree_scope_ignores_background_and_needs_a_root(self):
+        cp = cap(*[dict(e, pid=100) for e in BASE])
+        write(self.cp, cp)
+        evs = []
+        for t in range(0, 480, 5):
+            for k in range(50):                                                      # heavy background: a different process tree
+                evs.append(ev(t, "open", uuid="bg%d_%d" % (t, k), pid=500, ppid=1, flags=1, file="/var/lib/db/f%d" % k))
+            evs.append(ev(t, uuid="x%d" % t, pid=101, ppid=100, comm="bash"))        # child of the runner
+            if 200 <= t < 260:
+                for k in range(4):
+                    evs.append(ev(t, "open", uuid="w%d_%d" % (t, k), pid=102, ppid=101, flags=1, file="/data/f%d.locked" % k))
+        evs.sort(key=lambda e: e["ts"]); write(self.ep, evs)
+        i = C.L.V2.NAMES.index("file_write_rate")
+        host_rows, _ = C.build_rows(self.ep, self.cp)
+        tree_rows, st = C.build_rows(self.ep, self.cp, scope="runner_tree")
+        self.assertGreater(st["out_of_scope_events"], 0)
+        mal = [r.record.values[i] for r in tree_rows if r.label == "malicious"]; ben = [r.record.values[i] for r in tree_rows if r.label == "benign"]
+        self.assertGreater(min(mal), max(ben))                                       # visible when only the runner's tree is counted
+        hm = [r.record.values[i] for r in host_rows if r.label == "malicious"]; hb = [r.record.values[i] for r in host_rows if r.label == "benign"]
+        self.assertLess(min(hm) / max(hb), 1.5)                                      # host-wide the attack is a small bump on the background; in-tree it is the whole signal
+        self.assertEqual(max(ben), 0.0)
+        write(self.cp, cap(*BASE))                                                   # no pid anywhere and no runner command line: refuse, do not guess
+        with self.assertRaises(C.CaptureError): C.build_rows(self.ep, self.cp, scope="runner_tree")
+
 if __name__ == "__main__": unittest.main()

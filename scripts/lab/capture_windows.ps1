@@ -5,7 +5,7 @@ $ErrorActionPreference = "Continue"
 New-Item -ItemType Directory -Force $Out, $Work | Out-Null
 $Log = Join-Path $Out "capture.jsonl"; if (-not (Test-Path $Log)) { New-Item $Log -ItemType File | Out-Null }
 function Now { [math]::Round(([DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() / 1000.0), 3).ToString([cultureinfo]::InvariantCulture) }
-function Mark($kind, $extra = "") { Add-Content -Path $Log -Value ('{"kind":"' + $kind + '","host":"' + $HostId + '","platform":"windows","operator":"' + $env:USERNAME + '","t":' + (Now) + $extra + '}') -Encoding ascii }
+function Mark($kind, $extra = "") { Add-Content -Path $Log -Value ('{"kind":"' + $kind + '","host":"' + $HostId + '","platform":"windows","operator":"' + $env:USERNAME + '","pid":' + $PID + ',"t":' + (Now) + $extra + '}') -Encoding ascii }
 function Period($id, $run, $fn, $secs) {
   Mark run_start (',"scenario_id":"' + $id + '","run_id":"' + $run + '"')
   $end = (Get-Date).AddSeconds($secs); while ((Get-Date) -lt $end) { & $fn }
