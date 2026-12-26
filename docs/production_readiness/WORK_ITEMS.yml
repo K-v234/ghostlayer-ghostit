@@ -439,7 +439,11 @@ items:
   test_command: metrics tests
   acceptance: no percentage without denominator
   evidence_path: artifacts/acceptance/WI-DE-03/
-  status: open
+  status: partly-done
+  note: 'gcrf/rates.py: Wilson 95% interval and fmt(k, n) that always prints the counts and the interval and prints no percentage when n is 0. learn-measure coverage now uses it. gcrf/test_rates.py checks
+    known values and fails if a new percent format appears in gcrf/*.py (only explain.py, which prints a model confidence score, is allowed, with its reason). Provenance already exists in response_outcomes
+    (verdict, decided_by, decided_at). Open: detection-engine metrics and dashboard numbers outside gcrf; precision/recall per rule needs the labelled corpus (WI-DE-02, blocked on outside telemetry); a
+    promotion-agreement report that uses fmt.'
 - id: WI-DE-04
   phase: 6
   severity: medium
