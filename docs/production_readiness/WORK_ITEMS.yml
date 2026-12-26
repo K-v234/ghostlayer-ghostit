@@ -652,9 +652,9 @@ items:
   evidence_path: artifacts/acceptance/WI-PR-01/
   status: done-unit-tested
   note: 'docs/production_readiness/data_catalog.yml lists 49 tables across Postgres, ClickHouse, causal-engine SQLite, legacy pipeline, plus 5 topics, the archive and state files; check_data_catalog.py
-    (CI, security.yml) fails on any table created in code but not catalogued, a tenant_key that is not a column, or none without a note. FINDINGS: ClickHouse ghost_events has NO tenant column; all 14 causal-engine
-    stores are single-tenant (host column at most); 8 Postgres tables are not tenant-separated; retention is "unset" for most tables; topics cannot be erased per tenant; ClickHouse TTL and broker retention
-    are unverified. These feed PR-02/PR-03.'
+    (CI, security.yml) fails on any table created in code but not catalogued, a tenant_key that is not a column, or none without a note. FINDINGS: CORRECTION: ClickHouse ghost_events DOES have customer_id
+    (erasure already deletes by it; rows with an empty customer_id cannot be attributed); all 14 causal-engine stores are single-tenant (host column at most); 8 Postgres tables are not tenant-separated;
+    retention is "unset" for most tables; topics cannot be erased per tenant; ClickHouse TTL and broker retention are unverified. These feed PR-02/PR-03.'
 - id: WI-PR-02
   phase: 9
   severity: critical
@@ -666,7 +666,12 @@ items:
   test_command: failure/retry tests
   acceptance: cannot report complete if a store failed
   evidence_path: artifacts/acceptance/WI-PR-02/
-  status: open
+  status: partly-done
+  note: 'Existing flow already: two-person approval, per-store detail, status failed if any store failed, retry on ClickHouse errors. Added: federated updates and client registrations deleted by tenant;
+    causal-engine provenance DuckDB erased by scope prefix with unattributable (unscoped) rows counted and reported; detail.gaps lists stores that were not configured/could not attribute so a complete record
+    never hides a gap; NOT_COVERED now names federated weights and tenant-less tables. 4 new tests (compliance/test_erasure_stores.py). Open: no durable resume if the process dies mid-erasure (record stays
+    pending, no automatic retry), no retention jobs for fl_/gcrf_/outcomes/topics/object versions, detector_state and other tenant-less tables cannot be erased per tenant, broker topics cannot be erased,
+    backups are not covered.'
 - id: WI-PR-03
   phase: 9
   severity: high
@@ -680,8 +685,8 @@ items:
   status: partly-done
   note: 'db/test_cross_tenant.py (CI python-tests, needs Postgres): endpoints, policies, command claim (same endpoint_id in two tenants) and dashboard payload with a tenant isolate correctly. 4 real GAPS
     pinned as expectedFailure: incidents_payload/open_counts with tenant=None return ALL tenants; complete_command/cancel_command take only a command id (any tenant can finish or cancel it); get_incident/close_incident/open_incidents/recent_incidents/incident_count
-    take no tenant; erase_host matches host name across tenants (erasing A host of the same name erases B). Also ClickHouse ghost_events has no tenant column (not tested here). Open: fix those functions
-    (signature change touches callers) and test the dashboard API and ClickHouse queries.'
+    take no tenant; erase_host matches host name across tenants (erasing A host of the same name erases B). ClickHouse queries are not covered by these tests (ghost_events has customer_id). Open: fix those
+    functions (signature change touches callers) and test the dashboard API and ClickHouse queries.'
 - id: WI-PR-04
   phase: 9
   severity: high

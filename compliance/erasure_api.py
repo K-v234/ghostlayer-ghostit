@@ -36,6 +36,8 @@ NOT_COVERED = [
     "message-broker topic retention (events expire with the topic retention period)",
     "backups",
     "telemetry rows that carry no customer tag",
+    "federated model weights already aggregated (the signed updates and client registrations are deleted; contributions to a published model cannot be un-learned)",
+    "detector_state, fl_events/fl_privacy and other tables with no tenant column (see docs/production_readiness/data_catalog.yml)",
     "endpoint list and command audit (kept as security records: which machines were enrolled and which signed commands were sent to them)",
 ]
 
@@ -219,6 +221,32 @@ class ErasureAPI:
             log.error(f"ClickHouse erasure failed: {ex}")
             return {"status": "failed", "reason": str(ex)[:300]}, 0
 
+    def _erase_provenance(self, cid):
+        """Causal-engine provenance store (DuckDB): rows whose scope starts with '<customer>:'. Rows written before scoping (no scope) cannot be
+        attributed to a customer: they are counted and reported as a gap, never silently kept or deleted."""
+        path = os.environ.get("PROVENANCE_DB_PATH", "")
+        if not path or not os.path.exists(path):
+            return {"status": "not_configured"}, 0
+        try:
+            import duckdb
+            con = duckdb.connect(path)
+            try:
+                pre = cid + ":"
+                e = con.execute("SELECT count(*) FROM prov_edges WHERE starts_with(scope, ?)", [pre]).fetchone()[0]
+                n = con.execute("SELECT count(*) FROM prov_nodes WHERE starts_with(scope, ?)", [pre]).fetchone()[0]
+                con.execute("DELETE FROM prov_edges WHERE starts_with(scope, ?)", [pre])
+                con.execute("DELETE FROM prov_nodes WHERE starts_with(scope, ?)", [pre])
+                left = con.execute("SELECT (SELECT count(*) FROM prov_nodes WHERE starts_with(scope, ?)) + (SELECT count(*) FROM prov_edges WHERE starts_with(scope, ?))", [pre, pre]).fetchone()[0]
+                un = con.execute("SELECT (SELECT count(*) FROM prov_nodes WHERE scope IS NULL) + (SELECT count(*) FROM prov_edges WHERE scope IS NULL)").fetchone()[0]
+            finally:
+                con.close()
+            if left:
+                return {"status": "failed", "reason": "%d provenance rows still present" % left}, 0
+            return {"status": "done", "nodes": n, "edges": e, "unattributable_rows": un}, n + e
+        except Exception as ex:
+            log.error(f"Provenance erasure failed: {ex}")
+            return {"status": "failed", "reason": str(ex)[:300]}, 0
+
     def _erase_legacy_events(self, cid):
         import duckdb
         if not os.path.exists(self.events_db):
@@ -243,6 +271,7 @@ class ErasureAPI:
         obj, _ = self._erase_objstore(r.customer_id)
         chd, n2 = self._erase_clickhouse(r.customer_id)
         old, n3 = self._erase_legacy_events(r.customer_id)
+        prov, n4 = self._erase_provenance(r.customer_id)
         detail = {"postgres": pg, "clickhouse": chd, "legacy_events": old, "not_covered": NOT_COVERED}
         if pqd.get("status") != "not_configured":
             detail["parquet"] = pqd
@@ -250,7 +279,14 @@ class ErasureAPI:
                 detail["not_covered"] = [x for x in NOT_COVERED if not x.startswith("Parquet archive")]
         if obj.get("status") != "not_configured":
             detail["object_store"] = obj
-        total = n1 + n2 + n3
+        if prov.get("status") != "not_configured":
+            detail["provenance"] = prov
+        # A store that was not reached or could not attribute rows is listed here, so a 'complete' record never hides a gap.
+        detail["gaps"] = sorted(k for k, v in {"postgres": pg, "clickhouse": chd, "legacy_events": old, "parquet": pqd,
+                                                "object_store": obj, "provenance": prov}.items()
+                                if isinstance(v, dict) and v.get("status") in ("not_configured", "cannot_attribute")
+                                or (k == "provenance" and v.get("unattributable_rows")))
+        total = n1 + n2 + n3 + n4
         log.info(f"Erasure {r.erasure_id}: {total} rows deleted for {r.customer_id}; {[(k, v['status']) for k, v in detail.items() if k != 'not_covered']}")
         return total, detail
 

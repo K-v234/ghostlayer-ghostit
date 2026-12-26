@@ -217,11 +217,10 @@ stores:
   clickhouse:
     ghost_events:
       purpose: all endpoint telemetry
-      tenant_key: none
-      tenant_note: NO tenant column; tenant is implied by machine_id and the dedupe key tenant/endpoint/event_id lives in the gateway - cross-tenant reads rely on the query layer (WI-PR-03)
+      tenant_key: customer_id
       sensitivity: S2
       retention: TTL in ch_migrations (verify)
-      erasure: db/parquet_erase.py and objstore_erase.py for archives; ClickHouse rows by machine_id
+      erasure: compliance/erasure_api.py deletes ClickHouse rows by customer_id (rows with an empty customer_id cannot be attributed); archives via parquet_erase.py and objstore_erase.py
     schema_migrations:
       purpose: applied ClickHouse migrations
       tenant_key: none
