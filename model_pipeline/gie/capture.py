@@ -130,6 +130,9 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S):
             stats["hosts_without_periods"] += 1
             continue
         ts = e.get("ts")
+        if isinstance(ts, str) and ts.strip().replace(".", "", 1).isdigit():   # ClickHouse quotes 64-bit integers in JSON
+            ts = float(ts) if "." in ts else int(ts)
+            e["ts"] = ts
         if not isinstance(ts, (int, float)) or isinstance(ts, bool):
             drop("event_without_time")
             continue
