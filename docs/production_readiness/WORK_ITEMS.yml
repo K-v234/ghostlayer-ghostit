@@ -33,8 +33,10 @@ items:
   test_command: cd agent/rust && cargo test --release
   acceptance: restart and replay reuse ids, no reuse across boot
   evidence_path: artifacts/acceptance/WI-ID-02/
-  status: open
-  note: Sequence already survives restarts inside a boot (outbox reads the log); covered by new restart test. Needs a decision whether anything beyond that is required.
+  status: done-unit-tested
+  note: 'Verified by running agent/sender tests (22 pass): retry_and_restart_keep_the_id, a_new_boot_never_reuses_an_id_even_at_the_same_sequence, an_ack_..._a_restart_resumes, a_failed_write_..._reuses_no_sequence_number.
+    Id = sensor.boot.seq; the sequence is rebuilt from the on-disk log on open, the boot id changes every boot, so no id is reused across restart or boot. Decision recorded: nothing beyond this is required
+    for Linux. Windows ids (etw.<src>) are covered by WI-DL-09 replay corpus. Not lab-verified.'
 - id: WI-ID-03
   phase: 1
   severity: critical
