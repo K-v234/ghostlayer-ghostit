@@ -167,5 +167,20 @@ class Bench(unittest.TestCase):
             bench.run(d, tempfile.mkdtemp(), 7)
 
 
+class TestSplitFloor(unittest.TestCase):
+    def test_three_runs_per_group_reach_train_val_and_test(self):
+        class R:
+            def __init__(s, fam, lab, run): s.family, s.label, s.scenario_id = fam, lab, run
+        rows = []
+        for fam, lab in (("dev_build", "benign"), ("office", "benign"), ("ransomware_like", "malicious")):
+            for k in range(3):
+                rows += [R(fam, lab, "%s#%d" % (fam, k))] * 5 + [R(fam, "uncertain", "%s#%d" % (fam, k))] * 4
+        for seed in (1, 7, 99):
+            sp = S.split_rows(rows, seed)
+            S.assert_no_leakage(sp)
+            for name in ("train", "val", "test"):
+                self.assertEqual({r.family for r in sp[name]}, {"dev_build", "office", "ransomware_like"}, (seed, name))
+
+
 if __name__ == "__main__":
     unittest.main()
