@@ -20,6 +20,9 @@ POLICIES = {
     "alerts": ("alerts", "ctid", "ts", "TRUE"),
     "fl_updates": ("fl_updates", "ctid", "received_at", "TRUE"),
     "outcomes": ("response_outcomes", "ctid", "created_at", "TRUE"),
+    # only FINISHED recoveries, by the time they finished: one that is still open is never deleted
+    "gcrf_recoveries": ("gcrf_recoveries", "ctid", "finished_at",
+                        "state IN ('committed','rolled_back','isolated','simulated','aborted','escalated','no_capsule','interrupted')"),
 }
 
 
