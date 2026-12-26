@@ -223,8 +223,9 @@ items:
   status: partly-done
   note: 'Characterization harness done: detection/test_engine_golden.py replays a fixed corpus (about 580 events) through the real DetectionEngine.run_once and compares 14 alerts (R003, R004, R015, C14_LOLBIN,
     C14_LOLBIN_CHAIN, C14_DNS, C14_DOH, C15_EVT_RANSOMWARE, C20_EXFILTRATION, C21_INTERNAL_FANOUT, C10_IDENTITY, C9_MEMORY_EXPLOIT, MITRE_T1027, MITRE_T1110) with a frozen golden file; identical over repeated
-    runs. Not covered: JA4, EMA ransomware, impossible travel. Split step 1 done: the per-event detector body (about 640 lines) is now DetectionEngine._analyze_event, moved unchanged (git diff -w shows
-    only the moved header lines); golden test and all detection/test_*.py unchanged and passing. Open: name the remaining stages (fetch, per-event, sequence, dedupe+publish), then the contracts for WI-PL-02.'
+    runs. Corpus widened with impossible travel (C10_IDENTITY_TRAVEL): 15 alerts, the 14 old ones unchanged. Not covered: JA4, EMA ransomware. Split step 1 done: the per-event detector body (about 640 lines)
+    is now DetectionEngine._analyze_event, moved unchanged (git diff -w shows only the moved header lines); golden test and all detection/test_*.py unchanged and passing. Open: name the remaining stages
+    (fetch, per-event, sequence, dedupe+publish), then the contracts for WI-PL-02.'
 - id: WI-PL-02
   phase: 3
   severity: high
@@ -256,7 +257,9 @@ items:
     the batch start, forget its dedupe keys, no commit; bounded by GHOST_TOPIC_MAX_RETRIES (3), then abandoned and counted. lanes/test_topic_rewind.py (4 tests) on a fake partition log. Reviewed the other
     commit paths: raw_archive_writer (durable file, then journal, then commit) and alert_enricher (seek back on lost) already commit after durable success. Open: live restart test at every commit boundary
     on an ephemeral compose stack; deception_relay already commits only when finished (reviewed). Incident bridge fixed in the next PR (ingest failure used to commit the batch and lose the alert; now re-read,
-    bounded). supplemental.py asynchronous commit still to review; supplemental.py commits asynchronously.'
+    bounded). supplemental.py reviewed and FIXED: the topic reader committed the offsets of drained events on its next poll, i.e. while the engine was still analysing them, so a crash mid-cycle skipped
+    them. Now offsets are committed only after the engine calls confirm() at the end of a successful run_once (a failed cycle never confirms, so a restart re-reads). Tests fail on the old code (test_supplemental_topic.py,
+    3 new). Still no live restart test on a stack.'
 - id: WI-PL-04
   phase: 3
   severity: high

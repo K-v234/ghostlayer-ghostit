@@ -165,6 +165,14 @@ class SupplementalPoller:
         self._stop.set()
 
 
+def _noop_confirm(self):
+    return None
+
+
+if not hasattr(SupplementalPoller, "confirm"):
+    SupplementalPoller.confirm = _noop_confirm
+
+
 class SupplementalTopicReader(SupplementalPoller):
     """Same interface as SupplementalPoller (start, stop, drain, degraded, stats) but reads the dedicated Redpanda topic the
     storage lane fills with /tmp and /dev/shm file opens. No pipeline, no HTTP. Each event gets a stable id (partition and
@@ -177,7 +185,8 @@ class SupplementalTopicReader(SupplementalPoller):
         # Offsets are committed by hand and only for messages the engine has already taken out of the queue (see drain): auto-commit
         # used to acknowledge messages that were still waiting in memory, so a restart skipped them.
         self._last_offsets = {}   # partition -> next offset, for every message the reader has finished with
-        self._handed = None       # snapshot taken by drain(): safe to commit
+        self._handed = None       # snapshot taken by drain(): handed to the engine, NOT yet safe to commit
+        self._confirmed = None    # snapshot the engine has finished analysing (confirm()): the only thing that is committed
         self._seen_keys: OrderedDict = OrderedDict()
         self.stats.update({"malformed": 0, "duplicates": 0})
 
@@ -199,8 +208,15 @@ class SupplementalTopicReader(SupplementalPoller):
             self._handed = dict(self._last_offsets)  # everything recorded so far has now left the queue
         return out
 
+    def confirm(self) -> None:
+        """The engine finished the cycle that used what drain() returned: only now may those offsets be committed (WI-PL-03). Before
+        this, a crash during the cycle re-reads the events; they were committed on the next poll, mid-cycle, so a restart skipped them."""
+        with self._lock:
+            if self._handed is not None:
+                self._confirmed, self._handed = self._handed, None
+
     def _commit_handed(self) -> None:
-        snap, self._handed = self._handed, None
+        snap, self._confirmed = self._confirmed, None
         if not snap or self._consumer is None:
             return
         try:
