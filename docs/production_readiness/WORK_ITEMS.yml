@@ -378,7 +378,10 @@ items:
   test_command: collision tests (two tenants, two hosts, two boots, PID reuse)
   acceptance: no collision
   evidence_path: artifacts/acceptance/WI-CA-01/
-  status: open
+  status: partly-done
+  note: 'causal-engine/entity_key.py scope_of/process_key/proc_node_id; graph.py and ensemble.py now key process, file, network and credential nodes, the parent lookup, the subgraph and the analysed-pid
+    set by tenant:machine:boot (+pid:start_ns) instead of the bare pid. Legacy events with no scope keep their old ids. 5 tests (test_entity_scope.py) incl. same pid on two tenants / boots. Open: causal-engine/risk.py
+    still builds pid:<n> (its callers pass only a pid); ThreatMesh/world_model/temporal_memory stores key by host only; live proof needs ID-03 (lab PC). Existing stored nodes with old ids are not migrated.'
 - id: WI-CA-02
   phase: 5
   severity: high
