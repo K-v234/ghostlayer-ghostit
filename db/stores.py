@@ -73,8 +73,10 @@ def upsert_alert(conn, row: dict) -> bool:
     return r is not None
 
 
-def get_incident(conn, incident_id):
-    return conn.execute("SELECT * FROM incidents WHERE incident_id = %s", (incident_id,)).fetchone()
+def get_incident(conn, incident_id, tenant=None):
+    """tenant=None is the engine-internal, all-tenant read. Anything that serves a customer must pass the caller's tenant."""
+    return conn.execute("SELECT * FROM incidents WHERE incident_id = %s AND (%s::text IS NULL OR tenant_id = %s)",
+                        (incident_id, tenant, tenant)).fetchone()
 
 
 def open_incidents(conn, host="", severity=None, tactic_id="", limit=100):
@@ -105,9 +107,9 @@ def incident_count(conn, closed=None) -> int:
     return conn.execute("SELECT count(*) AS n FROM incidents WHERE closed = %s", (closed,)).fetchone()["n"]
 
 
-def close_incident(conn, incident_id) -> bool:
-    return conn.execute("UPDATE incidents SET closed = true, updated_at = now() WHERE incident_id = %s",
-                        (incident_id,)).rowcount > 0
+def close_incident(conn, incident_id, tenant=None) -> bool:
+    return conn.execute("UPDATE incidents SET closed = true, updated_at = now() WHERE incident_id = %s "
+                        "AND (%s::text IS NULL OR tenant_id = %s)", (incident_id, tenant, tenant)).rowcount > 0
 
 
 def close_stale(conn, hours=4) -> int:
@@ -117,10 +119,11 @@ def close_stale(conn, hours=4) -> int:
                         (hours,)).rowcount
 
 
-def erase_host(conn, host) -> dict:
-    """Delete a host's incidents and alerts (DPDP erasure)."""
-    a = conn.execute("DELETE FROM alerts WHERE host = %s", (host,)).rowcount
-    i = conn.execute("DELETE FROM incidents WHERE host = %s", (host,)).rowcount
+def erase_host(conn, host, tenant=None) -> dict:
+    """Delete a host's incidents and alerts (DPDP erasure). Pass the tenant: host names are not unique across tenants,
+    and without it every tenant's host of that name is erased."""
+    a = conn.execute("DELETE FROM alerts WHERE host = %s AND (%s::text IS NULL OR tenant_id = %s)", (host, tenant, tenant)).rowcount
+    i = conn.execute("DELETE FROM incidents WHERE host = %s AND (%s::text IS NULL OR tenant_id = %s)", (host, tenant, tenant)).rowcount
     return {"incidents": i, "alerts": a}
 
 
@@ -216,18 +219,21 @@ def claim_commands(conn, tenant_id, endpoint_id, limit=10):
            SELECT * FROM c ORDER BY created_at""", (tenant_id, endpoint_id, limit)).fetchall()
 
 
-def complete_command(conn, command_id, ok: bool, result=None) -> bool:
-    """Record the agent's outcome. Only a command that was sent can complete."""
+def complete_command(conn, command_id, ok: bool, result=None, tenant_id=None, endpoint_id=None) -> bool:
+    """Record the agent's outcome. Only a command that was sent can complete. A caller acting for an endpoint must pass
+    tenant_id and endpoint_id: then only that endpoint's own command can be completed."""
     return conn.execute(
         "UPDATE commands SET status = %s, completed_at = now(), result = %s::jsonb "
-        "WHERE command_id = %s AND status = 'sent'",
-        ("done" if ok else "failed", _jtext(result, "null"), uuid.UUID(str(command_id)))).rowcount > 0
+        "WHERE command_id = %s AND status = 'sent' AND (%s::text IS NULL OR tenant_id = %s) "
+        "AND (%s::text IS NULL OR endpoint_id = %s)",
+        ("done" if ok else "failed", _jtext(result, "null"), uuid.UUID(str(command_id)),
+         tenant_id, tenant_id, endpoint_id, endpoint_id)).rowcount > 0
 
 
-def cancel_command(conn, command_id) -> bool:
+def cancel_command(conn, command_id, tenant_id=None) -> bool:
     return conn.execute("UPDATE commands SET status = 'cancelled', completed_at = now() "
-                        "WHERE command_id = %s AND status IN ('queued', 'sent')",
-                        (uuid.UUID(str(command_id)),)).rowcount > 0
+                        "WHERE command_id = %s AND status IN ('queued', 'sent') AND (%s::text IS NULL OR tenant_id = %s)",
+                        (uuid.UUID(str(command_id)), tenant_id, tenant_id)).rowcount > 0
 
 
 def expire_commands(conn) -> int:
