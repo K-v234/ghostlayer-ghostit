@@ -12,6 +12,16 @@ permissions:
   contents: read
 
 jobs:
+  rule-fixtures:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: A detection-logic change needs a test or golden fixture (WI-DE-04)
+        run: python3 scripts/production_readiness/check_rule_fixtures.py origin/${{ github.base_ref }}
+
   compose-syntax:
     runs-on: ubuntu-22.04
     steps:
