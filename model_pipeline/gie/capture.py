@@ -87,10 +87,17 @@ def _label(ws, we, ps):
     return None, "outside_declared"
 
 
-def build_rows(events_path, capture_path, window_s=WINDOW_S):
+def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=()):
     """Streams events (input must be sorted by ts: export with ORDER BY ts). One 15 s window per host is open at a time, so memory does not grow with the capture."""
     cat = L.catalogue()
     per = periods(capture_path, cat)
+    ex = set(exclude)
+    unknown = ex - {x["id"] for x in cat["scenarios"]}
+    if unknown:
+        raise CaptureError("unknown scenario in exclude: %s" % sorted(unknown))
+    # an excluded run is treated as undeclared (its windows are dropped), never relabelled: used when the agent could not see the scenario's signal
+    per = {h: [p for p in ps if p["scenario_id"] not in ex] for h, ps in per.items()}
+    per = {h: ps for h, ps in per.items() if ps}
     seen = set()
     stats = {"events": 0, "duplicates": 0, "hosts_without_periods": 0, "dropped": {}, "rows": 0}
     rows = []
@@ -166,6 +173,7 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S):
 
 def build_dataset(out_dir, events_path, capture_path, dataset_id, version="1", **kw):
     rows, stats = build_rows(events_path, capture_path, **kw)
+    stats["excluded_scenarios"] = sorted(kw.get("exclude", ()))
     if not rows:
         raise CaptureError("no labelled windows: nothing to write (%s)" % json.dumps(stats["dropped"]))
     man = D.write_dataset(
@@ -185,9 +193,10 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--events", required=True); ap.add_argument("--capture", required=True)
     ap.add_argument("--out", required=True); ap.add_argument("--id", required=True)
+    ap.add_argument("--exclude", default="", help="comma-separated scenario ids whose signal the agent could not see")
     a = ap.parse_args()
     try:
-        _, st = build_dataset(a.out, a.events, a.capture, a.id)
+        _, st = build_dataset(a.out, a.events, a.capture, a.id, exclude=tuple(x for x in a.exclude.split(",") if x))
     except (CaptureError, D.BadRow) as ex:
         sys.exit("refused: %s" % ex)
     print(json.dumps(st, indent=2, sort_keys=True))

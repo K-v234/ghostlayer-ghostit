@@ -90,4 +90,10 @@ class T(unittest.TestCase):
         rows, st = C.build_rows(self.ep, self.cp)
         self.assertGreater(len(rows), 0); self.assertNotIn("event_without_time", st["dropped"])
 
+    def test_exclude_drops_scenario_and_rejects_unknown(self):
+        write(self.cp, cap(*BASE)); self.events()
+        rows, st = C.build_rows(self.ep, self.cp, exclude=("sim_bulk_file_modify",))
+        self.assertNotIn("r1", {r.scenario_id for r in rows}); self.assertNotIn("malicious", {r.label for r in rows})
+        with self.assertRaises(C.CaptureError): C.build_rows(self.ep, self.cp, exclude=("nope",))
+
 if __name__ == "__main__": unittest.main()

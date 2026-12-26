@@ -1,6 +1,6 @@
-# GIE lab capture, Windows. HARMLESS simulations only, confined to $Work. No malware, no real shadow-copy deletion, nothing leaves this machine.
+# GIE lab capture, Windows. HARMLESS simulations only, confined to $Work (inside Documents on purpose: the agent reports file writes only in user-data folders such as Documents and Downloads). No malware, no real shadow-copy deletion, nothing leaves this machine.
 # Run in a normal (not elevated) PowerShell:  .\capture_windows.ps1 -HostId win-test-01 [-Rounds 3]
-param([Parameter(Mandatory)][string]$HostId, [int]$Rounds = 3, [string]$Out = "$env:USERPROFILE\ghostlab_capture", [string]$Work = "$env:TEMP\ghostlab")
+param([Parameter(Mandatory)][string]$HostId, [int]$Rounds = 3, [string]$Out = "$env:USERPROFILE\ghostlab_capture", [string]$Work = "$env:USERPROFILE\Documents\ghostlab")
 $ErrorActionPreference = "Continue"
 New-Item -ItemType Directory -Force $Out, $Work | Out-Null
 $Log = Join-Path $Out "capture.jsonl"; if (-not (Test-Path $Log)) { New-Item $Log -ItemType File | Out-Null }
