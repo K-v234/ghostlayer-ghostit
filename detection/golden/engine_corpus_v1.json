@@ -148,5 +148,15 @@
   "rule_id": "C15_EVT_RANSOMWARE",
   "severity": "critical",
   "title": "Ransomware pattern: 25 files renamed with a new extension in 30s"
+ },
+ {
+  "confidence": 95,
+  "evidence_ids": [
+   "e910"
+  ],
+  "method": "deterministic_rule",
+  "rule_id": "C14_JA4",
+  "severity": "critical",
+  "title": "JA4+ C2 fingerprint: t120003_159d175d8039_bdfc3b358b11_e3b0c44298fc"
  }
 ]

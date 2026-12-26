@@ -15,7 +15,7 @@ stores:
       purpose: detection alerts with raw_json
       tenant_key: tenant_id
       sensitivity: S2
-      retention: unset
+      retention: db/retention.py, OFF until GHOST_RETENTION_DAYS_ALERTS is set
       erasure: db/stores.py erase host (by host)
     endpoints:
       purpose: enrolled endpoint registry
@@ -128,7 +128,7 @@ stores:
       tenant_key: none
       tenant_note: keyed by client id; tenant via fl_clients
       sensitivity: S2
-      retention: unset
+      retention: db/retention.py, OFF until GHOST_RETENTION_DAYS_FL_UPDATES is set
       erasure: unset
     fl_events:
       purpose: federated audit events
@@ -199,7 +199,7 @@ stores:
       purpose: results of response actions
       tenant_key: tenant_id
       sensitivity: S1
-      retention: unset
+      retention: db/retention.py, OFF until GHOST_RETENTION_DAYS_OUTCOMES is set
       erasure: unset
     incident_verdicts:
       purpose: operator verdicts for the learning loop

@@ -164,8 +164,8 @@ class ErasureAPI:
         return self._complete(r.erasure_id, total, detail)
 
     def retry_failed(self, limit=20):
-        """Re-runs erasures that ended 'failed'. Safe to repeat: each step deletes only what is still present. Rows deleted by the earlier
-        run are kept in the total. A record still 'pending' is NOT touched: it may be waiting for the second operator's approval."""
+        """Re-runs erasures that ended 'failed' or were started and never finished (process died; pending + running mark older than 30 min). Safe to repeat: each step deletes only what is still present. Rows deleted by the earlier
+        run are kept in the total. A pending record WITHOUT a running mark is NOT touched: it may be waiting for the second operator's approval."""
         out = []
         with self._conn() as con:
             rows = cs.failed_erasures(con, limit)
@@ -278,6 +278,8 @@ class ErasureAPI:
             return {"status": "failed", "reason": str(ex)[:300]}, 0
 
     def _execute_erasure(self, r: ErasureRecord):
+        with self._conn() as con:
+            cs.mark_erasure_running(con, r.erasure_id)
         pg, n1 = self._erase_postgres(r.customer_id)
         pqd, _ = self._erase_parquet(r.customer_id)
         obj, _ = self._erase_objstore(r.customer_id)

@@ -223,9 +223,10 @@ items:
   status: partly-done
   note: 'Characterization harness done: detection/test_engine_golden.py replays a fixed corpus (about 580 events) through the real DetectionEngine.run_once and compares 14 alerts (R003, R004, R015, C14_LOLBIN,
     C14_LOLBIN_CHAIN, C14_DNS, C14_DOH, C15_EVT_RANSOMWARE, C20_EXFILTRATION, C21_INTERNAL_FANOUT, C10_IDENTITY, C9_MEMORY_EXPLOIT, MITRE_T1027, MITRE_T1110) with a frozen golden file; identical over repeated
-    runs. Corpus widened with impossible travel (C10_IDENTITY_TRAVEL): 15 alerts, the 14 old ones unchanged. Not covered: JA4, EMA ransomware. Split step 1 done: the per-event detector body (about 640 lines)
-    is now DetectionEngine._analyze_event, moved unchanged (git diff -w shows only the moved header lines); golden test and all detection/test_*.py unchanged and passing. Open: name the remaining stages
-    (fetch, per-event, sequence, dedupe+publish), then the contracts for WI-PL-02.'
+    runs. Corpus widened with impossible travel (C10_IDENTITY_TRAVEL): 15 alerts, the 14 old ones unchanged. JA4 known-C2 fingerprint (C14_JA4) added: 16 alerts, earlier 15 unchanged, stable over repeated
+    runs. EMA-ratio ransomware trigger still not covered (C15_EVT_RANSOMWARE already is); needs a baseline-building sequence. Split step 1 done: the per-event detector body (about 640 lines) is now DetectionEngine._analyze_event,
+    moved unchanged (git diff -w shows only the moved header lines); golden test and all detection/test_*.py unchanged and passing. Open: name the remaining stages (fetch, per-event, sequence, dedupe+publish),
+    then the contracts for WI-PL-02.'
 - id: WI-PL-02
   phase: 3
   severity: high
@@ -599,7 +600,9 @@ items:
     fails in CI) still advisory; pip-audit has no severity so any vuln blocks. UPDATE: cargo-audit (per lockfile, v0.23.0 pinned) and npm audit now go through the same gate and block on NEW advisories.
     cargo-audit finds 19 known advisories today, baselined (not fixed): gateway serde_json x3; agent/control and pqcrypto curve25519-dalek, pqcrypto-mldsa x2 (ML-DSA verify accepts non-conforming signatures
     with avx2; sign_ctx uninitialised memory) and pyo3 x2; agent/rust quinn-proto x7, quinn-udp, url, webpki-roots (distrusted emSign roots), h2. These are crypto/wire libraries: upgrades need a VM/PC test
-    and the owner decision. npm audit: 0. Trivy container-scan still cannot download in CI (advisory).'
+    and the owner decision. npm audit: 0. Trivy container-scan still cannot download in CI (advisory). Trivy: container-scan stays advisory. The pinned v0.50.1 release asset returned 404 from this sandbox,
+    which probably explains the CI download failure (not confirmed in CI). Owner action: choose a current Trivy release and its sha256, then pin it like gitleaks and make the job blocking; I could not look
+    up releases from this session.'
 - id: WI-SEC-02
   phase: 9
   severity: high
@@ -687,7 +690,10 @@ items:
     never hides a gap; NOT_COVERED now names federated weights and tenant-less tables. 4 new tests (compliance/test_erasure_stores.py). Open: no durable resume if the process dies mid-erasure (record stays
     pending, no automatic retry), no retention jobs for fl_/gcrf_/outcomes/topics/object versions, detector_state and other tenant-less tables cannot be erased per tenant, broker topics cannot be erased,
     backups are not covered. Failed erasures can now be re-run (ErasureAPI.retry_failed; pending records awaiting a second approver are never touched); test in compliance/test_erasure_stores.py. A crash
-    between start and finish still leaves a record pending with no automatic retry, and retention jobs for fl_/gcrf_/outcomes/topics/object versions are still not built.'
+    between start and finish still leaves a record pending with no automatic retry, and retention jobs for fl_/gcrf_/outcomes/topics/object versions are still not built. Then added: a pending erasure that
+    was started and never finished (running mark older than 30 min) is re-run by retry_failed; db/retention.py (dry run by default, deletes nothing unless GHOST_RETENTION_DAYS_ALERTS / _FL_UPDATES / _OUTCOMES
+    is set, batched, test_retention.py). Not covered: retention for gcrf_*, topics, object versions (objstore_retention.py exists separately); nothing schedules retention.py yet (run it from cron/the ops
+    host after the owner picks periods); retry_failed is not called by any scheduler yet.'
 - id: WI-PR-03
   phase: 9
   severity: high

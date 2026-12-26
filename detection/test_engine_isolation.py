@@ -12,6 +12,7 @@ def run(extra):
     sent = []
     E.send_to_pipeline = lambda d, h, p: sent.extend(d)
     eng = E.DetectionEngine("http://x", 1, 100, "127.0.0.1", 1)
+    eng._ja4._c2_hashes.add(eng._ja4.compute_ja4(G.C2_HELLO))
     cor = G.corpus()
     mid = len(cor) // 2
     cor = cor[:mid] + extra + cor[mid:]
