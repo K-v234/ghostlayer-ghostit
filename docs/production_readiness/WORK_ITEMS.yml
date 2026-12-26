@@ -734,7 +734,9 @@ items:
   test_command: scripted drills on disposable stack
   acceptance: runbook and evidence per scenario
   evidence_path: artifacts/acceptance/WI-DR-04/
-  status: open
+  status: partly-done
+  note: 'scripts/drills/fault_drill.py (plan/run, refuses anything but a drill-* project and needs an explicit flag, always restores, writes evidence json) with 5 tests; docs/runbooks/fault-injection.md
+    lists 8 scenarios (4 scripted, 4 manual). NOTHING has been run: needs a disposable stack (owner). Open: run each scenario and record pass/fail; automate the manual four.'
 - id: WI-EC-01
   phase: 11
   severity: high
