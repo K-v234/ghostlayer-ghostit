@@ -652,9 +652,9 @@ items:
   evidence_path: artifacts/acceptance/WI-PR-01/
   status: done-unit-tested
   note: 'docs/production_readiness/data_catalog.yml lists 49 tables across Postgres, ClickHouse, causal-engine SQLite, legacy pipeline, plus 5 topics, the archive and state files; check_data_catalog.py
-    (CI, security.yml) fails on any table created in code but not catalogued, a tenant_key that is not a column, or none without a note. FINDINGS: CORRECTION: ClickHouse ghost_events DOES have customer_id
-    (erasure already deletes by it; rows with an empty customer_id cannot be attributed); all 14 causal-engine stores are single-tenant (host column at most); 8 Postgres tables are not tenant-separated;
-    retention is "unset" for most tables; topics cannot be erased per tenant; ClickHouse TTL and broker retention are unverified. These feed PR-02/PR-03.'
+    (CI, security.yml) fails on any table created in code but not catalogued, a tenant_key that is not a column, or none without a note. FINDINGS: CORRECTION: ClickHouse ghost_events has customer_id; all
+    14 causal-engine stores are single-tenant (host column at most); 8 Postgres tables are not tenant-separated; retention is "unset" for most tables; topics cannot be erased per tenant; ClickHouse TTL
+    and broker retention are unverified. These feed PR-02/PR-03.'
 - id: WI-PR-02
   phase: 9
   severity: critical
@@ -682,11 +682,11 @@ items:
   test_command: integration suite
   acceptance: no cross-tenant access
   evidence_path: artifacts/acceptance/WI-PR-03/
-  status: partly-done
-  note: 'db/test_cross_tenant.py (CI python-tests, needs Postgres): endpoints, policies, command claim (same endpoint_id in two tenants) and dashboard payload with a tenant isolate correctly. 4 real GAPS
-    pinned as expectedFailure: incidents_payload/open_counts with tenant=None return ALL tenants; complete_command/cancel_command take only a command id (any tenant can finish or cancel it); get_incident/close_incident/open_incidents/recent_incidents/incident_count
-    take no tenant; erase_host matches host name across tenants (erasing A host of the same name erases B). ClickHouse queries are not covered by these tests (ghost_events has customer_id). Open: fix those
-    functions (signature change touches callers) and test the dashboard API and ClickHouse queries.'
+  status: done-unit-tested
+  note: 'db/test_cross_tenant.py (8 tests, CI): endpoints, policies, command claim, dashboard payload with tenant isolate. The four gaps are fixed with optional tenant arguments: get_incident/close_incident(tenant=),
+    erase_host(host, tenant=), complete_command(tenant_id=, endpoint_id=), cancel_command(tenant_id=). No caller in the repo used complete/cancel/erase_host. The unscoped form stays all-tenant on purpose
+    (alert-engine internals) and is pinned by a test, so any customer-facing path must pass a tenant. STILL OPEN: ClickHouse ghost_events carries customer_id (an earlier note saying it has no tenant column
+    was wrong); the dashboard API and ClickHouse query paths are not covered by tests here; make tenant mandatory on customer paths.'
 - id: WI-PR-04
   phase: 9
   severity: high

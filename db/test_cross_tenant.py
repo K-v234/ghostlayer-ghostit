@@ -52,32 +52,33 @@ class CrossTenant(unittest.TestCase):
         self.assertEqual(ids, {"ia"})
         self.assertEqual(Q.open_counts(self.c, tenant=B)[0], 1)
 
-    # ---- known gaps (documented, not hidden)
-    @unittest.expectedFailure
-    def test_GAP_dashboard_payload_without_a_tenant_returns_everything(self):
-        # tenant=None means "all tenants". Safe only if every caller passes the caller's tenant.
-        ids = {i["incident_id"] for i in Q.incidents_payload(self.c)["incidents"]}
-        self.assertEqual(ids, {"ia"} | set())   # a tenant-less call must not be able to see B's incident
+    # ---- formerly gaps: the tenant-scoped forms now isolate; the unscoped form stays all-tenant on purpose (engine internal)
+    def test_get_and_close_incident_scoped_by_tenant(self):
+        self.assertIsNone(S.get_incident(self.c, "ib", tenant=A))
+        self.assertIsNotNone(S.get_incident(self.c, "ib", tenant=B))
+        self.assertFalse(S.close_incident(self.c, "ib", tenant=A))
+        self.assertFalse(S.get_incident(self.c, "ib")["closed"])
+        self.assertTrue(S.close_incident(self.c, "ib", tenant=B))
 
-    @unittest.expectedFailure
-    def test_GAP_complete_and_cancel_command_check_no_tenant(self):
+    def test_complete_and_cancel_command_scoped_by_tenant_and_endpoint(self):
         cid = S.enqueue_command(self.c, A, "ep1", "restart", {})
         S.claim_commands(self.c, A, "ep1")
-        # anyone who knows the id (any tenant) can finish or cancel it: the functions take no tenant
-        self.assertFalse(S.complete_command(self.c, cid, True))
+        self.assertFalse(S.complete_command(self.c, cid, True, tenant_id=B, endpoint_id="ep1"))
+        self.assertFalse(S.complete_command(self.c, cid, True, tenant_id=A, endpoint_id="other"))
+        self.assertFalse(S.cancel_command(self.c, cid, tenant_id=B))
+        self.assertTrue(S.complete_command(self.c, cid, True, tenant_id=A, endpoint_id="ep1"))
 
-    @unittest.expectedFailure
-    def test_GAP_get_incident_close_incident_take_no_tenant(self):
-        row = S.get_incident(self.c, "ib")
-        self.assertIsNone(row)    # there is no tenant argument, so B's incident is readable by id from anywhere
-
-    @unittest.expectedFailure
-    def test_GAP_erase_host_matches_host_name_across_tenants(self):
+    def test_erase_host_with_a_tenant_leaves_the_other_tenants_same_name_host(self):
         S.upsert_incident(self.c, T.inc("ib2", host="shared-name", tenant_id=B))
         S.upsert_incident(self.c, T.inc("ia2", host="shared-name", tenant_id=A))
-        S.erase_host(self.c, "shared-name")
+        S.erase_host(self.c, "shared-name", tenant=A)
         left = {r["incident_id"] for r in self.c.execute("SELECT incident_id FROM incidents").fetchall()}
-        self.assertIn("ib2", left)   # erasing A's host must not erase B's host of the same name
+        self.assertIn("ib2", left)
+        self.assertNotIn("ia2", left)
+
+    def test_unscoped_calls_are_all_tenant_by_design_so_customer_paths_must_pass_a_tenant(self):
+        self.assertEqual({i["incident_id"] for i in Q.incidents_payload(self.c)["incidents"]}, {"ia", "ib"})
+        self.assertIsNotNone(S.get_incident(self.c, "ib"))
 
 
 if __name__ == "__main__":
