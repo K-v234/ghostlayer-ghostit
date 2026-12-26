@@ -178,6 +178,9 @@ class WindowV2:
             o[n] = need in src and self.lost == 0           # a window that lost events cannot prove a count is complete
             v[n] = 0.0
         exec_paths = [x.get("path") or x.get("file") or "" for x in self.execs]
+        # A Windows exec event's path/file is the command line (or the image path when none was read); the program is named by `comm`
+        # (a name ending .exe) and, when present, `exe`. Lab capture 2: lolbin_access_ct was 0 for every Windows workload because of this.
+        lolbin_n = sum(1 for x, p in zip(self.execs, exec_paths) if _is_lolbin(p) or _is_lolbin(x.get("exe") or "") or _is_lolbin(x.get("comm") or ""))
         pairs = {(x.get("ppid", x.get("parent_pid", 0)), x.get("pid", 0)) for x in self.execs if x.get("pid") and x.get("ppid", x.get("parent_pid", 0))}
         weight = lambda x: min(max(int(x.get("coalesced") or 1), 1), 10000) if _finite(x.get("coalesced")) else 1
         n_conn = sum(weight(x) for x in self.connects)
@@ -185,7 +188,7 @@ class WindowV2:
         wexts = {os.path.splitext(p)[1].lower() for p in wpaths if p}
         sens = {x for x in wexts if x in SENSITIVE_EXTENSIONS}
         for name, value in (("proc_spawn_rate", len(self.execs) / mins), ("proc_spawn_diversity", len(pairs) / hrs),
-                            ("lolbin_access_ct", sum(1 for p in exec_paths if _is_lolbin(p)) / hrs), ("shadow_delete_ct", float(self.shadow)),
+                            ("lolbin_access_ct", lolbin_n / hrs), ("shadow_delete_ct", float(self.shadow)),
                             ("network_conn_rate", n_conn / mins),
                             ("network_dst_diversity", len({x.get("daddr") or x.get("path") or "" for x in self.connects} - {""}) / hrs),
                             ("file_write_rate", len(self.writes) / mins),
