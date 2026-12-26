@@ -579,8 +579,9 @@ items:
   evidence_path: artifacts/acceptance/WI-SEC-01/
   status: partly-done
   note: 'scripts/production_readiness/scan_gate.py wraps bandit and pip-audit: tool missing/crash/unreadable output/zero lines scanned = exit 3 TOOL FAILURE (never clean); new high/critical vs scan_baseline.json
-    blocks; SARIF written and uploaded. Versions pinned in security.yml; python-static no longer continue-on-error. 4 tests incl. broken tool. Open: gitleaks (secret-scan still advisory and downloads unpinned/unverified
-    binary), cargo-audit, npm audit, Trivy (download fails in CI) still advisory; pip-audit has no severity so any vuln blocks.'
+    blocks; SARIF written and uploaded. Versions pinned in security.yml; python-static no longer continue-on-error. 4 tests incl. broken tool. gitleaks 8.18.4 now pinned with sha256 verified, blocks on
+    a NEW leak (baseline scripts/production_readiness/gitleaks_baseline.json = 51 redacted findings in the full history; exit other than 0/1 = TOOL FAILURE). Open: cargo-audit, npm audit, Trivy (download
+    fails in CI) still advisory; pip-audit has no severity so any vuln blocks.'
 - id: WI-SEC-02
   phase: 9
   severity: high
@@ -593,6 +594,9 @@ items:
   evidence_path: artifacts/acceptance/WI-SEC-02/
   status: open
   blocked_by: Dependabot alerts switch needs the repository owner
+  note: 'FINDING for the owner: the full-history scan lists private-key files that were committed at some point: data/model_keys/model_signing.key, comms/certs/ca.key, agent.key, server.key (plus canary
+    decoys and a test fixture). Contents were not printed. Owner action: confirm each is retired or never used outside dev, rotate anything still trusted, and decide whether to rewrite history. Baselined
+    only so CI blocks NEW leaks.'
 - id: WI-SEC-03
   phase: 9
   severity: high
