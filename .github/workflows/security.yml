@@ -50,6 +50,8 @@ jobs:
         run: python3 scripts/production_readiness/check_single_action_authority.py
       - name: Every table is in the data catalog (WI-PR-01)
         run: python3 scripts/production_readiness/check_data_catalog.py
+      - name: Recovery map covers every store and publishes no unmeasured RPO/RTO (WI-DR-01)
+        run: python3 scripts/production_readiness/check_recovery_map.py
       - name: Feature contract document is current (WI-DE-01)
         run: python3 scripts/production_readiness/gen_feature_contract.py --check
 
