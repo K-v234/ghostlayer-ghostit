@@ -621,6 +621,11 @@ void EtwProvider::ppid_worker_loop()
             // Keep a CRITICAL priority set by the detectors (canary, ETW-TI, temp image loads); everything
             // else stays "high" as before. GHOST_LAYER_ETW (0x02) belongs in the layer field, not priority.
             // Name every event by its process, not just ProcessStart: use the cache, then the Win32 lookup.
+            // A ProcessStart names its own process: remember it, so file/network events that arrive after a fast exit still carry the name.
+            if (evt.reserved[0] == 1 && evt.comm[0] != 0 && evt.pid > 4) {
+                std::lock_guard<std::mutex> mlk(snapshot_map_mutex_);
+                name_map_[evt.pid] = evt.comm;
+            }
             if (evt.comm[0] == 0) {
                 std::string nm;
                 {
@@ -664,6 +669,16 @@ bool EtwProvider::parse_process_event(PEVENT_RECORD record, ghost_event_t& out)
     fill_common_fields(record, out);
     out.event_type = GHOST_EVT_PROCESS_CREATE;
 
+    // LC-02 (found by the lab capture, confirmed live with tools/etw_ppid_probe.exe): EventHeader.ProcessId of a ProcessStart event is
+    // the process that CREATED the new one (probe: header.pid=32784, payload ProcessID=34552, ParentProcessID=32784). Using the header
+    // id made every process_exec describe the PARENT: its name, its command line and (via the snapshot fallback) its grandparent as ppid.
+    // A whoami.exe launched by powershell.exe was reported as powershell.exe, so short-lived programs never appeared under their own name.
+    // The new process is the payload ProcessID. ProcessStop is handled the same way (its payload names the exiting process).
+    if (event_id == 1 || event_id == 2) {
+        const ULONG own = read_property_ulong(record, L"ProcessID");
+        if (own > 0) out.pid = own;
+    }
+
     // WIN-04 (resolved): ParentProcessID read by name with ArrayIndex 0 returns the true parent. This was
     // confirmed live with tools/etw_ppid_probe.cpp (child 8688, parent 17336, ETW value 17336). The worker uses
     // the process snapshot only when this value is missing or equals the event's own pid.
@@ -704,7 +719,8 @@ bool EtwProvider::parse_process_event(PEVENT_RECORD record, ghost_event_t& out)
     // Secondary source: ETW ImageLoad-style ImageName, only used if the
     // Win32 lookup above found nothing (fast-exit race) AND this event's
     // schema actually contains ImageName (won't for ThreadStart/ProcessStop).
-    if (out.comm[0] == 0) {
+    // ProcessStart carries the new process's own ImageName; it is right even when the program has already exited, so it wins over the live lookup.
+    if (event_id == 1 || out.comm[0] == 0) {
         ULONG schema_size = 0;
         TdhGetEventInformation(record, 0, nullptr, nullptr, &schema_size);
         if (schema_size > 0) {
@@ -726,11 +742,6 @@ bool EtwProvider::parse_process_event(PEVENT_RECORD record, ghost_event_t& out)
         }
     }
 
-    if (!img_path.empty()) {
-        strncpy(out.path, img_path.c_str(), sizeof(out.path)-1);
-        out.path[sizeof(out.path)-1] = 0;
-    }
-
     // Final fallback — only reached if BOTH sources above failed or
     // produced garbage. Never ships an unvalidated string.
     if (out.comm[0] == 0)
@@ -742,7 +753,7 @@ bool EtwProvider::parse_process_event(PEVENT_RECORD record, ghost_event_t& out)
     // events (img_path fallback above only fires when Win32 resolution
     // fails). Only attempted for genuine ProcessStart (event_id==1) --
     // ProcessStop has nothing meaningful to read.
-    if (event_id == 1 && out.path[0] == 0) {
+    if (event_id == 1) {
         std::wstring cmdline = read_process_cmdline(out.pid);
         if (!cmdline.empty()) {
             std::string cmdline_utf8 = wstr_to_utf8(cmdline);
@@ -768,6 +779,11 @@ bool EtwProvider::parse_process_event(PEVENT_RECORD record, ghost_event_t& out)
             if (first_nonspace != std::string::npos) args_only = args_only.substr(first_nonspace);
 
             strncpy(out.path, args_only.c_str(), sizeof(out.path)-1);
+            out.path[sizeof(out.path)-1] = 0;
+        }
+        // The process was already gone (fast exit) so there is no command line to read: keep the image path from the event, as before.
+        if (out.path[0] == 0 && !img_path.empty()) {
+            strncpy(out.path, img_path.c_str(), sizeof(out.path)-1);
             out.path[sizeof(out.path)-1] = 0;
         }
     }
