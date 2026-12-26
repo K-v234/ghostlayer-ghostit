@@ -1,0 +1,35 @@
+"""Read-only bridge from incident_verdicts to the GIE reviewed-label rules (model_pipeline/gie/feedback.py logic).
+The label rules live in one place: feedback.py is loaded by path so the control image needs no other model code. Nothing is written."""
+import importlib.util
+import os
+import sys
+
+_P = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "model_pipeline", "gie", "feedback.py")
+
+
+def _fb():
+    if "ghost_gie_feedback" in sys.modules:
+        return sys.modules["ghost_gie_feedback"]
+    spec = importlib.util.spec_from_file_location("ghost_gie_feedback", _P)
+    m = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = m
+    spec.loader.exec_module(m)
+    return m
+
+
+def rows(c, tenant):
+    out = []
+    for r in c.execute("SELECT incident_id, tenant_id, host, technique_id, verdict, verdict_by, verdict_at, verdict_note FROM incident_verdicts WHERE tenant_id = %s", (tenant,)).fetchall():
+        r = dict(r)
+        r["evidence"] = r.pop("verdict_note") or ""        # the analyst's note is the stored evidence
+        r["verdict_at"] = str(r["verdict_at"])
+        out.append(r)
+    return out
+
+
+def report(c, tenant):
+    accepted, rep = _fb().reviewed_labels(rows(c, tenant), tenant)
+    rep["tenant_id"] = tenant
+    rep["labels"] = {"malicious": sum(1 for a in accepted if a["label"] == "malicious"), "benign": sum(1 for a in accepted if a["label"] == "benign")}
+    rep["note"] = "read-only report; feature windows are not stored per incident yet, so no dataset can be built from these verdicts"
+    return rep

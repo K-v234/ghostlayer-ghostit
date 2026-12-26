@@ -5,7 +5,7 @@
   list | revoke ID VERSION REASON | status [N] | approve RECOVERY_ID OPERATOR (two different platform operators; the second one completes it) | clear RESOURCE
   isolation-list [N] | isolation-propose TENANT ENDPOINT REASON --by WHO | isolation-approve ID WHO [NOTE] | isolation-deny ID WHO [NOTE]
   isolation-outcomes [N] | isolation-history [TENANT] | incident-windows [DAYS] | isolation-verdict OUTCOME_ID WHO true_positive|false_positive|unknown [NOTE]
-  incident-verdict TENANT INCIDENT_ID WHO true_positive|false_positive|unknown [NOTE] | learn-report | learn-measure [--policy FILE] [--days N]
+  incident-verdict TENANT INCIDENT_ID WHO true_positive|false_positive|benign_admin_activity|needs_more_evidence|duplicate|unknown [NOTE] | gie-feedback TENANT | learn-report | learn-measure [--policy FILE] [--days N]
   explain TENANT INCIDENT_ID                           the story of one incident from the recorded facts (what was seen, who decided, what happened, what is unknown)
   release-isolation TENANT ENDPOINT                    lift a network isolation (new repair lease; the agent must confirm)"""
 import argparse
@@ -40,6 +40,7 @@ def main(argv=None):
     lm = sub.add_parser("learn-measure"); lm.add_argument("--policy", default=""); lm.add_argument("--days", type=int, default=14)
     sub.add_parser("learn-report")
     pv = sub.add_parser("preview"); pv.add_argument("recovery_id")
+    gf = sub.add_parser("gie-feedback"); gf.add_argument("tenant")
     iv = sub.add_parser("isolation-verdict"); iv.add_argument("outcome_id"); iv.add_argument("who"); iv.add_argument("verdict"); iv.add_argument("note", nargs="?", default="")
     ri = sub.add_parser("release-isolation"); ri.add_argument("tenant"); ri.add_argument("endpoint")
     args = ap.parse_args(argv)
@@ -117,6 +118,13 @@ def main(argv=None):
             with ghostit_db.connect() as cn:
                 for r_ in H.table(cn, args.tenant):
                     print("%s  %-8s cases=%s confirmed=%s false_alarm=%s unlabeled=%s" % (r_["tenant_id"], r_["technique"] or "-", r_["cases"], r_["tp"], r_["fp"], r_["unlabeled"]))
+        elif args.cmd == "gie-feedback":
+            # Read-only: which reviewed verdicts of this tenant could become training labels (GIE-08). Builds nothing, trains nothing.
+            import ghostit_db
+            from . import gie_feedback as GF
+            with ghostit_db.connect() as cn:
+                rep = GF.report(cn, args.tenant)
+            print(json.dumps(rep, indent=2, sort_keys=True, default=str))
         elif args.cmd == "incident-verdict":
             import ghostit_db
             from . import incident_verdicts as IV
