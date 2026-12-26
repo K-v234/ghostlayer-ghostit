@@ -665,7 +665,11 @@ items:
   test_command: integration suite
   acceptance: no cross-tenant access
   evidence_path: artifacts/acceptance/WI-PR-03/
-  status: open
+  status: partly-done
+  note: 'db/test_cross_tenant.py (CI python-tests, needs Postgres): endpoints, policies, command claim (same endpoint_id in two tenants) and dashboard payload with a tenant isolate correctly. 4 real GAPS
+    pinned as expectedFailure: incidents_payload/open_counts with tenant=None return ALL tenants; complete_command/cancel_command take only a command id (any tenant can finish or cancel it); get_incident/close_incident/open_incidents/recent_incidents/incident_count
+    take no tenant; erase_host matches host name across tenants (erasing A host of the same name erases B). Also ClickHouse ghost_events has no tenant column (not tested here). Open: fix those functions
+    (signature change touches callers) and test the dashboard API and ClickHouse queries.'
 - id: WI-PR-04
   phase: 9
   severity: high
