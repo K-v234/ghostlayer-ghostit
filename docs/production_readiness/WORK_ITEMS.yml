@@ -749,7 +749,11 @@ items:
   test_command: reconciliation test
   acceptance: totals match source within tolerance
   evidence_path: artifacts/acceptance/WI-EC-01/
-  status: open
+  status: partly-done
+  note: 'scripts/ops/metering.py (attribute events/bytes to tenants through the endpoint registry, visible (unattributed) bucket, reconcile against the source total, cost only from operator-supplied rates,
+    no built-in prices) + 4 reconciliation tests; scripts/ops/collect_usage.sh (read-only VM collector, UNVERIFIED on the lab: the bytes figure is an approximation of row size, not on-disk size). Because
+    ghost_events has no tenant column attribution depends on machine_id == endpoint_id in the registry. Open: run collector on the VM, use ClickHouse system.parts for real bytes, infrastructure/compute
+    metering, operator rates file.'
 - id: WI-EC-02
   phase: 11
   severity: high
