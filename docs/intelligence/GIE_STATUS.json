@@ -33,19 +33,34 @@
       "limits": "run on synthetic data only: MECHANICS ONLY; no capacity or cost cohorts measured"
     },
     "GIE-05": {
-      "status": "NOT STARTED"
+      "status": "PASS",
+      "label": "Tested",
+      "evidence": "model_pipeline/gie/lifecycle.py, test_gie_lifecycle.py (throwaway keys)",
+      "limits": "file registry only; not wired to the runtime loader; approvers.json and the release signing key are owner items; legacy_active stays the default"
     },
     "GIE-06": {
-      "status": "NOT STARTED"
+      "status": "BLOCKED",
+      "label": "Not built",
+      "evidence": "docs/intelligence/EVALUATION_PROTOCOL.md",
+      "limits": "decision matrix needs a trusted (non-synthetic) dataset; synthetic results cannot choose a model family. Baselines (robust z-score, Isolation Forest) are the only candidates; GraphSAGE/SNN/LLM authority/RL are deferred"
     },
     "GIE-07": {
-      "status": "NOT STARTED"
+      "status": "PASS",
+      "label": "Tested",
+      "evidence": "model_pipeline/gie/shadow.py, test_gie_lifecycle.py",
+      "limits": "runner and gate built; not hooked into the live engine; the gate has NO built-in thresholds, the owner supplies a versioned release policy; no real shadow run has happened"
     },
     "GIE-08": {
-      "status": "NOT STARTED"
+      "status": "PARTIAL",
+      "label": "Tested",
+      "evidence": "model_pipeline/gie/feedback.py, test_gie_feedback.py",
+      "limits": "pure functions over verdict dicts; not connected to the incident_verdicts table or a job; verdict set in the DB has true_positive/false_positive/unknown only, so benign_admin_activity etc need a migration"
     },
     "GIE-09": {
-      "status": "NOT STARTED"
+      "status": "DOCUMENTED",
+      "label": "Not built",
+      "evidence": "docs/intelligence/GIE_ARCHITECTURE.md (federated readiness)",
+      "limits": "collective learning stays disabled; no activation code"
     }
   }
 }
