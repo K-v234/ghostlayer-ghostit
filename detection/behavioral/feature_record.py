@@ -45,6 +45,22 @@ _F = _load_features()
 NAMES = tuple(_F.BEHAVIORAL_FEATURES)
 NAMES_SHA256 = hashlib.sha256(",".join(NAMES).encode()).hexdigest()
 UNAVAILABLE = frozenset(n for n, c in _F.FEATURE_CONTRACT.items() if c["status"] == "unavailable")
+SCHEMA_V2 = "ghost.behaviour.v2"
+
+
+def _v2_names():
+    path = os.path.join(_HERE, "features_v2.py")
+    spec = importlib.util.spec_from_file_location("ghost_features_v2_fr", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return tuple(mod.NAMES)
+
+
+NAMES_V2 = _v2_names()
+# schema id -> (ordered names, names hash, names that can never be observed)
+SCHEMAS = {SCHEMA_ID: (NAMES, NAMES_SHA256, UNAVAILABLE),
+           SCHEMA_V2: (NAMES_V2, hashlib.sha256(",".join(NAMES_V2).encode()).hexdigest(), frozenset())}
 # observed by definition for a legacy record: everything the contract does not call unavailable
 LEGACY_MASK = tuple(n not in UNAVAILABLE for n in NAMES)
 
@@ -74,7 +90,7 @@ class FeatureRecord:
     extra: dict = field(default_factory=dict, compare=False)
 
     def to_json(self) -> dict:
-        d = {"record_schema_version": RECORD_VERSION, "feature_schema_id": self.feature_schema_id, "names_sha256": NAMES_SHA256,
+        d = {"record_schema_version": RECORD_VERSION, "feature_schema_id": self.feature_schema_id, "names_sha256": SCHEMAS[self.feature_schema_id][1],
              "ts": self.ts, "v": list(self.values), "obs": list(self.observed), "sample_kind": self.sample_kind}
         for k in ("tenant_id", "machine_id", "boot_id", "entity", "platform", "collector_version"):
             if getattr(self, k):
@@ -99,11 +115,12 @@ def _num(x):
     return f
 
 
-def _vector(v):
+def _vector(v, n=None):
+    n = len(NAMES) if n is None else n
     if not isinstance(v, list):
         raise Rejected("vector_not_a_list")
-    if len(v) != len(NAMES):
-        raise Rejected("wrong_length", "%d != %d" % (len(v), len(NAMES)))
+    if len(v) != n:
+        raise Rejected("wrong_length", "%d != %d" % (len(v), n))
     return tuple(_num(x) for x in v)
 
 
@@ -120,15 +137,17 @@ def import_record(rec) -> FeatureRecord:
     if "record_schema_version" in rec:                                   # the versioned shape: everything must match exactly
         if rec["record_schema_version"] != RECORD_VERSION:
             raise Rejected("unknown_record_version", str(rec["record_schema_version"])[:20])
-        if rec.get("feature_schema_id") != SCHEMA_ID:
-            raise Rejected("unknown_feature_schema", str(rec.get("feature_schema_id"))[:40])
-        if rec.get("names_sha256") != NAMES_SHA256:
+        sid = rec.get("feature_schema_id")
+        if sid not in SCHEMAS:
+            raise Rejected("unknown_feature_schema", str(sid)[:40])
+        names, names_hash, never = SCHEMAS[sid]
+        if rec.get("names_sha256") != names_hash:
             raise Rejected("feature_order_mismatch")
-        v = _vector(rec.get("v"))
+        v = _vector(rec.get("v"), len(names))
         obs = rec.get("obs")
-        if not isinstance(obs, list) or len(obs) != len(NAMES) or not all(isinstance(b, bool) for b in obs):
+        if not isinstance(obs, list) or len(obs) != len(names) or not all(isinstance(b, bool) for b in obs):
             raise Rejected("bad_observed_mask")
-        if any(o and n in UNAVAILABLE for o, n in zip(obs, NAMES)):
+        if any(o and n in never for o, n in zip(obs, names)):
             raise Rejected("unavailable_feature_marked_observed")
         kind = rec.get("sample_kind", "unknown")
         if kind not in SAMPLE_KINDS:
@@ -137,7 +156,7 @@ def import_record(rec) -> FeatureRecord:
         if not isinstance(q, list) or not all(isinstance(x, str) for x in q):
             raise Rejected("bad_quality_flags")
         ident = {k: str(rec.get(k, "")) for k in ("tenant_id", "machine_id", "boot_id", "entity", "platform", "collector_version")}
-        return FeatureRecord(values=v, observed=tuple(obs), ts=_ts(rec), shape="gie_v1", sample_kind=kind, quality=tuple(q), **ident)
+        return FeatureRecord(values=v, observed=tuple(obs), ts=_ts(rec), shape="gie_v1", sample_kind=kind, quality=tuple(q), feature_schema_id=sid, **ident)
     if "v" in rec:                                                       # legacy logger line
         extra = set(rec) - {"ts", "v"}
         if extra:
@@ -209,3 +228,20 @@ def writer_record(fv: dict, ts: float, sample_kind="observed", **ident) -> dict:
          "obs": obs, "sample_kind": sample_kind}
     d.update({k: str(x) for k, x in ident.items() if x})
     return d
+
+
+def writer_record_v2(values: dict, observed: dict, ts: float, sample_kind="observed", quality=(), **ident) -> dict:
+    """A v2 line from WindowV2.compute(): values and observed bits are taken as given (the extractor decided what was measured)."""
+    names = NAMES_V2
+    v = [float(values[n]) if observed.get(n) and _num_ok(values.get(n)) else 0.0 for n in names]
+    obs = [bool(observed.get(n)) and _num_ok(values.get(n)) for n in names]
+    d = {"ts": round(ts, 2), "v": v, "record_schema_version": RECORD_VERSION, "feature_schema_id": SCHEMA_V2,
+         "names_sha256": SCHEMAS[SCHEMA_V2][1], "obs": obs, "sample_kind": sample_kind}
+    if quality:
+        d["quality"] = list(quality)
+    d.update({k: str(x) for k, x in ident.items() if x})
+    return d
+
+
+def _num_ok(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(float(x)) and abs(float(x)) <= MAX_ABS

@@ -90,7 +90,7 @@ class Rejections(unittest.TestCase):
 
     def test_versioned_shape_is_exact(self):
         good = F.writer_record(fv(), 1.0)
-        for mut, reason in ((dict(record_schema_version=2), "unknown_record_version"), (dict(feature_schema_id="ghost.behaviour.v2"), "unknown_feature_schema"),
+        for mut, reason in ((dict(record_schema_version=2), "unknown_record_version"), (dict(feature_schema_id="ghost.behaviour.v9"), "unknown_feature_schema"),
                             (dict(names_sha256="0" * 64), "feature_order_mismatch"), (dict(obs=[True] * 16), "bad_observed_mask"),
                             (dict(obs=[1] * 17), "bad_observed_mask"), (dict(sample_kind="trusted"), "unknown_sample_kind"),
                             (dict(quality="loss"), "bad_quality_flags")):
