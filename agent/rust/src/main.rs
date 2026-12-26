@@ -14,6 +14,7 @@ mod coalesce;
 mod lossreport;
 mod ratelimit;
 mod events;
+mod exec_argv;
 mod auth_tail;
 mod automation;
 mod grpc_transport;
