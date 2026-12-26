@@ -450,7 +450,10 @@ items:
   test_command: CI job
   acceptance: rule PR without fixture fails
   evidence_path: artifacts/acceptance/WI-DE-04/
-  status: open
+  status: done-unit-tested
+  note: 'CI job rule-fixtures (pull requests): scripts/production_readiness/check_rule_fixtures.py fails when detection/rules.py, mitre.py, chain_tracker.py, behavioral/features.py or a non-test detectors/*.py
+    changes without a changed test_*.py, detection/golden/ or tests/ file; waiver by a commit line No-Fixture-Reason: <10+ chars>, printed for review. Self-test in test_check_rule_fixtures.py. Limit: it
+    proves a test file changed, not that it covers the change; reviewer still decides.'
 - id: WI-ML-01
   phase: 7
   severity: high
