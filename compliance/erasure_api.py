@@ -287,7 +287,7 @@ class ErasureAPI:
                                 if isinstance(v, dict) and v.get("status") in ("not_configured", "cannot_attribute")
                                 or (k == "provenance" and v.get("unattributable_rows")))
         total = n1 + n2 + n3 + n4
-        log.info(f"Erasure {r.erasure_id}: {total} rows deleted for {r.customer_id}; {[(k, v['status']) for k, v in detail.items() if k != 'not_covered']}")
+        log.info(f"Erasure {r.erasure_id}: {total} rows deleted for {r.customer_id}; {[(k, v['status']) for k, v in detail.items() if k not in ('not_covered', 'gaps')]}")
         return total, detail
 
     def _complete(self, erasure_id: str, rows: int, detail: dict) -> ErasureRecord:
