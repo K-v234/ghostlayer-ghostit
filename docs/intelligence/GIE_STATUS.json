@@ -3,15 +3,43 @@
   "baseline_sha": "00567e545ffa62e041568eb3ea753b9faf9525bc",
   "note": "Status labels: Live / Tested / Simulation / Built-not-wired / Not built. 'Tested' means unit or CI tests only; nothing here is lab-verified or live unless stated.",
   "phases": {
-    "GIE-00": {"status": "PASS", "label": "Tested", "evidence": "docs/intelligence/GIE_BASELINE.md"},
-    "GIE-01": {"status": "PASS", "label": "Tested", "evidence": "detection/behavioral/test_feature_record.py, model_pipeline/test_gie001_repro.py", "limits": "not run in the lab; legacy logs cannot be signed as real"},
-    "GIE-02": {"status": "NOT STARTED"},
-    "GIE-03": {"status": "NOT STARTED"},
-    "GIE-04": {"status": "NOT STARTED"},
-    "GIE-05": {"status": "NOT STARTED"},
-    "GIE-06": {"status": "NOT STARTED"},
-    "GIE-07": {"status": "NOT STARTED"},
-    "GIE-08": {"status": "NOT STARTED"},
-    "GIE-09": {"status": "NOT STARTED"}
+    "GIE-00": {
+      "status": "PASS",
+      "label": "Tested",
+      "evidence": "docs/intelligence/GIE_BASELINE.md"
+    },
+    "GIE-01": {
+      "status": "PASS",
+      "label": "Tested",
+      "evidence": "detection/behavioral/test_feature_record.py, model_pipeline/test_gie001_repro.py",
+      "limits": "not run in the lab; legacy logs cannot be signed as real"
+    },
+    "GIE-02": {
+      "status": "PARTIAL",
+      "label": "Built-not-wired",
+      "evidence": "detection/behavioral/test_features_v2.py, docs/intelligence/FEATURE_DICTIONARY.md",
+      "limits": "fixtures from the contract, not live captures (BLOCKED: lab capture); v2 not wired into the live engine; Windows file_open/delete/rename not yet features"
+    },
+    "GIE-03": {
+      "status": "NOT STARTED"
+    },
+    "GIE-04": {
+      "status": "NOT STARTED"
+    },
+    "GIE-05": {
+      "status": "NOT STARTED"
+    },
+    "GIE-06": {
+      "status": "NOT STARTED"
+    },
+    "GIE-07": {
+      "status": "NOT STARTED"
+    },
+    "GIE-08": {
+      "status": "NOT STARTED"
+    },
+    "GIE-09": {
+      "status": "NOT STARTED"
+    }
   }
 }
