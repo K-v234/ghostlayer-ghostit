@@ -1,7 +1,7 @@
 """GIE-03: turn a CONTROLLED LAB CAPTURE into a labelled dataset.
 
 Inputs
-  events.jsonl   (sorted by ts) what the real agents sent, exported from ghost_events for the lab hosts (one JSON object per line: ts, type, comm, args, file/path, daddr,
+  events.jsonl   (sorted by `wall`) what the real agents sent, exported from ghost_events for the lab hosts (one JSON object per line: wall = epoch seconds when the platform received it, ts, type, comm, args, file/path, daddr,
                  pid, ppid, flags, machine_id, event_uuid, optional platform). Nothing is generated here.
   capture.jsonl  written by the lab runner while it ran: {"kind": "baseline_start"|"baseline_end"|"run_start"|"run_end", "host", "platform", "t" (epoch s),
                  "scenario_id" (run_*), "run_id" (run_*), "operator"}.  Only periods the operator DECLARED are labelled; everything else is ignored.
@@ -136,14 +136,21 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=()):
         if h not in per:
             stats["hosts_without_periods"] += 1
             continue
-        ts = e.get("ts")
+        # Time source: `wall` (epoch seconds when the platform received the event) when the export provides it, else `ts`.
+        # The Linux agent's `ts` is a boot-relative clock (about 3 hours after boot, not an epoch time), so it cannot place an event in a window.
+        ts = e.get("wall")
+        if ts is None:
+            ts = e.get("ts")
         if isinstance(ts, str) and ts.strip().replace(".", "", 1).isdigit():   # ClickHouse quotes 64-bit integers in JSON
             ts = float(ts) if "." in ts else int(ts)
-            e["ts"] = ts
         if not isinstance(ts, (int, float)) or isinstance(ts, bool):
             drop("event_without_time")
             continue
         sec = ts / 1e9 if ts > 1e12 else float(ts)
+        if not (1.5e9 <= sec <= 4e9):
+            drop("event_time_not_a_wall_clock")          # a boot-relative or garbage time must never be placed in a window
+            continue
+        e["ts"] = sec                                      # the window extractor checks lateness/skew against this
         if not (t0[h] - GUARD_S <= sec <= t1[h] + GUARD_S):
             continue
         i = int((sec - t0[h]) // window_s)
