@@ -60,6 +60,17 @@ class Features(unittest.TestCase):
         self.assertEqual(v["file_write_rate"], 1 / (15 / 60))            # one open with a write flag; the read, urandom and curl exec are not writes
         self.assertEqual(v["entropy_read_rate"], 1 / (15 / 3600))
 
+    def test_windows_lolbin_is_found_by_program_name_when_path_holds_the_command_line(self):
+        # Since the agent sends the command line in path/file, those fields no longer name the program: comm does (lab capture 2).
+        w = V.WindowV2("e", "windows", window_start=T0)
+        w.add_event({"type": "process_exec", "pid": 1, "ppid": 4, "comm": "powershell.exe", "file": "-NoProfile -Command x"})
+        v, _, _ = w.compute()
+        self.assertGreater(v["lolbin_access_ct"], 0)
+        w2 = V.WindowV2("e", "windows", window_start=T0)
+        w2.add_event({"type": "process_exec", "pid": 2, "ppid": 4, "comm": "notepad.exe", "file": "C:/a.txt"})
+        v2, _, _ = w2.compute()
+        self.assertEqual(v2["lolbin_access_ct"], 0)
+
     def test_windows_shadow_delete_is_found_by_name_and_arguments(self):
         self.assertEqual(win().compute()[0]["shadow_delete_ct"], 1.0)
         for comm, args in (("vssadmin.exe", "list shadows"), ("wmic.exe", "process list"), ("bcdedit.exe", "/enum"), ("VSSADMIN.EXE", "Delete Shadows")):
