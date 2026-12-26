@@ -82,4 +82,12 @@ class T(unittest.TestCase):
         rows, st = C.build_rows(self.ep, self.cp)
         self.assertEqual(st["hosts_without_periods"], 1); self.assertTrue(all(r.host_id == H for r in rows))
 
+    def test_quoted_integer_timestamps(self):
+        write(self.cp, cap(*BASE)); self.events()
+        evs = [json.loads(l) for l in open(self.ep)]
+        for e in evs: e["ts"] = str(e["ts"]); e["pid"] = str(e["pid"])
+        write(self.ep, evs)
+        rows, st = C.build_rows(self.ep, self.cp)
+        self.assertGreater(len(rows), 0); self.assertNotIn("event_without_time", st["dropped"])
+
 if __name__ == "__main__": unittest.main()
