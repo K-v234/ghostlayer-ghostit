@@ -21,10 +21,16 @@
       "limits": "fixtures from the contract, not live captures (BLOCKED: lab capture); v2 not wired into the live engine; Windows file_open/delete/rename not yet features"
     },
     "GIE-03": {
-      "status": "NOT STARTED"
+      "status": "PARTIAL",
+      "label": "Built-not-wired",
+      "evidence": "model_pipeline/gie/test_gie_dataset_bench.py; docs/intelligence/DATASET_PLAYBOOK.md",
+      "limits": "only a SYNTHETIC dataset exists; controlled lab capture BLOCKED (owner VMs); no public adapter (licence and feature fit not reviewed)"
     },
     "GIE-04": {
-      "status": "NOT STARTED"
+      "status": "PASS",
+      "label": "Tested",
+      "evidence": "model_pipeline/gie/bench.py, test_gie_dataset_bench.py; docs/intelligence/EVALUATION_PROTOCOL.md",
+      "limits": "run on synthetic data only: MECHANICS ONLY; no capacity or cost cohorts measured"
     },
     "GIE-05": {
       "status": "NOT STARTED"
