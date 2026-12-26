@@ -43,8 +43,20 @@ def _behavioral_features():
     return mod.BEHAVIORAL_FEATURES
 
 
+def _feature_record():
+    """The strict importer, loaded from its file (importing the detection package would pull in the whole engine)."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "detection", "behavioral", "feature_record.py")
+    spec = importlib.util.spec_from_file_location("ghost_feature_record", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
 # Records where the last training matrix came from, so the audit metadata can say so honestly.
 _DATA_SOURCE = {"value": "unknown"}
+_LOAD_REPORT = {}      # what the importer read, accepted and rejected (GIE-01); goes into the training metadata
 
 
 def load_training_data() -> np.ndarray:
@@ -52,29 +64,22 @@ def load_training_data() -> np.ndarray:
     Load real behavioral feature vectors from DuckDB.
     Falls back to synthetic if insufficient data.
     """
-    BEHAVIORAL_FEATURES = _behavioral_features()
-
-    real_samples = []
-
-    # Try loading from saved feature vectors
+    # GIE-01: strict importer. Every accepted record has the 17 values in the schema's order; anything malformed, of unknown shape or order,
+    # non-finite, truncated or duplicated is rejected and counted, never zero-filled.
+    FR = _feature_record()
     data_path = os.path.join(DATA_DIR, "feature_vectors.jsonl")
-    if os.path.exists(data_path):
-        with open(data_path) as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    vec = json.loads(line)
-                    real_samples.append(
-                        [vec.get(f, 0.0) for f in BEHAVIORAL_FEATURES]
-                    )
-                except Exception:
-                    pass
-
+    records, st = FR.load_file(data_path, rotated=False) if os.path.exists(data_path) else ([], {"read": 0, "accepted": 0, "duplicate": 0, "rejected": {}})
+    _LOAD_REPORT.clear()
+    _LOAD_REPORT.update(st)
+    if st["rejected"] or st["duplicate"]:
+        log.warning("feature records: %s", st)
+    real_samples = [list(r.values) for r in records]
     if len(real_samples) >= MIN_REAL_SAMPLES:
-        log.info(f"Using {len(real_samples)} real behavioral samples")
-        _DATA_SOURCE["value"] = "real"
+        log.info(f"Using {len(real_samples)} behavioral samples ({FR.source_of(records)})")
+        _DATA_SOURCE["value"] = FR.source_of(records)         # 'real' only if every record says it was observed; legacy lines say unknown
+        # An unobserved feature (unavailable by contract, or marked so by the writer) is zero-filled here ON PURPOSE and is listed, so the
+        # model's metadata says which columns carry no information.
+        _LOAD_REPORT["unobserved_columns"] = [n for i, n in enumerate(FR.NAMES) if not any(r.observed[i] for r in records)]
         return np.array(real_samples, dtype=np.float32)
 
     # Fall back to synthetic data
@@ -142,7 +147,9 @@ def save_training_metadata(X: np.ndarray, output_dir: str):
         "n_features":    int(X.shape[1]),
         "data_sha256":   hashlib.sha256(X.tobytes()).hexdigest(),
         "version":       "0.1.0",
-        "data_source":   _DATA_SOURCE["value"],   # "real" | "synthetic" | "unknown"
+        "data_source":   _DATA_SOURCE["value"],   # "real" | "synthetic" | "mixed" | "unknown"
+        "feature_schema_id": "ghost.behaviour.v1",
+        "load_report":   dict(_LOAD_REPORT),
     }
     path = os.path.join(output_dir, "training_metadata.json")
     with open(path, "w") as f:

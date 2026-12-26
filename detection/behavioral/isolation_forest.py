@@ -88,7 +88,10 @@ class GhostIsolationForest:
                     os.replace(path, path + ".1")
             except OSError:
                 pass
-            rec = {"ts": round(time.time(), 2), "v": [float(fv.get(f, 0.0)) for f in BEHAVIORAL_FEATURES]}
+            # GIE-01: the legacy {ts, v} fields stay (older readers keep working) plus the versioned fields and an observed mask.
+            # A feature missing from fv is written as NOT observed, not as an observed 0.0.
+            from .feature_record import writer_record      # same package, so it ships in the detection image
+            rec = writer_record(fv, time.time(), os.environ.get("GHOST_FV_SAMPLE_KIND", "observed"))
             with open(path, "a") as fh:
                 fh.write(json.dumps(rec) + "\n")
         except Exception:
