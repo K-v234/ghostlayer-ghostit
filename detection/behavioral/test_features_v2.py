@@ -162,6 +162,21 @@ class NetGapV3(unittest.TestCase):
         self.assertEqual(r.feature_schema_id, "ghost.behaviour.v3"); self.assertEqual(len(r.values), 17)
         self.assertEqual(FR.NAMES_V3[:16], FR.NAMES_V2)
         self.assertEqual(FR.import_record(r.to_json()), r)
+class DestinationFromFile(unittest.TestCase):
+    def test_windows_connect_destination_arrives_in_file(self):
+        # Lab capture 3 (LC-13): the Windows agent sends the destination address as `path`; the platform stores it in `file`. It is the destination.
+        w = V.WindowV2("e", "windows", window_start=T0)
+        for a in ("10.0.0.1", "10.0.0.2", "10.0.0.2", "127.0.0.1"):
+            w.add_event({"type": "net_connect", "pid": 1, "file": a, "ts": T0})
+        v, o, _ = w.compute()
+        self.assertTrue(o["network_dst_diversity"])
+        self.assertEqual(v["network_dst_diversity"], 3 / (15.0 / 3600.0))      # three distinct destinations, per hour
+
+    def test_daddr_and_path_still_win_and_no_address_is_zero(self):
+        w = V.WindowV2("e", "linux", window_start=T0)
+        w.add_event({"type": "connect", "daddr": "1.1.1.1", "file": "ignored"}); w.add_event({"type": "connect"})
+        v, _, _ = w.compute()
+        self.assertEqual(v["network_dst_diversity"], 1 / (15.0 / 3600.0))
 
 
 if __name__ == "__main__":
