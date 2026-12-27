@@ -2,6 +2,7 @@
 no authentication ever succeeds and no channel (shell, exec, forwarding) is ever opened. Alerts go through the canary alert path
 (durable topic + spool) as canary_hit events. Passwords are never stored: only their length and a short hash prefix."""
 import hashlib
+import hmac
 import logging
 import os
 import socket
@@ -16,6 +17,31 @@ from alerts import AlertForwarder, CanaryAlert  # noqa: E402
 
 log = logging.getLogger("ssh-honeypot")
 BANNER = "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6"
+# Moving-target banner (opt-in). Real OpenSSH version strings of commonly deployed systems. Which one is shown changes every period
+# (GHOST_HONEYPOT_BANNER_PERIOD_H hours, default 24), chosen by an HMAC of the period number under GHOST_MTD_SECRET, so an outsider cannot
+# predict the next one and a restart shows the same banner as before (no state is kept). Off unless GHOST_HONEYPOT_BANNER_ROTATE=1 AND the secret is set.
+BANNERS = (
+    "SSH-2.0-OpenSSH_8.9p1 Ubuntu-3ubuntu0.6",
+    "SSH-2.0-OpenSSH_8.2p1 Ubuntu-4ubuntu0.5",
+    "SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3",
+    "SSH-2.0-OpenSSH_7.4",
+    "SSH-2.0-OpenSSH_8.0",
+)
+
+
+def banner_for(now=None, env=None):
+    env = os.environ if env is None else env
+    if env.get("GHOST_HONEYPOT_BANNER_ROTATE") != "1":
+        return BANNER
+    try:
+        secret = bytes.fromhex(env.get("GHOST_MTD_SECRET", ""))
+        period = max(1, int(float(env.get("GHOST_HONEYPOT_BANNER_PERIOD_H", "24")) * 3600))
+    except ValueError:
+        return BANNER
+    if len(secret) < 16:
+        return BANNER                                  # no usable secret: never rotate on a guessable key
+    bucket = int((time.time() if now is None else now) // period)
+    return BANNERS[int.from_bytes(hmac.new(secret, b"ssh-banner:%d" % bucket, "sha256").digest()[:4], "big") % len(BANNERS)]
 MAX_CONNS, LIFETIME_S = 32, 30
 RATE_WINDOW_S, RATE_MAX = 60, 20
 
@@ -93,7 +119,7 @@ class SSHHoneypot:
             self._report(ip, "ssh_connect", "", {})
             conn.settimeout(LIFETIME_S)
             t = paramiko.Transport(conn)
-            t.local_version = BANNER
+            t.local_version = banner_for()
             t.add_server_key(self.hostkey)
             t.start_server(server=_Honey(lambda kind, user, extra: self._report(ip, kind, user, extra)))
             t.join(LIFETIME_S)

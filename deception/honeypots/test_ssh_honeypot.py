@@ -81,3 +81,24 @@ class SSH(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BannerRotation(unittest.TestCase):
+    KEY = "ab" * 16
+
+    def test_off_by_default_and_without_secret(self):
+        self.assertEqual(H.banner_for(0, {}), H.BANNER)
+        self.assertEqual(H.banner_for(0, {"GHOST_HONEYPOT_BANNER_ROTATE": "1"}), H.BANNER)
+        self.assertEqual(H.banner_for(0, {"GHOST_HONEYPOT_BANNER_ROTATE": "1", "GHOST_MTD_SECRET": "abcd"}), H.BANNER)     # too short
+        self.assertEqual(H.banner_for(0, {"GHOST_HONEYPOT_BANNER_ROTATE": "1", "GHOST_MTD_SECRET": "zz"}), H.BANNER)       # not hex
+
+    def test_stable_inside_a_period_and_changes_over_time(self):
+        e = {"GHOST_HONEYPOT_BANNER_ROTATE": "1", "GHOST_MTD_SECRET": self.KEY}
+        self.assertEqual(H.banner_for(1000, e), H.banner_for(1000 + 3600, e))
+        seen = {H.banner_for(d * 86400 + 5, e) for d in range(60)}
+        self.assertGreater(len(seen), 1); self.assertTrue(seen <= set(H.BANNERS))
+
+    def test_secret_decides_sequence_and_all_banners_are_ssh(self):
+        a = {"GHOST_HONEYPOT_BANNER_ROTATE": "1", "GHOST_MTD_SECRET": self.KEY}; b = dict(a, GHOST_MTD_SECRET="cd" * 16)
+        self.assertNotEqual([H.banner_for(d * 86400, a) for d in range(30)], [H.banner_for(d * 86400, b) for d in range(30)])
+        self.assertTrue(all(x.startswith("SSH-2.0-OpenSSH_") for x in H.BANNERS))
