@@ -45,4 +45,17 @@ alert = eng._flush_window("t:m:bash:1", Win(), bad)
 assert alert is not None and alert.top_features, "alert still produced with top features"
 assert (eng._iso_forest.samples, bad.updates, len(psi_calls)) == (1, 0, 1), "alerted window not learned"
 assert eng.stats_unlearned == 1
+# Review log (opt-in): BOTH windows are recorded with identity and the alert flag, and logging changes nothing about learning (AI-04 numbers above hold).
+import json
+rl = os.path.join(tempfile.mkdtemp(), "review.jsonl"); os.environ["GHOST_REVIEW_LOG"] = rl
+eng._ident = {"t:m:bash:1": ("t", "m")}
+n_s, n_u, n_p = eng._iso_forest.samples, normal.updates, len(psi_calls)
+assert eng._flush_window("t:m:bash:1", Win(), normal) is None
+assert eng._flush_window("t:m:bash:1", Win(), bad) is not None
+assert (eng._iso_forest.samples, normal.updates, bad.updates, len(psi_calls)) == (n_s + 1, n_u + 1, 0, n_p + 1), "logging must not change what is learned"
+lines = [json.loads(x) for x in open(rl)]
+assert [l["alerted"] for l in lines] == [False, True] and all(l["tenant_id"] == "t" and l["machine_id"] == "m" and l["entity"] == "t:m:bash:1" for l in lines)
+del os.environ["GHOST_REVIEW_LOG"]
+eng2 = E.BehavioralAIEngine.__new__(E.BehavioralAIEngine); eng2._cade = {}; eng2.stats_unlearned = 0; eng2._iso_forest = FakeForest()   # no _ident attribute at all: must not break
+assert eng2._flush_window("x", Win(), FakeBaseline(0.0)) is None
 print("ALL PASSED")

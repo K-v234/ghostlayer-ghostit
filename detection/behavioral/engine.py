@@ -26,6 +26,7 @@ from .isolation_forest import GhostIsolationForest
 from .anchors     import AnchorChecker, InvariantViolation, severity_for
 from .cross_entity import cross_entity_auditor, psi_detector
 from .cade        import CADEDriftDetector, DriftType
+from . import review_log
 
 log = logging.getLogger(__name__)
 
@@ -97,6 +98,7 @@ class BehavioralAIEngine:
         self._baselines: dict[str, EntityBaseline]  = {}
         self._checkers:  dict[str, AnchorChecker]   = {}
         self._cade:      dict[str, CADEDriftDetector] = {}
+        self._ident:     dict[str, tuple] = {}   # entity -> (customer, machine), for the opt-in review log only
         self._lock       = threading.Lock()
 
         # Shared Isolation Forest (global model)
@@ -127,13 +129,14 @@ class BehavioralAIEngine:
                 # Bound per-entity state: evict the oldest entity (dicts keep insertion order) once the cap is reached.
                 while len(self._windows) >= _MAX_ENTITIES:
                     old = next(iter(self._windows))
-                    for d in (self._windows, self._baselines, self._checkers, self._cade):
+                    for d in (self._windows, self._baselines, self._checkers, self._cade, self.__dict__.get("_ident", {})):
                         d.pop(old, None)
                 self._windows[entity_id]   = FeatureWindow(
                     entity_id=entity_id,
                     window_sec=self.window_sec,
                 )
                 self._baselines[entity_id] = EntityBaseline(entity_id)
+                self.__dict__.setdefault("_ident", {})[entity_id] = (str(event.get("customer_id") or ""), str(event.get("machine_id") or ""))
                 self._checkers[entity_id]  = AnchorChecker(entity_id)
                 self._cade[entity_id]      = CADEDriftDetector(
                     entity_id,
@@ -221,6 +224,9 @@ class BehavioralAIEngine:
         # attacker teaching the model that the attack is normal. Only windows below the alert threshold feed the forest,
         # the drift statistics and the entity baseline; an alerted window gets its z-scores read without changing the baseline.
         anomalous = final_score >= ANOMALY_SCORE_ALERT
+        # Opt-in (GHOST_REVIEW_LOG): keep every window, alerted or not, with its identity, so a later human verdict can be joined to it. Learns nothing.
+        _cust, _mach = self.__dict__.get("_ident", {}).get(entity_id, ("", ""))
+        review_log.log_window(entity_id, fv, final_score, anomalous, _cust, _mach)
         if anomalous:
             self.stats_unlearned += 1
             z_scores = {f: baseline.trackers[f].peek(v) for f, v in fv.items() if f in baseline.trackers}
