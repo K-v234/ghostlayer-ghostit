@@ -5,8 +5,10 @@ from gcrf import gie_feedback as GF, incident_verdicts as IV
 
 class Cn:
     def __init__(self, rows): self.r = rows
-    def execute(self, q, a=()): self.a = a; return self
-    def fetchall(self): return [r for r in self.r if r["tenant_id"] == self.a[0]]
+    def execute(self, q, a=()): self.q = q; self.a = a; return self
+    def fetchall(self):
+        if "incident_verdict_confirmations" in self.q: return [dict(confirmed_by="zz") for r in self.r if r["incident_id"] == self.a[1] and r.get("verdict") in ("false_positive", "benign_admin_activity")]
+        return [r for r in self.r if r["tenant_id"] == self.a[0]]
 
 def row(i, v, by, t="t1"):
     return dict(incident_id="i%d" % i, tenant_id=t, host="h%d" % i, technique_id="T1", verdict=v, verdict_by=by, verdict_at="2026-12-01", verdict_note="seen on host")

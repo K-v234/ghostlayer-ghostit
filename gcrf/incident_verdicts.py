@@ -35,7 +35,30 @@ def set_verdict(c, tenant, incident_id, who, verdict, note=""):
     detail = {"incident_id": incident_id, "verdict": verdict, "note": (note or "")[:200]}
     if before:
         detail["replaced"] = {"verdict": before["verdict"], "by": before["verdict_by"]}
+    c.execute("DELETE FROM incident_verdict_confirmations WHERE incident_id = %s", (incident_id,))     # a new judgement needs its own confirmation
     commands.audit(c, None, tenant, inc["host"] or "-", "incident_verdict", who, detail)
+
+
+BENIGN_KINDS = ("false_positive", "benign_admin_activity")
+
+
+def confirm(c, tenant, incident_id, who, note=""):
+    """A SECOND person confirms a benign verdict (the two-person rule for turning a real alert into a 'benign' training label). Raises VerdictError for a
+    missing name, an incident of another tenant or without a benign verdict, or the person who gave the verdict (they cannot confirm their own)."""
+    from control import commands
+    who = (who or "").strip()
+    if not who:
+        raise VerdictError("the name of the confirming person is required")
+    v = c.execute("SELECT verdict, verdict_by, host FROM incident_verdicts WHERE incident_id = %s AND tenant_id = %s", (incident_id, tenant)).fetchone()
+    if v is None:
+        raise VerdictError("no such incident verdict")
+    if v["verdict"] not in BENIGN_KINDS:
+        raise VerdictError("only a benign verdict (%s) needs confirmation" % ", ".join(BENIGN_KINDS))
+    if who == v["verdict_by"]:
+        raise VerdictError("the person who gave the verdict cannot confirm it")
+    c.execute("INSERT INTO incident_verdict_confirmations (incident_id, tenant_id, confirmed_by, note) VALUES (%s, %s, %s, %s) "
+              "ON CONFLICT (incident_id, confirmed_by) DO UPDATE SET confirmed_at = now(), note = EXCLUDED.note", (incident_id, tenant, who, (note or "")[:500]))
+    commands.audit(c, None, tenant, v["host"] or "-", "incident_verdict_confirmed", who, {"incident_id": incident_id, "verdict_by": v["verdict_by"]})
 
 
 def get(c, tenant, incident_id):

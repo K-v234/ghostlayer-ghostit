@@ -20,11 +20,14 @@ class FeedbackError(ValueError):
     pass
 
 
-def reviewed_labels(verdicts, tenant_id, *, max_per_host=200, max_per_reviewer_share=0.6, min_reviewers=2):
+BENIGN_KINDS = ("false_positive", "benign_admin_activity")
+
+
+def reviewed_labels(verdicts, tenant_id, *, max_per_host=200, max_per_reviewer_share=0.6, min_reviewers=2, require_benign_confirmation=True):
     """verdicts: dicts {incident_id, tenant_id, host, verdict, verdict_by, verdict_at, evidence, window_keys?}. Returns (accepted, report)."""
     if not tenant_id:
         raise FeedbackError("tenant_id is required")
-    rep = {"seen": 0, "other_tenant": 0, "ignored": 0, "no_reviewer_or_evidence": 0, "duplicate": 0, "host_capped": 0, "quarantined_reviewers": [], "accepted": 0}
+    rep = {"seen": 0, "other_tenant": 0, "ignored": 0, "no_reviewer_or_evidence": 0, "duplicate": 0, "host_capped": 0, "quarantined_reviewers": [], "unconfirmed_benign": 0, "accepted": 0}
     seen, per_host, out = set(), {}, []
     cand = []
     for v in verdicts:
@@ -61,6 +64,8 @@ def reviewed_labels(verdicts, tenant_id, *, max_per_host=200, max_per_reviewer_s
     for v in sorted(cand, key=lambda x: (x.get("verdict_at") or "", x["incident_id"])):
         if v["verdict_by"] in quarantined:
             continue
+        if require_benign_confirmation and v["verdict"] in BENIGN_KINDS and not [x for x in (v.get("confirmed_by") or []) if x and x != v["verdict_by"]]:
+            rep["unconfirmed_benign"] += 1; continue                                 # turning an alert into "benign" needs a SECOND person (reviewer_drill.py)
         key = (v["incident_id"], v["verdict"])
         if key in seen:
             rep["duplicate"] += 1; continue

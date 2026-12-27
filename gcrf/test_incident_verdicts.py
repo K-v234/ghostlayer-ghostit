@@ -37,6 +37,33 @@ class Verdicts(Desk):
             n = c.execute("SELECT count(*) n FROM command_audit WHERE event = 'incident_verdict'").fetchone()["n"]
             self.assertEqual(n, 2)
 
+    def test_benign_verdict_confirmation_two_person_rule(self):
+        self.put_incident()
+        with G.connect() as c:
+            IV.set_verdict(c, T, "inc-1", "alice", "false_positive", "my own shell")
+            with self.assertRaises(IV.VerdictError):
+                IV.confirm(c, T, "inc-1", "alice")                   # nobody confirms their own verdict
+            with self.assertRaises(IV.VerdictError):
+                IV.confirm(c, T, "inc-1", "")
+            with self.assertRaises(IV.VerdictError):
+                IV.confirm(c, "other", "inc-1", "bob")               # another tenant sees "no such incident verdict"
+            IV.confirm(c, T, "inc-1", "bob", "looked at it too")
+            from gcrf import gie_feedback as GF
+            rows = GF.rows(c, T)
+            self.assertEqual(rows[0]["confirmed_by"], ["bob"])
+            self.assertEqual(GF.report(c, T)["unconfirmed_benign"], 0)       # confirmed, so it is not counted as unconfirmed
+            n = c.execute("SELECT count(*) n FROM command_audit WHERE event = 'incident_verdict_confirmed'").fetchone()["n"]
+            self.assertEqual(n, 1)
+            IV.set_verdict(c, T, "inc-1", "carol", "false_positive", "re-judged")       # a new verdict clears the old confirmation
+            self.assertEqual(GF.rows(c, T)[0]["confirmed_by"], [])
+
+    def test_only_benign_verdicts_are_confirmed(self):
+        self.put_incident()
+        with G.connect() as c:
+            IV.set_verdict(c, T, "inc-1", "alice", "true_positive")
+            with self.assertRaises(IV.VerdictError):
+                IV.confirm(c, T, "inc-1", "bob")
+
     def test_refusals(self):
         self.put_incident()
         with G.connect() as c:

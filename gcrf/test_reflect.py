@@ -23,6 +23,8 @@ class Cn:
             return list(self.i)
         if "FROM response_outcomes" in q:
             return []
+        if "incident_verdict_confirmations" in q:
+            return [dict(confirmed_by="zz") for r in self.v if r["incident_id"] == self.a[1] and r["verdict"] in ("false_positive", "benign_admin_activity")]
         if "FROM incident_verdicts WHERE tenant_id" in q:
             return [dict(r, verdict_note=r.get("verdict_note", "seen on host")) for r in self.v if r["tenant_id"] == self.a[0]]
         if "FROM incident_verdicts WHERE verdict IN" in q:
