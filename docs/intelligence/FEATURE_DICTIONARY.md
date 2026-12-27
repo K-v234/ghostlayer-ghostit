@@ -51,6 +51,10 @@ Window 15 s. Per-minute = count / 0.25; per-hour = count x 240 (an extrapolation
 
 Dropped in v2: `active_hours_deviation`, `session_duration_z` (constant 0.0 in v1: they need per-entity session history that does not exist).
 
+## v3 `ghost.behaviour.v3` (offline only: v2 plus `net_gap_cv`, 17 features)
+
+`net_gap_cv` = standard deviation / mean of the gaps between connection times inside one 15 s window (capped at 10). A timer-driven beacon is regular (low); a person browsing is bursty (high). Observed only when connection events carry the agent's own time (`ts_agent` in the dataset builder), at least 5 distinct connection times exist and the window lost no events; otherwise unobserved (not 0). Lab capture 3 (5 runs, host-wide, harmless simulation): beacon 0.32 and 0.67, browse 1.1 to 1.4. NOT wired to live scoring; datasets opt in with `capture --schema v3`. The Linux `ts` is a boot-relative clock: only differences are used, so it works there too.
+
 ## Event mapping and quality
 
 `EVENT_MAP` in `features_v2.py` is the one table. Linux: exec, open, connect, auth_failure, setuid, setgid, capset, ptrace, mmap_exec, mprotect, telemetry_loss. Windows: process_exec, file_open, file_write, file_delete, file_rename, net_connect. Names not in the table are counted as `unmapped`, never guessed (Windows `file_open` has no flags so it cannot show a write; Windows `file_delete`/`file_rename` are not features yet).

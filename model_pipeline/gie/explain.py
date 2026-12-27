@@ -57,11 +57,16 @@ def run_level(rows, flagged):
     return fb, nb, dm, nm, (round(float(np.median(delays)), 1) if delays else None)
 
 
-def top_feature(model, X, M):
+def schema_names(rows):
+    return D.FR.SCHEMAS[rows[0].record.feature_schema_id][0]
+
+
+def top_feature(model, X, M, names=None):
     """Name and ratio of the feature that drives each window's score (feature_calibrated_z only)."""
     z = np.abs((X - model.med) / model.scale) / model.ref * (M & model.usable)
     j = z.argmax(axis=1)
-    return [(D.FR.NAMES_V2[jj], float(z[i, jj])) for i, jj in enumerate(j)]
+    names = names or D.FR.NAMES_V2
+    return [(names[jj], float(z[i, jj])) for i, jj in enumerate(j)]
 
 
 def explain(dataset_dir, holdout=(), seed=7, quantiles=(0.99, 0.95), rules=((1, 1), (2, 2), (2, 3), (3, 4))):
@@ -79,14 +84,14 @@ def explain(dataset_dir, holdout=(), seed=7, quantiles=(0.99, 0.95), rules=((1, 
     out.append("threshold (99th pct of benign validation scores) = %.3f; benign train %d, val %d windows" % (thr99, len(btrain), len(bval)))
     out.append("")
     out.append("Benign windows above that threshold (val + test): workload | run | score | biggest feature (ratio) | its value")
-    names = D.FR.NAMES_V2
+    names = schema_names(rows)
     for sp in ("val", "test"):
         sub = [r for r in split[sp] if r.label == "benign"]
         if not sub:
             continue
         X, M, _ = B.matrices(sub)
         s = model.score(X, M)
-        tf = top_feature(model, X, M)
+        tf = top_feature(model, X, M, names)
         for i in np.where(s > thr99)[0]:
             r = sub[i]
             j = names.index(tf[i][0])

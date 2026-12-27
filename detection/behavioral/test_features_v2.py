@@ -126,5 +126,43 @@ class RecordV2(unittest.TestCase):
             FR.import_record({**d, "feature_schema_id": "ghost.behaviour.v1"})          # same vector, wrong schema id: order hash differs
 
 
+class NetGapV3(unittest.TestCase):
+    def window(self, times, **kw):
+        w = V.WindowV3("e", "windows", window_start=T0)
+        for x in times:
+            w.add_event({"type": "net_connect", "pid": 1, "ts": int((T0 + x) * 1e9), "ts_agent": int((T0 + x) * 1e9), **kw})
+        return w.compute()
+
+    def test_regular_timer_is_low_and_bursty_is_high(self):
+        v, o, _ = self.window([float(k) for k in range(10)])
+        self.assertTrue(o["net_gap_cv"]); self.assertLess(v["net_gap_cv"], 1e-6)
+        v, o, _ = self.window([0, 0.1, 0.2, 2.5, 2.6, 5.9, 6.0, 6.1, 9.0])
+        self.assertTrue(o["net_gap_cv"]); self.assertGreater(v["net_gap_cv"], 0.8)
+
+    def test_too_few_connections_or_no_agent_time_is_unobserved_not_zero(self):
+        v, o, _ = self.window([0.0, 1.0, 2.0, 3.0])
+        self.assertFalse(o["net_gap_cv"]); self.assertEqual(v["net_gap_cv"], 0.0)
+        w = V.WindowV3("e", "windows", window_start=T0)
+        for k in range(8):
+            w.add_event({"type": "net_connect", "pid": 1})
+        _, o, _ = w.compute()
+        self.assertFalse(o["net_gap_cv"])
+
+    def test_a_window_that_lost_events_never_claims_a_gap(self):
+        w = V.WindowV3("e", "windows", window_start=T0)
+        for k in range(8):
+            w.add_event({"type": "net_connect", "pid": 1, "ts_agent": int((T0 + k) * 1e9)})
+        w.add_event({"type": "telemetry_loss"})
+        _, o, _ = w.compute()
+        self.assertFalse(o["net_gap_cv"])
+
+    def test_v3_record_roundtrips_and_v2_is_unchanged(self):
+        v, o, q = self.window([float(k) for k in range(10)])
+        r = FR.import_record(FR.writer_record_v3(v, o, T0, "observed", q, machine_id="m"))
+        self.assertEqual(r.feature_schema_id, "ghost.behaviour.v3"); self.assertEqual(len(r.values), 17)
+        self.assertEqual(FR.NAMES_V3[:16], FR.NAMES_V2)
+        self.assertEqual(FR.import_record(r.to_json()), r)
+
+
 if __name__ == "__main__":
     unittest.main()

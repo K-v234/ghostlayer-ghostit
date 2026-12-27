@@ -19,11 +19,16 @@ import os
 from dataclasses import dataclass, field
 
 SCHEMA_ID = "ghost.behaviour.v2"
+SCHEMA_ID_V3 = "ghost.behaviour.v3"
 NAMES = (
     "proc_spawn_rate", "proc_spawn_diversity", "network_conn_rate", "network_dst_diversity", "network_bytes_out",
     "file_write_rate", "write_ext_diversity", "file_entropy_mean", "auth_failure_rate", "privilege_escalation_ct",
     "lolbin_access_ct", "mmap_exec_rate", "mprotect_exec_rate", "entropy_read_rate", "unique_file_ext_writes", "shadow_delete_ct",
 )
+
+NAMES_V3 = NAMES + ("net_gap_cv",)
+NET_GAP_MIN_CONNECTS = 5            # fewer distinct connection times than this cannot say anything about regularity
+NET_GAP_CV_CAP = 10.0
 
 # producer event name -> canonical name used below. The same table lives in the sender mapper (docs/production_readiness/EVENT_CONTRACT.md).
 EVENT_MAP = {
@@ -212,3 +217,33 @@ class WindowV2:
 
     def usable_for_training(self):
         return not (set(self.quality()) & {"telemetry_loss", "clock_skew", "unknown_platform"})
+
+
+def _agent_seconds(e):
+    """The agent's own event time in seconds (nanoseconds or seconds in, either clock: only differences are used), or None."""
+    t = e.get("ts_agent")
+    if not _finite(t):
+        return None
+    return float(t) / 1e9 if t > 1e12 else float(t)
+
+
+@dataclass
+class WindowV3(WindowV2):
+    """v2 plus net_gap_cv: how irregular the gaps between connection times are (std/mean of the gaps, capped). A beacon on a timer is regular (low),
+    a person browsing is bursty (high). Observed only when connections carry the agent's own time (`ts_agent`), there are at least
+    NET_GAP_MIN_CONNECTS distinct times, and the window lost no events. Lab capture 3: beacon runs 0.32 and 0.67, browse runs 1.1 to 1.4 (5 runs, host-wide)."""
+
+    def compute(self):
+        v, o, q = super().compute()
+        v, o = dict(v), dict(o)
+        times = sorted({t for t in (_agent_seconds(x) for x in self.connects) if t is not None})
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        ok = bool(o.get("network_conn_rate")) and len(times) >= NET_GAP_MIN_CONNECTS and bool(gaps) and sum(gaps) > 0
+        if ok:
+            m = sum(gaps) / len(gaps)
+            sd = math.sqrt(sum((g - m) ** 2 for g in gaps) / len(gaps))
+            v["net_gap_cv"] = min(sd / m, NET_GAP_CV_CAP)
+        else:
+            v["net_gap_cv"] = 0.0
+        o["net_gap_cv"] = ok
+        return v, o, q
