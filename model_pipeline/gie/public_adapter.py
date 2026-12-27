@@ -30,6 +30,11 @@ def _t(x):
         return float(x) / 1000.0 if x > 1e11 else float(x)
     if isinstance(x, str):
         s = x.strip().replace("Z", "+00:00").replace(" ", "T", 1)
+        if "." in s:                                   # Sysmon XML has 7-9 fractional digits; Python reads at most 6
+            head, rest = s.split(".", 1)
+            frac = "".join(ch for ch in rest if ch.isdigit())
+            tail = rest[len(frac):] if rest.startswith(frac) else ""
+            s = head + "." + frac[:6] + tail
         try:
             d = datetime.datetime.fromisoformat(s)
         except ValueError:
@@ -81,6 +86,117 @@ def convert(r, host=""):
         e.update(path=f.get("TargetFilename") or "")
     e["event_uuid"] = hashlib.sha256(json.dumps(r, sort_keys=True).encode()).hexdigest()[:24]
     return e
+
+
+def read_sysmon_xml(path):
+    """Sysmon events exported as one <Events> element holding <Event> elements (the ATLASv2 layout). Yields flat dicts like the JSON form."""
+    import xml.etree.ElementTree as ET
+    for _, el in ET.iterparse(path, events=("end",)):
+        if el.tag.rsplit("}", 1)[-1] != "Event":
+            continue
+        f = {}
+        for ch in el.iter():
+            tag = ch.tag.rsplit("}", 1)[-1]
+            if tag == "EventID":
+                f["EventID"] = (ch.text or "").strip()
+            elif tag == "TimeCreated":
+                f["UtcTime"] = ch.get("SystemTime")
+            elif tag == "Computer":
+                f["Computer"] = (ch.text or "").strip()
+            elif tag == "Data" and ch.get("Name"):
+                f[ch.get("Name")] = ch.text or ""
+        el.clear()
+        yield f
+
+
+def _file_events(path, host, stats):
+    """All mapped events of one XML file, sorted by time (the pipeline streams in time order)."""
+    evs = []
+    for f in read_sysmon_xml(path):
+        e = convert(f, host)
+        if e is None:
+            stats["skipped_event_ids"] += 1
+        else:
+            evs.append(e)
+    evs.sort(key=lambda e: (e["wall"], e["event_uuid"]))
+    return evs
+
+
+def adapt_atlas(root, out_dir, max_attack_min=60, attack_times=None):
+    """ATLASv2 layout: <root>/data/{benign,attack}/{h1,h2}/sysmon/*.xml.
+    Benign files are CUMULATIVE (benign-N holds days 1..N) and on h2 the last one runs into the attack day, so per host the benign events are merged, de-duplicated,
+    cut at that host's first attack file and split into one run per UTC day. Each attack file (s1..s4, m1..m6) is one run spanning its first to last event;
+    runs longer than max_attack_min are skipped (a long span is mostly background activity and would label it malicious). Attack files also hold the user's
+    background activity, so the malicious label is coarse: it says 'an attack was running', not 'this event is malicious'.
+    attack_times ({host: {scenario: [t0, t1]}}, the documented intervals): only those attack files and only those intervals become runs; everything else in the
+    attack files stays undeclared (and is dropped by the builder)."""
+    import glob
+    os.makedirs(out_dir, exist_ok=True)
+    stats = {"events": 0, "skipped_event_ids": 0, "bad_lines": 0, "runs": 0, "files": 0, "attack_files_skipped_too_long": 0, "benign_events_after_first_attack_cut": 0}
+    scen = {"public_benign": _catalogue_entry("public_benign", "benign", "public_benign", None)}
+    cap, streams, attack_start, benign = [], [], {}, {}
+    atk = []
+    for path in sorted(glob.glob(os.path.join(root, "data", "attack", "h*", "sysmon", "*.xml"))):
+        host = path.replace("\\", "/").split("/")[-3]
+        evs = _file_events(path, host, stats)
+        if evs:
+            stats["files"] += 1
+            atk.append((host, os.path.basename(path)[:-4], evs))
+            attack_start[host] = min(attack_start.get(host, 1e18), evs[0]["wall"])
+    for path in sorted(glob.glob(os.path.join(root, "data", "benign", "h*", "sysmon", "*.xml"))):
+        host = path.replace("\\", "/").split("/")[-3]
+        stats["files"] += 1
+        for e in _file_events(path, host, stats):
+            benign.setdefault(host, {})[e["event_uuid"]] = e
+    for host, d in sorted(benign.items()):
+        days = {}
+        for e in d.values():
+            if e["wall"] >= attack_start.get(host, 1e18):
+                stats["benign_events_after_first_attack_cut"] += 1
+                continue
+            days.setdefault(int(e["wall"] // 86400), []).append(e)
+        for day, evs in sorted(days.items()):
+            evs.sort(key=lambda e: (e["wall"], e["event_uuid"]))
+            rid = "public_benign#%s#day%d" % (host, day)
+            cap += [dict(kind="run_start", host=host, t=evs[0]["wall"], scenario_id="public_benign", run_id=rid, platform="windows", operator="public-dataset"),
+                    dict(kind="run_end", host=host, t=evs[-1]["wall"], run_id=rid)]
+            streams.append(iter([(e["wall"], e["event_uuid"], e) for e in evs]))
+            stats["runs"] += 1
+    for host, name, evs in atk:
+        if attack_times is not None:
+            iv = (attack_times.get(host) or {}).get(name.rsplit("-", 1)[-1])
+            if not iv:
+                stats["attack_files_without_documented_interval"] = stats.get("attack_files_without_documented_interval", 0) + 1
+                continue
+            t0, t1 = _t(iv[0]), _t(iv[1])
+            evs = [e for e in evs if t0 <= e["wall"] <= t1]
+            if not evs:
+                continue
+            span = (t0, t1)
+        else:
+            span = (evs[0]["wall"], evs[-1]["wall"])
+            if (span[1] - span[0]) / 60.0 > max_attack_min:
+                stats["attack_files_skipped_too_long"] += 1
+                continue
+        label = name.rsplit("-", 1)[-1]
+        sid = "public_attack_atlas_" + label
+        scen[sid] = _catalogue_entry(sid, "malicious", "atlas_" + label, None)
+        rid = "%s#%s#%s" % (sid, host, name)
+        cap += [dict(kind="run_start", host=host, t=span[0], scenario_id=sid, run_id=rid, platform="windows", operator="public-dataset"),
+                dict(kind="run_end", host=host, t=span[1], run_id=rid)]
+        streams.append(iter([(e["wall"], e["event_uuid"], e) for e in evs]))
+        stats["runs"] += 1
+    with open(os.path.join(out_dir, "events.jsonl"), "w", encoding="utf-8") as fh:
+        for _, _, e in heapq.merge(*streams, key=lambda x: x[0]):
+            fh.write(json.dumps(e, separators=(",", ":")) + "\n")
+            stats["events"] += 1
+    with open(os.path.join(out_dir, "capture.jsonl"), "w", encoding="utf-8") as fh:
+        for r in sorted(cap, key=lambda r: (r["t"], r["kind"] != "run_end")):
+            fh.write(json.dumps(r, separators=(",", ":")) + "\n")
+    with open(os.path.join(out_dir, "catalogue.json"), "w", encoding="utf-8") as fh:
+        json.dump({"catalogue_version": "public-atlasv2", "note": "ATLASv2: benign split per day; attack = one run per scenario file (<= %d min); attack files contain background activity" % max_attack_min,
+                   "scenarios": sorted(scen.values(), key=lambda s: s["id"])}, fh, indent=1)
+    return stats
 
 
 def _events(path, host, stats):
@@ -146,11 +262,18 @@ def adapt(sysmon_paths, intervals_path, out_dir, host=""):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--sysmon", nargs="+", required=True); ap.add_argument("--intervals", required=True); ap.add_argument("--out", required=True)
+    ap.add_argument("--sysmon", nargs="*", default=[]); ap.add_argument("--intervals", default=""); ap.add_argument("--out", required=True)
+    ap.add_argument("--attack-times", default="", help="JSON of documented attack intervals (docs/intelligence/public/atlasv2_attack_times.json); with --atlas")
+    ap.add_argument("--atlas", default="", help="ATLASv2 root folder (the one that holds data/benign and data/attack); labels come from the file names")
     ap.add_argument("--host", default="", help="machine id to use for every event (default: the Computer field)")
     a = ap.parse_args(argv)
     try:
-        st = adapt(a.sysmon, a.intervals, a.out, a.host)
+        if a.atlas:
+            st = adapt_atlas(a.atlas, a.out, attack_times=(json.load(open(a.attack_times))["hosts"] if a.attack_times else None))
+        elif a.sysmon and a.intervals:
+            st = adapt(a.sysmon, a.intervals, a.out, a.host)
+        else:
+            sys.exit("refused: give --atlas ROOT, or --sysmon FILES with --intervals")
     except (AdapterError, OSError) as ex:
         sys.exit("refused: %s" % ex)
     print(json.dumps(st, indent=2, sort_keys=True))
