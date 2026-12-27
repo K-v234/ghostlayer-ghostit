@@ -8,7 +8,9 @@
 //! it and goes on: the existing EXEC events are untouched. argv can hold secrets: values after password/token/secret style options and
 //! `key=value` pairs with such names are replaced by `***` BEFORE anything is cached, and the result is cut at 512 characters.
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub const MAX_ARGS: usize = 8;
 pub const ARG_SLOT: usize = 64;
@@ -21,6 +23,12 @@ pub const JOIN_WINDOW_NS: u64 = 2_000_000_000;
 const KEEP_NS: u64 = 5_000_000_000;
 const PER_PID: usize = 4;
 const MAX_PIDS: usize = 8192;
+/// The reader thread and the collector race: the collector can build the EXEC event before the reader has stored its record. A miss waits this
+/// long for the record (woken at once when it arrives), but after SKIP_AFTER misses in a row it stops waiting until a lookup hits again, so a
+/// systematic miss (ring buffer overflow, feature broken) cannot stall the collector.
+const WAIT: Duration = Duration::from_millis(5);
+const SKIP_AFTER: u32 = 64;
+static MISSES: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, PartialEq)]
 pub struct ExecArgv {
@@ -136,28 +144,53 @@ impl Cache {
         }
         v.push((ts_ns, text));
     }
-    /// The record for `tgid` closest in time to the EXEC event at `exec_ts_ns`, if within JOIN_WINDOW_NS.
-    pub fn get(&self, tgid: u32, exec_ts_ns: u64) -> Option<String> {
-        self.map.get(&tgid)?.iter()
-            .filter(|(t, _)| t.abs_diff(exec_ts_ns) <= JOIN_WINDOW_NS)
-            .min_by_key(|(t, _)| t.abs_diff(exec_ts_ns))
-            .map(|(_, s)| s.clone())
+    /// The record for `tgid` closest in time to the EXEC event at `exec_ts_ns`, if within JOIN_WINDOW_NS. The record is REMOVED: it belongs to one
+    /// exec. Without that, a second exec by the same process id a moment later (bash -c 'sleep 1' execs bash, then sleep) took the first one's
+    /// arguments when its own record had not arrived yet.
+    pub fn take(&mut self, tgid: u32, exec_ts_ns: u64) -> Option<String> {
+        let v = self.map.get_mut(&tgid)?;
+        let i = v.iter().enumerate()
+            .filter(|(_, (t, _))| t.abs_diff(exec_ts_ns) <= JOIN_WINDOW_NS)
+            .min_by_key(|(_, (t, _))| t.abs_diff(exec_ts_ns))
+            .map(|(i, _)| i)?;
+        let (_, s) = v.remove(i);
+        if v.is_empty() { self.map.remove(&tgid); }
+        Some(s)
     }
 }
 
-static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-fn cache() -> &'static Mutex<Cache> { CACHE.get_or_init(|| Mutex::new(Cache::default())) }
+static CACHE: OnceLock<(Mutex<Cache>, Condvar)> = OnceLock::new();
+fn cache() -> &'static (Mutex<Cache>, Condvar) { CACHE.get_or_init(|| (Mutex::new(Cache::default()), Condvar::new())) }
 
 /// The redacted arguments of the exec of process `pid` at `exec_ts_ns`, when the detail program saw it. Empty cache (feature off) is None.
+/// Takes the record (one record, one exec); if it has not arrived yet, waits up to WAIT for it unless recent lookups kept missing.
 pub fn lookup(pid: u32, exec_ts_ns: u64) -> Option<String> {
-    cache().lock().ok()?.get(pid, exec_ts_ns).filter(|s| !s.is_empty())
+    let (m, cv) = cache();
+    let mut g = m.lock().ok()?;
+    if let Some(s) = g.take(pid, exec_ts_ns) {
+        MISSES.store(0, Ordering::Relaxed);
+        return Some(s).filter(|s| !s.is_empty());
+    }
+    if MISSES.load(Ordering::Relaxed) >= SKIP_AFTER { return None; }
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() { MISSES.fetch_add(1, Ordering::Relaxed); return None; }
+        g = cv.wait_timeout(g, left).ok()?.0;
+        if let Some(s) = g.take(pid, exec_ts_ns) {
+            MISSES.store(0, Ordering::Relaxed);
+            return Some(s).filter(|s| !s.is_empty());
+        }
+    }
 }
 
 fn ingest(data: &[u8]) {
     if let Some(r) = parse(data) {
         let text = render(&r.args, r.truncated);
-        if let Ok(mut c) = cache().lock() {
+        let (m, cv) = cache();
+        if let Ok(mut c) = m.lock() {
             c.put(r.tgid, r.ts_ns, text);
+            cv.notify_all();
         }
     }
 }
@@ -272,10 +305,35 @@ mod tests {
         let mut c = Cache::default();
         c.put(10, 1_000_000_000, "old".into());
         c.put(10, 9_000_000_000, "new".into());
-        assert_eq!(c.get(10, 9_000_500_000).as_deref(), Some("new"));
-        assert_eq!(c.get(10, 1_100_000_000), None);                          // the earlier record was dropped when the later one arrived (older than 5 s)
-        assert_eq!(c.get(10, 30_000_000_000), None);                         // a reused pid much later: no match
-        assert_eq!(c.get(11, 9_000_000_000), None);
+        assert_eq!(c.take(10, 9_000_500_000).as_deref(), Some("new"));
+        assert_eq!(c.take(10, 1_100_000_000), None);                         // the earlier record was dropped when the later one arrived (older than 5 s)
+        assert_eq!(c.take(10, 30_000_000_000), None);                        // a reused pid much later: no match
+        assert_eq!(c.take(11, 9_000_000_000), None);
+    }
+    #[test]
+    fn a_record_is_used_once_so_a_second_exec_of_the_same_pid_never_gets_the_first_ones_arguments() {
+        let mut c = Cache::default();
+        c.put(10, 1_000_000_000, "-c sleep 1".into());                       // bash -c 'sleep 1' execs bash ...
+        assert_eq!(c.take(10, 1_000_100_000).as_deref(), Some("-c sleep 1"));
+        assert_eq!(c.take(10, 1_003_000_000), None);                         // ... then sleep, whose own record has not arrived: nothing, not bash's
+        c.put(10, 1_002_900_000, "1 --x".into());
+        assert_eq!(c.take(10, 1_003_000_000).as_deref(), Some("1 --x"));
+    }
+    #[test]
+    fn a_lookup_waits_for_a_record_that_arrives_late_and_gives_up_otherwise() {
+        let (m, cv) = cache();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1));
+            let (m, cv) = cache();
+            m.lock().unwrap().put(424242, 5_000_000_000, "late args".into());
+            cv.notify_all();
+        });
+        let _ = (m, cv);
+        assert_eq!(lookup(424242, 5_000_100_000).as_deref(), Some("late args"));
+        t.join().unwrap();
+        let started = Instant::now();
+        assert_eq!(lookup(424243, 5_000_000_000), None);                     // never arrives
+        assert!(started.elapsed() < Duration::from_millis(200));
     }
     #[test]
     fn the_cache_is_bounded() {
