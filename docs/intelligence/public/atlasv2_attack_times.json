@@ -1,0 +1,22 @@
+{
+ "source": "ATLASv2 dataset description (atlasv2_dataset_description.pdf, Table 2, UTC), transcribed by hand; malicious activity begins at the initial attack step (section 3). The window end is the end of the documented 'machine running time'.",
+ "caveats": [
+  "s3 is excluded: its documented initial step (15:36) is after the end of its own running window (14:20-15:05); the table is inconsistent, so no honest interval can be written.",
+  "Host 2 attack intervals are not written: in m1-m6 host 2 is infected later and the time of that infection is not documented.",
+  "The end of each interval is the end of the running window, not a documented end of malicious activity.",
+  "Each attack ran on a different VM snapshot, so the start of each attack log has a boot footprint (the paper's threats-to-validity note). Time before the initial step is NOT labelled benign here; it is left undeclared."
+ ],
+ "hosts": {
+  "h1": {
+   "s1": ["2022-07-19T13:26:00Z", "2022-07-19T13:40:00Z"],
+   "s2": ["2022-07-19T14:07:00Z", "2022-07-19T14:20:00Z"],
+   "s4": ["2022-07-20T00:52:00Z", "2022-07-20T01:00:00Z"],
+   "m1": ["2022-07-19T17:20:00Z", "2022-07-19T17:50:00Z"],
+   "m2": ["2022-07-19T19:44:00Z", "2022-07-19T20:02:00Z"],
+   "m3": ["2022-07-19T20:28:00Z", "2022-07-19T20:40:00Z"],
+   "m4": ["2022-07-19T22:49:00Z", "2022-07-19T23:04:00Z"],
+   "m5": ["2022-07-19T23:38:00Z", "2022-07-19T23:46:00Z"],
+   "m6": ["2022-07-20T00:10:00Z", "2022-07-20T00:27:00Z"]
+  }
+ }
+}

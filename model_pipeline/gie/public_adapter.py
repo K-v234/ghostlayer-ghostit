@@ -122,12 +122,14 @@ def _file_events(path, host, stats):
     return evs
 
 
-def adapt_atlas(root, out_dir, max_attack_min=60):
+def adapt_atlas(root, out_dir, max_attack_min=60, attack_times=None):
     """ATLASv2 layout: <root>/data/{benign,attack}/{h1,h2}/sysmon/*.xml.
     Benign files are CUMULATIVE (benign-N holds days 1..N) and on h2 the last one runs into the attack day, so per host the benign events are merged, de-duplicated,
     cut at that host's first attack file and split into one run per UTC day. Each attack file (s1..s4, m1..m6) is one run spanning its first to last event;
     runs longer than max_attack_min are skipped (a long span is mostly background activity and would label it malicious). Attack files also hold the user's
-    background activity, so the malicious label is coarse: it says 'an attack was running', not 'this event is malicious'."""
+    background activity, so the malicious label is coarse: it says 'an attack was running', not 'this event is malicious'.
+    attack_times ({host: {scenario: [t0, t1]}}, the documented intervals): only those attack files and only those intervals become runs; everything else in the
+    attack files stays undeclared (and is dropped by the builder)."""
     import glob
     os.makedirs(out_dir, exist_ok=True)
     stats = {"events": 0, "skipped_event_ids": 0, "bad_lines": 0, "runs": 0, "files": 0, "attack_files_skipped_too_long": 0, "benign_events_after_first_attack_cut": 0}
@@ -161,15 +163,27 @@ def adapt_atlas(root, out_dir, max_attack_min=60):
             streams.append(iter([(e["wall"], e["event_uuid"], e) for e in evs]))
             stats["runs"] += 1
     for host, name, evs in atk:
-        if (evs[-1]["wall"] - evs[0]["wall"]) / 60.0 > max_attack_min:
-            stats["attack_files_skipped_too_long"] += 1
-            continue
+        if attack_times is not None:
+            iv = (attack_times.get(host) or {}).get(name.rsplit("-", 1)[-1])
+            if not iv:
+                stats["attack_files_without_documented_interval"] = stats.get("attack_files_without_documented_interval", 0) + 1
+                continue
+            t0, t1 = _t(iv[0]), _t(iv[1])
+            evs = [e for e in evs if t0 <= e["wall"] <= t1]
+            if not evs:
+                continue
+            span = (t0, t1)
+        else:
+            span = (evs[0]["wall"], evs[-1]["wall"])
+            if (span[1] - span[0]) / 60.0 > max_attack_min:
+                stats["attack_files_skipped_too_long"] += 1
+                continue
         label = name.rsplit("-", 1)[-1]
         sid = "public_attack_atlas_" + label
         scen[sid] = _catalogue_entry(sid, "malicious", "atlas_" + label, None)
         rid = "%s#%s#%s" % (sid, host, name)
-        cap += [dict(kind="run_start", host=host, t=evs[0]["wall"], scenario_id=sid, run_id=rid, platform="windows", operator="public-dataset"),
-                dict(kind="run_end", host=host, t=evs[-1]["wall"], run_id=rid)]
+        cap += [dict(kind="run_start", host=host, t=span[0], scenario_id=sid, run_id=rid, platform="windows", operator="public-dataset"),
+                dict(kind="run_end", host=host, t=span[1], run_id=rid)]
         streams.append(iter([(e["wall"], e["event_uuid"], e) for e in evs]))
         stats["runs"] += 1
     with open(os.path.join(out_dir, "events.jsonl"), "w", encoding="utf-8") as fh:
@@ -249,12 +263,13 @@ def adapt(sysmon_paths, intervals_path, out_dir, host=""):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--sysmon", nargs="*", default=[]); ap.add_argument("--intervals", default=""); ap.add_argument("--out", required=True)
+    ap.add_argument("--attack-times", default="", help="JSON of documented attack intervals (docs/intelligence/public/atlasv2_attack_times.json); with --atlas")
     ap.add_argument("--atlas", default="", help="ATLASv2 root folder (the one that holds data/benign and data/attack); labels come from the file names")
     ap.add_argument("--host", default="", help="machine id to use for every event (default: the Computer field)")
     a = ap.parse_args(argv)
     try:
         if a.atlas:
-            st = adapt_atlas(a.atlas, a.out)
+            st = adapt_atlas(a.atlas, a.out, attack_times=(json.load(open(a.attack_times))["hosts"] if a.attack_times else None))
         elif a.sysmon and a.intervals:
             st = adapt(a.sysmon, a.intervals, a.out, a.host)
         else:

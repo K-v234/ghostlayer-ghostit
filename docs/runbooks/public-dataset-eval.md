@@ -20,4 +20,4 @@ Detection and false-alarm numbers on that dataset, per attack family, with the b
 ## ATLASv2 (XML) shortcut
 The ATLASv2 archive holds Sysmon as XML: `data/{benign,attack}/{h1,h2}/sysmon/*.xml`, one file per benign day and per attack scenario (s1-s4 on h1, m1-m6 on both hosts). Extract only the `sysmon` folders, then:
 `python3 -m model_pipeline.gie.public_adapter --atlas <root holding data/> --out OUT` and continue from step 4 above (`--source-kind public --license "<licence text>"`).
-Each file is one run, labelled from its folder and name (no hand-written times). Attack files also contain the user's background activity, so malicious labels are coarse. Check the dataset's licence before use (not verified).
+Use `--attack-times docs/intelligence/public/atlasv2_attack_times.json` (the dataset's own Table 2). Without it each file is one whole-file run, which labels the boot footprint at the start of every attack log as malicious and gives falsely good detection. With it only the documented interval becomes malicious, benign days are merged, de-duplicated and cut at the first attack. Check the dataset's licence before use (not verified).
