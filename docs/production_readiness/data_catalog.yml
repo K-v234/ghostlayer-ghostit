@@ -207,6 +207,12 @@ stores:
       sensitivity: S1
       retention: keep (training evidence)
       erasure: unset
+    incident_verdict_confirmations:
+      purpose: second-person confirmation of a benign verdict before it can become a training label
+      tenant_key: tenant_id
+      sensitivity: S1
+      retention: keep (training evidence)
+      erasure: unset
     schema_migrations:
       purpose: applied migration versions
       tenant_key: none
