@@ -110,6 +110,30 @@ class T(unittest.TestCase):
         self.assertEqual(rows, []); self.assertGreater(st["dropped"]["event_time_not_a_wall_clock"], 0)
         with self.assertRaises(C.CaptureError): C.build_dataset(os.path.join(self.d, "x"), self.ep, self.cp, "t")
 
+    def test_v3_net_gap_cv_regular_vs_irregular_connections(self):
+        ev_ = []
+        for k in range(200, 260):                      # a timer: one connection every second
+            ev_.append(ev(k - 0.0, "connect"))
+        gaps = [0.1, 0.1, 2.5, 0.2, 3.0, 0.1, 1.9, 0.3, 0.1, 2.2]
+        t = 400.0
+        while t < 460:                                 # a person: bursts and pauses
+            ev_.append(ev(t, "connect")); t += gaps[int(t * 10) % len(gaps)]
+        ev_.append(ev(0.0)); ev_.append(ev(470.0))
+        ev_.sort(key=lambda e: e["ts"])
+        write(self.ep, ev_); write(self.cp, cap(*BASE))
+        rows, _ = C.build_rows(self.ep, self.cp, schema="v3")
+        self.assertEqual(rows[0].record.feature_schema_id, "ghost.behaviour.v3")
+        i = D.FR.NAMES_V3.index("net_gap_cv")
+        def cvs(run):
+            return [r.record.values[i] for r in rows if r.scenario_id == run and r.record.observed[i]]
+        reg, irr = cvs("r1"), cvs("r2")
+        self.assertTrue(reg and irr)
+        self.assertLess(max(reg), 0.05)                 # perfectly regular timer
+        self.assertGreater(min(irr), 0.5)               # bursty
+        rows2, _ = C.build_rows(self.ep, self.cp)       # default stays v2, no new column
+        self.assertEqual(rows2[0].record.feature_schema_id, "ghost.behaviour.v2")
+        self.assertEqual(len(rows2[0].record.values), 16)
+
     def test_runner_tree_scope_ignores_background_and_needs_a_root(self):
         cp = cap(*[dict(e, pid=100) for e in BASE])
         write(self.cp, cp)

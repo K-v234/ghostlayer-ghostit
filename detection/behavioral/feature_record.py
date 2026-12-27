@@ -48,19 +48,23 @@ UNAVAILABLE = frozenset(n for n, c in _F.FEATURE_CONTRACT.items() if c["status"]
 SCHEMA_V2 = "ghost.behaviour.v2"
 
 
-def _v2_names():
+def _v2_module():
     path = os.path.join(_HERE, "features_v2.py")
     spec = importlib.util.spec_from_file_location("ghost_features_v2_fr", path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
-    return tuple(mod.NAMES)
+    return mod
 
 
-NAMES_V2 = _v2_names()
+_V2MOD = _v2_module()
+NAMES_V2 = tuple(_V2MOD.NAMES)
+SCHEMA_V3 = "ghost.behaviour.v3"
+NAMES_V3 = tuple(_V2MOD.NAMES_V3)
 # schema id -> (ordered names, names hash, names that can never be observed)
 SCHEMAS = {SCHEMA_ID: (NAMES, NAMES_SHA256, UNAVAILABLE),
-           SCHEMA_V2: (NAMES_V2, hashlib.sha256(",".join(NAMES_V2).encode()).hexdigest(), frozenset())}
+           SCHEMA_V2: (NAMES_V2, hashlib.sha256(",".join(NAMES_V2).encode()).hexdigest(), frozenset()),
+           SCHEMA_V3: (NAMES_V3, hashlib.sha256(",".join(NAMES_V3).encode()).hexdigest(), frozenset())}
 # observed by definition for a legacy record: everything the contract does not call unavailable
 LEGACY_MASK = tuple(n not in UNAVAILABLE for n in NAMES)
 
@@ -232,11 +236,20 @@ def writer_record(fv: dict, ts: float, sample_kind="observed", **ident) -> dict:
 
 def writer_record_v2(values: dict, observed: dict, ts: float, sample_kind="observed", quality=(), **ident) -> dict:
     """A v2 line from WindowV2.compute(): values and observed bits are taken as given (the extractor decided what was measured)."""
-    names = NAMES_V2
+    return _writer_record(SCHEMA_V2, values, observed, ts, sample_kind, quality, **ident)
+
+
+def writer_record_v3(values: dict, observed: dict, ts: float, sample_kind="observed", quality=(), **ident) -> dict:
+    """A v3 line (v2 plus net_gap_cv) from WindowV3.compute()."""
+    return _writer_record(SCHEMA_V3, values, observed, ts, sample_kind, quality, **ident)
+
+
+def _writer_record(sid, values, observed, ts, sample_kind, quality, **ident) -> dict:
+    names = SCHEMAS[sid][0]
     v = [float(values[n]) if observed.get(n) and _num_ok(values.get(n)) else 0.0 for n in names]
     obs = [bool(observed.get(n)) and _num_ok(values.get(n)) for n in names]
-    d = {"ts": round(ts, 2), "v": v, "record_schema_version": RECORD_VERSION, "feature_schema_id": SCHEMA_V2,
-         "names_sha256": SCHEMAS[SCHEMA_V2][1], "obs": obs, "sample_kind": sample_kind}
+    d = {"ts": round(ts, 2), "v": v, "record_schema_version": RECORD_VERSION, "feature_schema_id": sid,
+         "names_sha256": SCHEMAS[sid][1], "obs": obs, "sample_kind": sample_kind}
     if quality:
         d["quality"] = list(quality)
     d.update({k: str(x) for k, x in ident.items() if x})
