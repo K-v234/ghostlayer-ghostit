@@ -61,10 +61,13 @@ _V2MOD = _v2_module()
 NAMES_V2 = tuple(_V2MOD.NAMES)
 SCHEMA_V3 = "ghost.behaviour.v3"
 NAMES_V3 = tuple(_V2MOD.NAMES_V3)
+SCHEMA_V4 = "ghost.behaviour.v4"
+NAMES_V4 = tuple(_V2MOD.NAMES_V4)
 # schema id -> (ordered names, names hash, names that can never be observed)
 SCHEMAS = {SCHEMA_ID: (NAMES, NAMES_SHA256, UNAVAILABLE),
            SCHEMA_V2: (NAMES_V2, hashlib.sha256(",".join(NAMES_V2).encode()).hexdigest(), frozenset()),
-           SCHEMA_V3: (NAMES_V3, hashlib.sha256(",".join(NAMES_V3).encode()).hexdigest(), frozenset())}
+           SCHEMA_V3: (NAMES_V3, hashlib.sha256(",".join(NAMES_V3).encode()).hexdigest(), frozenset()),
+           SCHEMA_V4: (NAMES_V4, hashlib.sha256(",".join(NAMES_V4).encode()).hexdigest(), frozenset())}
 # observed by definition for a legacy record: everything the contract does not call unavailable
 LEGACY_MASK = tuple(n not in UNAVAILABLE for n in NAMES)
 
@@ -242,6 +245,11 @@ def writer_record_v2(values: dict, observed: dict, ts: float, sample_kind="obser
 def writer_record_v3(values: dict, observed: dict, ts: float, sample_kind="observed", quality=(), **ident) -> dict:
     """A v3 line (v2 plus net_gap_cv) from WindowV3.compute()."""
     return _writer_record(SCHEMA_V3, values, observed, ts, sample_kind, quality, **ident)
+
+
+def writer_record_v4(values: dict, observed: dict, ts: float, sample_kind="observed", quality=(), **ident) -> dict:
+    """A v4 line (v3 plus exec_chain_ct) from WindowV4.compute(). Offline lab data only; the live logger still writes v2."""
+    return _writer_record(SCHEMA_V4, values, observed, ts, sample_kind, quality, **ident)
 
 
 def _writer_record(sid, values, observed, ts, sample_kind, quality, **ident) -> dict:

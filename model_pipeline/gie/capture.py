@@ -107,10 +107,10 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=(), scope="
     per = {h: ps for h, ps in per.items() if ps}
     if scope not in ("host", "runner_tree"):
         raise CaptureError("scope must be host or runner_tree")
-    if schema not in ("v2", "v3"):
-        raise CaptureError("schema must be v2 or v3")
-    WindowCls = L.V2.WindowV3 if schema == "v3" else L.V2.WindowV2
-    write_rec = D.FR.writer_record_v3 if schema == "v3" else D.FR.writer_record_v2
+    if schema not in ("v2", "v3", "v4"):
+        raise CaptureError("schema must be v2, v3 or v4")
+    WindowCls = {"v2": L.V2.WindowV2, "v3": L.V2.WindowV3, "v4": L.V2.WindowV4}[schema]
+    write_rec = {"v2": D.FR.writer_record_v2, "v3": D.FR.writer_record_v3, "v4": D.FR.writer_record_v4}[schema]
     # runner_tree: only events of the process tree that the lab runner started count. On a machine that runs a whole platform the host-wide totals
     # (about 1,700 events/s on the lab VM) are far larger than a simulation's footprint, so a host-wide window cannot show it.
     root = {h: next((p["pid"] for p in ps if p.get("pid")), None) for h, ps in per.items()}
@@ -222,7 +222,7 @@ def build_dataset(out_dir, events_path, capture_path, dataset_id, version="1", *
         raise CaptureError("no labelled windows: nothing to write (%s)" % json.dumps(stats["dropped"]))
     man = D.write_dataset(
         out_dir, rows, dataset_id=dataset_id, version=version, source_kind="observed_lab", source="lab capture: " + os.path.basename(events_path) + " + " + os.path.basename(capture_path),
-        license="owner's own lab data", schema_id=("ghost.behaviour.v3" if kw.get("schema") == "v3" else "ghost.behaviour.v2"),
+        license="owner's own lab data", schema_id={"v3": "ghost.behaviour.v3", "v4": "ghost.behaviour.v4"}.get(kw.get("schema"), "ghost.behaviour.v2"),
         transformations=["agent events (deduplicated by event_uuid) -> %.0f s windows -> WindowV2.compute -> labelled from the operator's declared periods" % WINDOW_S,
                          "guard %.0f s after each run -> uncertain; undeclared time dropped" % GUARD_S],
         limitations=["only the scenarios and hosts that were run: say nothing about attack types or machines not in the catalogue",
@@ -238,7 +238,7 @@ if __name__ == "__main__":
     ap.add_argument("--events", required=True); ap.add_argument("--capture", required=True)
     ap.add_argument("--out", required=True); ap.add_argument("--id", required=True)
     ap.add_argument("--scope", default="host", choices=("host", "runner_tree"), help="runner_tree: only the process tree the lab runner started")
-    ap.add_argument("--schema", default="v2", choices=("v2", "v3"), help="v3 adds net_gap_cv (connection-timing regularity)")
+    ap.add_argument("--schema", default="v2", choices=("v2", "v3", "v4"), help="v3 adds net_gap_cv (connection-timing regularity); v4 adds exec_chain_ct (interpreter chain starting a downloader)")
     ap.add_argument("--exclude", default="", help="comma-separated scenario ids whose signal the agent could not see")
     a = ap.parse_args()
     try:

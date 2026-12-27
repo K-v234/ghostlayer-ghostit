@@ -27,6 +27,14 @@ NAMES = (
 )
 
 NAMES_V3 = NAMES + ("net_gap_cv",)
+NAMES_V4 = NAMES_V3 + ("exec_chain_ct",)
+SCHEMA_ID_V4 = "ghost.behaviour.v4"
+# exec_chain_ct: a downloader/network tool started from a chain of at least two interpreters or shells started inside the same window.
+# Lab capture 5: a count of program starts cannot tell a 3-exec "python -> bash -> curl" chain from a dev build that starts thousands of programs.
+_CH_SCRIPT = {"python", "python3", "perl", "ruby", "php", "lua", "node", "awk", "gawk", "bash", "sh", "dash", "zsh",
+              "powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe"}
+_CH_FETCH = {"curl", "wget", "nc", "ncat", "netcat", "socat", "curl.exe", "certutil.exe", "bitsadmin.exe"}
+CHAIN_MAX_HOPS = 6
 NET_GAP_MIN_CONNECTS = 5            # fewer distinct connection times than this cannot say anything about regularity
 NET_GAP_CV_CAP = 10.0
 
@@ -227,6 +235,40 @@ def _agent_seconds(e):
     return float(t) / 1e9 if t > 1e12 else float(t)
 
 
+def _base(x):
+    return (x or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+
+
+def exec_chain_count(execs):
+    """Number of fetch/network-tool starts (curl, wget, nc ...) in `execs` whose ancestry, walked through exec events of the same window by pid/ppid,
+    holds at least two script interpreters or shells. Events without both pid and ppid cannot be linked and add nothing. Bounded by CHAIN_MAX_HOPS."""
+    kind, parent = {}, {}
+    for x in execs:
+        pid = x.get("pid")
+        ppid = x.get("ppid", x.get("parent_pid", 0))
+        name = _base(x.get("exe") or x.get("path") or x.get("file") or "") or _base(x.get("comm") or "")
+        if not pid or not name:
+            continue
+        kind.setdefault(pid, set()).add("fetch" if name in _CH_FETCH else ("script" if name in _CH_SCRIPT else "other"))
+        if ppid:
+            parent.setdefault(pid, ppid)
+    n = 0
+    for pid, ks in kind.items():
+        if "fetch" not in ks:
+            continue
+        scripts, cur, seen = 0, parent.get(pid), {pid}
+        for _ in range(CHAIN_MAX_HOPS):
+            if not cur or cur in seen:
+                break
+            seen.add(cur)
+            if "script" in kind.get(cur, ()):
+                scripts += 1
+            cur = parent.get(cur)
+        if scripts >= 2:
+            n += 1
+    return n
+
+
 @dataclass
 class WindowV3(WindowV2):
     """v2 plus net_gap_cv: how irregular the gaps between connection times are (std/mean of the gaps, capped). A beacon on a timer is regular (low),
@@ -246,4 +288,16 @@ class WindowV3(WindowV2):
         else:
             v["net_gap_cv"] = 0.0
         o["net_gap_cv"] = ok
+        return v, o, q
+
+
+@dataclass
+class WindowV4(WindowV3):
+    """v3 plus exec_chain_ct (see exec_chain_count). Observed whenever the window's exec source is observed."""
+
+    def compute(self):
+        v, o, q = super().compute()
+        v, o = dict(v), dict(o)
+        v["exec_chain_ct"] = float(exec_chain_count(self.execs))
+        o["exec_chain_ct"] = bool(o.get("proc_spawn_rate"))
         return v, o, q
