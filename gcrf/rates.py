@@ -29,4 +29,5 @@ def fmt(k, n, what="cases"):
     if n <= 0:
         return "no %s yet" % what
     r = rate(k, n)
-    return "%d of %d %s (%.0f%%, 95%% interval %.0f-%.0f%%)" % (k, n, what, 100 * r["rate"], 100 * r["low"], 100 * r["high"])
+    d = "%.1f" if 100 * r["high"] < 10 else "%.0f"          # a small share must not print as "0-0%"
+    return ("%d of %d %s (" + d + "%%, 95%% interval " + d + "-" + d + "%%)") % (k, n, what, 100 * r["rate"], 100 * r["low"], 100 * r["high"])

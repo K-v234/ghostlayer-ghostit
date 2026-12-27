@@ -39,6 +39,13 @@ class Rates(unittest.TestCase):
         self.assertEqual(hi, 1.0)
 
 
+class SmallShare(unittest.TestCase):
+    def test_small_share_is_not_printed_as_zero(self):
+        t = rates.fmt(1, 1157, "incidents")
+        self.assertNotIn("0-0%", t); self.assertIn("0.1%", t)
+        self.assertIn("8%", rates.fmt(3, 40))            # larger shares keep whole numbers
+
+
 class NoBarePercentages(unittest.TestCase):
     # Operator-facing percent formats are allowed only here, each with the reason. Add a new one by using gcrf.rates.fmt instead.
     ALLOWED = {

@@ -74,3 +74,12 @@ def test_read_only():
     R.reflect(c, now=NOW, env={})
     assert not any(w in q.upper() for q in c.log for w in ("INSERT", "UPDATE", "DELETE", "ALTER"))
     R.text(R.reflect(c, now=NOW, env={}))
+
+
+def test_one_verdict_among_many_incidents_is_not_reported_as_none():
+    incs = [dict(incident_id="i%d" % i, tenant_id="t1", created_at=NOW - 3600, rules=[]) for i in range(400)]
+    rep = R.reflect(Cn([v(0, "true_positive", "a")], incs), now=NOW, env={})
+    assert rep["measure"]["coverage"]["with_verdict"] == 1
+    assert not any("none has a human verdict" in b for b in rep["blockers"])      # share rounds to 0.0 but one verdict exists
+    rep0 = R.reflect(Cn([], incs), now=NOW, env={})
+    assert any("none has a human verdict" in b for b in rep0["blockers"])
