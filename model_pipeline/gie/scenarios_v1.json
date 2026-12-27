@@ -594,6 +594,37 @@
      0.5
     ]
    }
+  },
+  {
+   "id": "sim_beacon_slow",
+   "label": "malicious",
+   "family": "c2_periodic",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "expected": "connections to one non-loopback address (this machine's own LAN address) every 5 s with up to 1 s of jitter, small payload, for minutes (harmless: both ends are this machine)",
+   "cleanup": "stop the beacon script",
+   "params": {
+    "exec": [
+     1,
+     0.5
+    ],
+    "connect": [
+     3,
+     1
+    ],
+    "write": [
+     1,
+     0.5
+    ],
+    "lolbin_frac": 0.0,
+    "write_ext": ".tmp",
+    "entropy": [
+     5.0,
+     0.5
+    ]
+   }
   }
  ]
 }
