@@ -3,7 +3,7 @@
 A per-window anomaly model cannot see a slow beacon (2 to 3 connections per 15 s window). The classic signal is longer: the SAME destination contacted again and
 again at near-constant intervals for minutes. For each (host, destination) the rule builds segments of consecutive connections whose gaps are all at most
 MAX_GAP_S, and flags a segment with at least MIN_CONNECTS connections whose gaps are regular (std/mean <= MAX_CV). Loopback and empty destinations are ignored;
-connections closer than DEDUP_S are one connection (a connect and its accept both report the same address).
+connections closer than DEDUP_S are one connection; the mean gap must be at least MIN_MEAN_GAP_S and the segment must last at least MIN_DURATION_S (fast bursts of page loads and downloads, and short bursts, are not beacons) (a connect and its accept both report the same address).
 
   python3 -m model_pipeline.gie.beacon_rule --events events_win.jsonl --capture capture_win.jsonl [--host win-test-01]
 
@@ -18,6 +18,8 @@ from collections import defaultdict
 MIN_CONNECTS = 8
 MAX_GAP_S = 30.0
 MAX_CV = 0.30
+MIN_MEAN_GAP_S = 2.0          # a timer, not a burst: page loads and downloads open connections every 0.5 to 1 s (capture history, 25 Dec)
+MIN_DURATION_S = 60.0         # "for minutes": a call-out that lasts under a minute is not a beacon
 DEDUP_S = 0.5
 
 
@@ -26,7 +28,7 @@ def is_local(dst):
     return (not d) or d.startswith("127.") or d in ("::1", "0.0.0.0", "localhost")
 
 
-def segments(times, min_connects=MIN_CONNECTS, max_gap=MAX_GAP_S, max_cv=MAX_CV, dedup=DEDUP_S):
+def segments(times, min_connects=MIN_CONNECTS, max_gap=MAX_GAP_S, max_cv=MAX_CV, dedup=DEDUP_S, min_mean_gap=MIN_MEAN_GAP_S, min_duration=MIN_DURATION_S):
     """times: seconds (any clock; only differences matter). -> [(start, end, n, mean_gap, cv)] for regular segments."""
     ts = []
     for t in sorted(times):
@@ -39,7 +41,7 @@ def segments(times, min_connects=MIN_CONNECTS, max_gap=MAX_GAP_S, max_cv=MAX_CV,
             gaps = [b - a for a, b in zip(cur, cur[1:])]
             m = sum(gaps) / len(gaps)
             cv = math.sqrt(sum((g - m) ** 2 for g in gaps) / len(gaps)) / m if m > 0 else 99.0
-            if cv <= max_cv:
+            if cv <= max_cv and m >= min_mean_gap and cur[-1] - cur[0] >= min_duration:
                 out.append((cur[0], cur[-1], len(cur), m, cv))
 
     for t in ts:
@@ -51,7 +53,7 @@ def segments(times, min_connects=MIN_CONNECTS, max_gap=MAX_GAP_S, max_cv=MAX_CV,
     return out
 
 
-def flagged_segments(events, host=None, min_connects=MIN_CONNECTS, max_gap=MAX_GAP_S, max_cv=MAX_CV):
+def flagged_segments(events, host=None, min_connects=MIN_CONNECTS, max_gap=MAX_GAP_S, max_cv=MAX_CV, min_mean_gap=MIN_MEAN_GAP_S, min_duration=MIN_DURATION_S):
     """events: dicts with type net_connect, destination in daddr/path/file, agent time in ts (ns or s) or ts_agent. -> {(host, dst): [segments with wall start/end]}"""
     by = defaultdict(list)
     for e in events:
@@ -76,7 +78,7 @@ def flagged_segments(events, host=None, min_connects=MIN_CONNECTS, max_gap=MAX_G
     for k, pts in by.items():
         pts.sort()
         offset = sum(w - a for a, w in pts) / len(pts)          # agent clock -> platform time, for placing a segment in a declared run
-        segs = [(s + offset, e + offset, n, m, cv) for s, e, n, m, cv in segments([a for a, _ in pts], min_connects, max_gap, max_cv)]
+        segs = [(s + offset, e + offset, n, m, cv) for s, e, n, m, cv in segments([a for a, _ in pts], min_connects, max_gap, max_cv, DEDUP_S, min_mean_gap, min_duration)]
         if segs:
             res[k] = segs
     return res
@@ -144,8 +146,10 @@ def main(argv=None):
     ap.add_argument("--min-connects", type=int, default=MIN_CONNECTS)
     ap.add_argument("--max-gap", type=float, default=MAX_GAP_S)
     ap.add_argument("--max-cv", type=float, default=MAX_CV)
+    ap.add_argument("--min-mean-gap", type=float, default=MIN_MEAN_GAP_S)
+    ap.add_argument("--min-duration", type=float, default=MIN_DURATION_S)
     a = ap.parse_args(argv)
-    print(evaluate(a.events, a.capture, a.host, a.list or not a.capture, min_connects=a.min_connects, max_gap=a.max_gap, max_cv=a.max_cv))
+    print(evaluate(a.events, a.capture, a.host, a.list or not a.capture, min_connects=a.min_connects, max_gap=a.max_gap, max_cv=a.max_cv, min_mean_gap=a.min_mean_gap, min_duration=a.min_duration))
 
 
 if __name__ == "__main__":

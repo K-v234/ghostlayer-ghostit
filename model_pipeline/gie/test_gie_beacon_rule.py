@@ -13,12 +13,12 @@ def ev(t, dst, host="h", **kw):
 
 class T(unittest.TestCase):
     def test_regular_calls_to_one_address_are_flagged(self):
-        s = R.segments([k * 5.0 for k in range(12)])
-        self.assertEqual(len(s), 1); self.assertEqual(s[0][2], 12); self.assertAlmostEqual(s[0][3], 5.0); self.assertLess(s[0][4], 1e-9)
+        s = R.segments([k * 5.0 for k in range(14)])
+        self.assertEqual(len(s), 1); self.assertEqual(s[0][2], 14); self.assertAlmostEqual(s[0][3], 5.0); self.assertLess(s[0][4], 1e-9)
 
     def test_jitter_is_tolerated_but_bursty_traffic_is_not(self):
         jitter = [0.0, 5.4, 10.1, 15.9, 20.3, 25.8, 30.2, 35.5, 40.9, 45.1]
-        self.assertEqual(len(R.segments(jitter)), 1)
+        self.assertEqual(len(R.segments(jitter + [x + 45 for x in jitter])), 1)
         bursty = [0, 0.7, 1.2, 9.0, 9.4, 21.0, 21.5, 22.0, 27.0, 28.0]
         self.assertEqual(R.segments(bursty), [])
 
@@ -27,14 +27,14 @@ class T(unittest.TestCase):
         self.assertEqual(R.segments([k * 60.0 for k in range(20)]), [])           # gaps above 30 s never join
 
     def test_a_connect_and_its_accept_count_once(self):
-        two = sorted([k * 5.0 for k in range(10)] + [k * 5.0 + 0.1 for k in range(10)])
+        two = sorted([k * 5.0 for k in range(14)] + [k * 5.0 + 0.1 for k in range(14)])
         s = R.segments(two)
-        self.assertEqual(s[0][2], 10)
+        self.assertEqual(s[0][2], 14)
 
     def test_loopback_and_empty_destinations_are_ignored(self):
         evs = [ev(k * 5.0, "127.0.0.1") for k in range(12)] + [ev(k * 5.0, "") for k in range(12)]
         self.assertEqual(R.flagged_segments(evs), {})
-        evs = [ev(k * 5.0, "10.1.2.3") for k in range(12)]
+        evs = [ev(k * 5.0, "10.1.2.3") for k in range(14)]
         self.assertEqual(list(R.flagged_segments(evs)), [("h", "10.1.2.3")])
 
     def test_evaluate_counts_flagged_runs_per_scenario(self):
@@ -57,6 +57,11 @@ class T(unittest.TestCase):
         self.assertIn("total (whole capture, inside or outside declared runs): 0", R.evaluate(ep, None, None, True))
         out = R.evaluate(ep, None, None, True, max_gap=60.0)
         self.assertIn("10.1.2.x", out); self.assertIn("40.0", out)
+
+    def test_fast_bursts_and_short_bursts_are_not_beacons(self):
+        self.assertEqual(R.segments([k * 0.6 for k in range(60)]), [])          # a page load: 0.6 s apart
+        self.assertEqual(R.segments([k * 5.0 for k in range(10)]), [])          # regular but only 45 s long
+        self.assertEqual(len(R.segments([k * 5.0 for k in range(14)])), 1)      # 65 s long: flagged
 
 
 if __name__ == "__main__":
