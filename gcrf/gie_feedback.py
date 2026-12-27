@@ -23,6 +23,9 @@ def rows(c, tenant):
         r = dict(r)
         r["evidence"] = r.pop("verdict_note") or ""        # the analyst's note is the stored evidence
         r["verdict_at"] = str(r["verdict_at"])
+        conf = [x["confirmed_by"] for x in c.execute("SELECT confirmed_by FROM incident_verdict_confirmations WHERE tenant_id = %s AND incident_id = %s",
+                                                     (tenant, r["incident_id"])).fetchall()]
+        r["confirmed_by"] = [x for x in conf if x and x != r.get("verdict_by")]       # another person than the one who judged
         out.append(r)
     return out
 

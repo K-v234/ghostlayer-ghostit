@@ -2,10 +2,17 @@ import os, sys, unittest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 from model_pipeline.gie import feedback as F
 
-def v(i, verdict="true_positive", tenant="t1", by="a", ev="e", host="h"):
-    return dict(incident_id="i%d" % i, tenant_id=tenant, host=host, verdict=verdict, verdict_by=by, evidence=ev, verdict_at="2026-12-%02d" % (1 + i % 20))
+def v(i, verdict="true_positive", tenant="t1", by="a", ev="e", host="h", conf=None):
+    if conf is None and verdict in ("false_positive", "benign_admin_activity"):
+        conf = ["zz" if by != "zz" else "yy"]            # a benign verdict is only a label with a second person's confirmation
+    return dict(confirmed_by=conf or [], incident_id="i%d" % i, tenant_id=tenant, host=host, verdict=verdict, verdict_by=by, evidence=ev, verdict_at="2026-12-%02d" % (1 + i % 20))
 
 class T(unittest.TestCase):
+    def test_benign_needs_a_second_person(self):
+        out, rep = F.reviewed_labels([v(1, "false_positive", conf=[]), v(2, "false_positive", conf=["a"]), v(3, "benign_admin_activity", conf=["b"]), v(4, "true_positive")], "t1")
+        self.assertEqual(sorted(o["incident_id"] for o in out), ["i3", "i4"]); self.assertEqual(rep["unconfirmed_benign"], 2)   # self-confirmation (i2, by a) does not count
+        out, rep = F.reviewed_labels([v(1, "false_positive", conf=[])], "t1", require_benign_confirmation=False); self.assertEqual(len(out), 1)
+
     def test_only_reviewed_and_tenant_scoped(self):
         vs = [v(1), v(2, tenant="t2"), v(3, "uncertain"), v(4, by=""), v(5, ev=""), v(6, "false_positive"), v(7, "benign_admin_activity", by="b")]
         out, rep = F.reviewed_labels(vs, "t1")

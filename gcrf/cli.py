@@ -37,6 +37,7 @@ def main(argv=None):
     ex_ = sub.add_parser("explain"); ex_.add_argument("tenant"); ex_.add_argument("incident_id")
     ih = sub.add_parser("isolation-history"); ih.add_argument("tenant", nargs="?", default=None)
     ev = sub.add_parser("incident-verdict"); ev.add_argument("tenant"); ev.add_argument("incident_id"); ev.add_argument("who"); ev.add_argument("verdict"); ev.add_argument("note", nargs="?", default="")
+    ec = sub.add_parser("incident-confirm"); ec.add_argument("tenant"); ec.add_argument("incident_id"); ec.add_argument("who"); ec.add_argument("note", nargs="?", default="")
     lm = sub.add_parser("learn-measure"); lm.add_argument("--policy", default=""); lm.add_argument("--days", type=int, default=14)
     sub.add_parser("learn-report")
     pv = sub.add_parser("preview"); pv.add_argument("recovery_id")
@@ -132,6 +133,15 @@ def main(argv=None):
                 with ghostit_db.connect() as cn:
                     IV.set_verdict(cn, args.tenant, args.incident_id, args.who, args.verdict, args.note)
                 print("verdict recorded")
+            except IV.VerdictError as e:
+                sys.exit("refused: %s" % e)
+        elif args.cmd == "incident-confirm":
+            import ghostit_db
+            from . import incident_verdicts as IV
+            try:
+                with ghostit_db.connect() as cn:
+                    IV.confirm(cn, args.tenant, args.incident_id, args.who, args.note)
+                print("confirmation recorded")
             except IV.VerdictError as e:
                 sys.exit("refused: %s" % e)
         elif args.cmd == "learn-measure":

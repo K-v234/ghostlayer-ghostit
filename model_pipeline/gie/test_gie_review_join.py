@@ -9,7 +9,7 @@ FV = {n: float(i) for i, n in enumerate(NAMES)}
 T0 = 1_800_000_000.0
 
 def verdict(i, v="false_positive", tenant="t1", by="a", host="m1"):
-    return dict(incident_id="i%d" % i, tenant_id=tenant, host=host, verdict=v, verdict_by=by, evidence="checked", verdict_at="2026-12-27")
+    return dict(incident_id="i%d" % i, tenant_id=tenant, host=host, verdict=v, verdict_by=by, evidence="checked", verdict_at="2026-12-27", confirmed_by=["c"])
 
 def alert(i, entity="t1:m1:python3:0", t=T0 + 0.3):
     return {"incident_id": "i%d" % i, "comm": "behavioral-ai:" + entity, "ts": t}
