@@ -214,6 +214,16 @@ class TestExplainPersistence(unittest.TestCase):
         fb, nb, dm, nm, delay = X.run_level(rows, fl)
         self.assertEqual((fb, nb, dm, nm, delay), (0, 1, 1, 1, 2.0))
 
+    def test_tuned_threshold_ignores_one_odd_benign_window(self):
+        from model_pipeline.gie import explain as X
+        import numpy as np
+        rows = [self.R("a", t, "benign") for t in range(10)]
+        sc = np.array([1.0, 1, 1, 1, 50.0, 1, 1, 1, 1, 1])                     # one huge blip
+        self.assertEqual(float(X.persistent_scores(rows, sc, 1, 1).max()), 50.0)  # single-window rule: the blip is the maximum
+        self.assertEqual(float(X.persistent_scores(rows, sc, 2, 3).max()), 1.0)   # 2-of-3: a lone blip never counts
+        sc2 = np.array([1.0, 1, 1, 1, 50.0, 40.0, 1, 1, 1, 1])                 # two in a row do
+        self.assertEqual(float(X.persistent_scores(rows, sc2, 2, 3).max()), 40.0)
+
     def test_explain_runs_on_a_dataset_and_reports_the_rules(self):
         from model_pipeline.gie import explain as X
         d = tempfile.mkdtemp()
