@@ -90,7 +90,7 @@ def reflect(cn, now=None, env=None, window_days=14):
     rep["retrain"] = _g._fb().retrain_trigger({"new_reviewed_labels": new_reviewed}, now, schedule_days=sched, min_new_reviewed=minnew, min_gap_days=gap)
     if rep["retrain"].get("blocked"):
         rep["blockers"].append("retrain policy not set by the owner: " + "; ".join(rep["retrain"]["reasons"]))
-    if cov.get("incidents") and (cov.get("share") or 0) == 0:
+    if cov.get("incidents") and not cov.get("with_verdict"):
         rep["blockers"].append("incidents exist but none has a human verdict in the last %d days" % cov["window_days"])
     return rep
 
