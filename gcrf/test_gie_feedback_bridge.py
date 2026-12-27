@@ -20,3 +20,15 @@ def test_report_counts_and_isolates_tenants():
 def test_new_verdicts_are_valid_and_old_consumers_unchanged():
     assert {"benign_admin_activity", "needs_more_evidence", "duplicate"} <= set(IV.VERDICTS)
     assert IV.label_row  # suppression loop still filters to true_positive/false_positive in learning_rows
+
+
+def test_alerts_query_is_tenant_scoped_and_read_only():
+    seen = []
+    class C2:
+        def execute(self, q, a=()): seen.append((q, a)); return self
+        def fetchall(self): return [{"incident_id": "i1", "comm": "behavioral-ai:t1:m1:python3:0", "ts": 1}]
+    out = GF.alerts(C2(), "t1")
+    assert out == [{"incident_id": "i1", "comm": "behavioral-ai:t1:m1:python3:0", "ts": 1}]
+    q, a = seen[0]
+    assert q.lstrip().upper().startswith("SELECT") and "WHERE tenant_id = %s" in q and a == ("t1", "t1")
+    assert not any(w in q.upper() for w in ("INSERT", "UPDATE", "DELETE"))

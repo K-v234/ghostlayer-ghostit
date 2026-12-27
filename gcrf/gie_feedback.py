@@ -27,9 +27,16 @@ def rows(c, tenant):
     return out
 
 
+def alerts(c, tenant):
+    """The alerts behind this tenant's reviewed incidents ({incident_id, comm, ts}), read-only. model_pipeline/gie/review_join.py uses them (comm is
+    "behavioral-ai:<entity>" for the behavioural engine) to find the feature window each verdict is about in the review log (GHOST_REVIEW_LOG)."""
+    return [dict(r) for r in c.execute("SELECT incident_id, comm, ts FROM alerts WHERE tenant_id = %s AND incident_id IN (SELECT incident_id FROM incident_verdicts WHERE tenant_id = %s)",
+                                       (tenant, tenant)).fetchall()]
+
+
 def report(c, tenant):
     accepted, rep = _fb().reviewed_labels(rows(c, tenant), tenant)
     rep["tenant_id"] = tenant
     rep["labels"] = {"malicious": sum(1 for a in accepted if a["label"] == "malicious"), "benign": sum(1 for a in accepted if a["label"] == "benign")}
-    rep["note"] = "read-only report; feature windows are not stored per incident yet, so no dataset can be built from these verdicts"
+    rep["note"] = "read-only report; a dataset can be built only for incidents whose windows are in the review log (GHOST_REVIEW_LOG on detection, then model_pipeline/gie/review_join.py); verdicts older than that log have no window"
     return rep
