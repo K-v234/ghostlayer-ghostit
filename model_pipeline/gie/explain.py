@@ -35,6 +35,23 @@ def persistent_flags(rows, raw, k, n):
     return out
 
 
+def persistent_scores(rows, scores, k, n):
+    """Score of window i = the k-th largest of the last n scores in the same run (fewer than k windows seen so far -> 0). 'score > T' is then exactly 'at least k of the last n windows scored above T',
+    so a threshold tuned on THESE scores is tuned on the rule that is used for alerting: one odd benign window cannot set it."""
+    out = np.zeros(len(rows))
+    by_run = {}
+    for i, r in enumerate(rows):
+        by_run.setdefault(run_key(r), []).append(i)
+    for idx in by_run.values():
+        idx.sort(key=lambda i: rows[i].record.ts)
+        hist = []
+        for i in idx:
+            hist.append(float(scores[i]))
+            hist = hist[-n:]
+            out[i] = sorted(hist, reverse=True)[k - 1] if len(hist) >= k else 0.0
+    return out
+
+
 def run_level(rows, flagged):
     """-> (benign runs with any alert, benign runs, malicious runs detected, malicious runs, median seconds to first alert in detected malicious runs)."""
     runs = {}
@@ -107,6 +124,14 @@ def explain(dataset_dir, holdout=(), seed=7, quantiles=(0.99, 0.95), rules=((1, 
                 fb, nb, dm, nm, dly = run_level(sub, fl)
                 out.append("  quantile %.2f, %d of last %d: window FP %d/%d | benign runs alerted %d/%d | malicious runs detected %d/%d | delay %s"
                            % (q, k, n, int((fl & (y == 0)).sum()), int((y == 0).sum()), fb, nb, dm, nm, dly))
+        out.append("  -- threshold tuned on the same k-of-n rule (benign validation only; a single odd window cannot set it):")
+        for q in quantiles:
+            for k, n in rules:
+                thr = float(np.quantile(persistent_scores(bval, sv, k, n), q))
+                fl = persistent_scores(sub, s, k, n) > thr
+                fb, nb, dm, nm, dly = run_level(sub, fl)
+                out.append("  quantile %.2f, %d of last %d, threshold %.3f: window FP %d/%d | benign runs alerted %d/%d | malicious runs detected %d/%d | delay %s"
+                           % (q, k, n, thr, int((fl & (y == 0)).sum()), int((y == 0).sum()), fb, nb, dm, nm, dly))
     return "\n".join(out)
 
 
