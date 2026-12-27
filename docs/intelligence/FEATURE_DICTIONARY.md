@@ -53,7 +53,7 @@ Dropped in v2: `active_hours_deviation`, `session_duration_z` (constant 0.0 in v
 
 ## v3 `ghost.behaviour.v3` (offline only: v2 plus `net_gap_cv`, 17 features)
 
-`net_gap_cv` = standard deviation / mean of the gaps between connection times inside one 15 s window (capped at 10). A timer-driven beacon is regular (low); a person browsing is bursty (high). Observed only when connection events carry the agent's own time (`ts_agent` in the dataset builder), at least 5 distinct connection times exist and the window lost no events; otherwise unobserved (not 0). Lab capture 3 (5 runs, host-wide, harmless simulation): beacon 0.32 and 0.67, browse 1.1 to 1.4. NOT wired to live scoring; datasets opt in with `capture --schema v3`. The Linux `ts` is a boot-relative clock: only differences are used, so it works there too.
+`net_gap_cv` = standard deviation / mean of the gaps between connection times inside one 15 s window (capped at 10). A timer-driven beacon is regular (low); a person browsing is bursty (high). Observed only when connection events carry the agent's own time (`ts_agent` in the dataset builder), at least 5 distinct connection times exist and the window lost no events; otherwise unobserved (not 0). Lab capture 3 result: NO measurable benefit. Per 15 s window the beacon (median 0.37) overlaps ordinary benign workloads (medians 0.62 to 0.91); only browse-style traffic (1.24) is clearly higher. Kept as an experimental offline feature. NOT wired to live scoring; datasets opt in with `capture --schema v3`. The Linux `ts` is a boot-relative clock: only differences are used, so it works there too.
 
 ## Event mapping and quality
 
