@@ -49,6 +49,15 @@ class T(unittest.TestCase):
         out = R.evaluate(ep, cp)
         self.assertIn("sim_beacon_slow | 1/1", out); self.assertIn("benign_browse | 0/1", out)
 
+    def test_without_declared_runs_it_lists_segments_and_limits_can_be_changed(self):
+        d = tempfile.mkdtemp(); ep = os.path.join(d, "e.jsonl")
+        evs = [ev(k * 40.0, "10.1.2.3") for k in range(12)]                    # a slow beacon: 40 s apart
+        with open(ep, "w") as f:
+            f.write("\n".join(json.dumps(e) for e in evs))
+        self.assertIn("total (whole capture, inside or outside declared runs): 0", R.evaluate(ep, None, None, True))
+        out = R.evaluate(ep, None, None, True, max_gap=60.0)
+        self.assertIn("10.1.2.x", out); self.assertIn("40.0", out)
+
 
 if __name__ == "__main__":
     unittest.main()

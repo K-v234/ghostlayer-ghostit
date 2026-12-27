@@ -51,7 +51,7 @@ def segments(times, min_connects=MIN_CONNECTS, max_gap=MAX_GAP_S, max_cv=MAX_CV,
     return out
 
 
-def flagged_segments(events, host=None):
+def flagged_segments(events, host=None, min_connects=MIN_CONNECTS, max_gap=MAX_GAP_S, max_cv=MAX_CV):
     """events: dicts with type net_connect, destination in daddr/path/file, agent time in ts (ns or s) or ts_agent. -> {(host, dst): [segments with wall start/end]}"""
     by = defaultdict(list)
     for e in events:
@@ -76,7 +76,7 @@ def flagged_segments(events, host=None):
     for k, pts in by.items():
         pts.sort()
         offset = sum(w - a for a, w in pts) / len(pts)          # agent clock -> platform time, for placing a segment in a declared run
-        segs = [(s + offset, e + offset, n, m, cv) for s, e, n, m, cv in segments([a for a, _ in pts])]
+        segs = [(s + offset, e + offset, n, m, cv) for s, e, n, m, cv in segments([a for a, _ in pts], min_connects, max_gap, max_cv)]
         if segs:
             res[k] = segs
     return res
@@ -87,19 +87,20 @@ def short(dst):
     return ".".join(p[:3] + ["x"]) if len(p) == 4 else dst[:12]
 
 
-def evaluate(events_path, capture_path, host=None):
+def evaluate(events_path, capture_path=None, host=None, list_all=False, **limits):
     events = []
     with open(events_path, encoding="utf-8") as fh:
         for line in fh:
             if line.strip():
                 events.append(json.loads(line))
     runs = {}
-    with open(capture_path, encoding="utf-8") as fh:
-        for line in fh:
-            r = json.loads(line) if line.strip() else {}
-            if r.get("run_id") and (host is None or r.get("host") == host):
-                runs.setdefault(r["run_id"], {"scenario": r.get("scenario_id")})[r["kind"]] = r["t"]
-    flagged = flagged_segments(events, host)
+    if capture_path:
+        with open(capture_path, encoding="utf-8") as fh:
+            for line in fh:
+                r = json.loads(line) if line.strip() else {}
+                if r.get("run_id") and (host is None or r.get("host") == host):
+                    runs.setdefault(r["run_id"], {"scenario": r.get("scenario_id")})[r["kind"]] = r["t"]
+    flagged = flagged_segments(events, host, **limits)
     per = defaultdict(lambda: [0, 0])
     notes = defaultdict(lambda: defaultdict(list))
     for rid, r in runs.items():
@@ -122,6 +123,13 @@ def evaluate(events_path, capture_path, host=None):
         for sc, d in sorted(benign.items()):
             for dst, why in sorted(d.items()):
                 lines.append("  %s | %s | %s" % (sc, dst, why[0]))
+    if list_all:
+        import datetime
+        tz = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+        lines.append("every flagged segment: destination (shortened) | start (IST) | connections | mean gap s | cv")
+        rows = sorted(((s[0], k[1], s) for k, ss in flagged.items() for s in ss))
+        for _, d, s_ in rows:
+            lines.append("  %s | %s | %d | %.1f | %.2f" % (short(d), datetime.datetime.fromtimestamp(s_[0], tz).strftime("%d %H:%M"), s_[2], s_[3], s_[4]))
     out_n = sum(len(v) for v in flagged.values())
     lines.append("segments flagged in total (whole capture, inside or outside declared runs): %d" % out_n)
     return "\n".join(lines)
@@ -130,10 +138,14 @@ def evaluate(events_path, capture_path, host=None):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--events", required=True)
-    ap.add_argument("--capture", required=True)
+    ap.add_argument("--capture", default=None, help="optional: declared runs; without it only the flagged segments are listed")
     ap.add_argument("--host", default=None)
+    ap.add_argument("--list", action="store_true", help="list every flagged segment")
+    ap.add_argument("--min-connects", type=int, default=MIN_CONNECTS)
+    ap.add_argument("--max-gap", type=float, default=MAX_GAP_S)
+    ap.add_argument("--max-cv", type=float, default=MAX_CV)
     a = ap.parse_args(argv)
-    print(evaluate(a.events, a.capture, a.host))
+    print(evaluate(a.events, a.capture, a.host, a.list or not a.capture, min_connects=a.min_connects, max_gap=a.max_gap, max_cv=a.max_cv))
 
 
 if __name__ == "__main__":
