@@ -79,7 +79,7 @@ def convert(r, host=""):
         e.update(file=f.get("DestinationIp") or "", daddr=f.get("DestinationIp") or "")
     else:
         e.update(path=f.get("TargetFilename") or "")
-    e["event_uuid"] = hashlib.sha1(json.dumps(r, sort_keys=True).encode()).hexdigest()[:24]
+    e["event_uuid"] = hashlib.sha256(json.dumps(r, sort_keys=True).encode()).hexdigest()[:24]
     return e
 
 
