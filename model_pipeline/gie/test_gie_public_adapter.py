@@ -73,5 +73,46 @@ class Adapter(unittest.TestCase):
         with self.assertRaises(A.AdapterError): A.adapt([self.p("a.jsonl")], self.p("i.json"), self.p("o"))
 
 
+NS = "http://schemas.microsoft.com/win/2004/08/events/event"
+
+
+def xml_event(eid, t, data):
+    d = "".join("<Data Name='%s'>%s</Data>" % (k, v) for k, v in data.items())
+    return ("<Event xmlns='%s'><System><Provider Name='Microsoft-Windows-Sysmon'/><EventID>%d</EventID><TimeCreated SystemTime='%s'/>"
+            "<Computer>h</Computer></System><EventData>%s</EventData></Event>" % (NS, eid, t, d))
+
+
+class AtlasXml(unittest.TestCase):
+    """Shape written from the first lines of a real ATLASv2 Sysmon file (namespaced <Events>, 7-digit SystemTime); not real data."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        for kind, name, n in (("benign", "sysmon-h1-benign-1", 40), ("attack", "sysmon-h1-s1", 40)):
+            dd = os.path.join(self.d, "data", kind, "h1", "sysmon"); os.makedirs(dd)
+            ev = []
+            for i in range(n):
+                t = "2022-07-%02dT13:%02d:%02d.4905237Z" % (19 if kind == "benign" else 20, i // 60, i % 60)
+                ev.append(xml_event(1, t, {"Image": "C:\\Windows\\cmd.exe", "ProcessId": 10 + i, "ParentProcessId": 4, "CommandLine": "cmd"}))
+                ev.append(xml_event(3, t, {"Image": "C:\\x\\y.exe", "ProcessId": 10 + i, "DestinationIp": "10.0.0.%d" % (i % 5)}))
+            ev.reverse()                                        # out of order on purpose: the adapter must sort
+            open(os.path.join(dd, name + ".xml"), "w").write("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Events>" + "".join(ev) + "</Events>")
+
+    def test_reads_xml_sorts_and_labels_by_file(self):
+        out = os.path.join(self.d, "out")
+        st = A.adapt_atlas(self.d, out)
+        self.assertEqual((st["files"], st["runs"], st["events"]), (2, 2, 160))
+        walls = [json.loads(l)["wall"] for l in open(os.path.join(out, "events.jsonl"))]
+        self.assertEqual(walls, sorted(walls))
+        cat = json.load(open(os.path.join(out, "catalogue.json")))
+        self.assertEqual({x["id"] for x in cat["scenarios"]}, {"public_benign", "public_attack_atlas_s1"})
+        man, cst = C.build_dataset(os.path.join(self.d, "ds"), os.path.join(out, "events.jsonl"), os.path.join(out, "capture.jsonl"), "atlas-fx",
+                                   source_kind="public", license_text="fixture", catalogue=cat, scope="host")
+        self.assertEqual(man["source_kind"], "public")
+        self.assertGreater(man["counts"]["label"].get("benign", 0), 0); self.assertGreater(man["counts"]["label"].get("malicious", 0), 0)
+
+    def test_seven_digit_seconds(self):
+        self.assertAlmostEqual(A._t("2022-07-19T13:35:46.490523700Z") % 1, 0.490523, places=5)
+
+
 if __name__ == "__main__":
     unittest.main()

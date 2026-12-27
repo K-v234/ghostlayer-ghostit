@@ -16,3 +16,8 @@ Why: our numbers so far come from our own harmless simulations. A public dataset
 
 ## What you may conclude
 Detection and false-alarm numbers on that dataset, per attack family, with the benchmark's intervals. Not production accuracy: different OS, different telemetry source, labels come from interval boundaries (background activity inside an attack window is labelled malicious). Features that the Sysmon mapping cannot supply (byte counts, entropy, auth failures) stay unobserved, not zero.
+
+## ATLASv2 (XML) shortcut
+The ATLASv2 archive holds Sysmon as XML: `data/{benign,attack}/{h1,h2}/sysmon/*.xml`, one file per benign day and per attack scenario (s1-s4 on h1, m1-m6 on both hosts). Extract only the `sysmon` folders, then:
+`python3 -m model_pipeline.gie.public_adapter --atlas <root holding data/> --out OUT` and continue from step 4 above (`--source-kind public --license "<licence text>"`).
+Each file is one run, labelled from its folder and name (no hand-written times). Attack files also contain the user's background activity, so malicious labels are coarse. Check the dataset's licence before use (not verified).
