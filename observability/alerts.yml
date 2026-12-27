@@ -29,3 +29,11 @@ groups:
         for: 1m
         labels: {severity: critical}
         annotations: {summary: "broker metrics down", runbook: "docs/runbooks/pipeline-health.md"}
+  - name: ghostit-organism
+    rules:
+      # Fires only where the reflection timer has run at least once (the metric exists); a deployment that never switched it on stays quiet.
+      - alert: OrganismNotReflecting
+        expr: time() - ghostit_reflect_last_run_timestamp_seconds > 86400
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "the reflection cycle (read-only look at the learning loop) has not completed for over a day", runbook: "docs/runbooks/reflection-cycle.md"}

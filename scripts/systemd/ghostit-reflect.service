@@ -1,0 +1,10 @@
+[Unit]
+Description=Ghost IT reflection cycle: read-only look at the learning loop (off unless /etc/ghostit/reflect.env exists)
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/etc/ghostit/reflect.env
+
+[Service]
+Type=oneshot
+ExecStart=/opt/ghostit/scripts/reflect.sh
+TimeoutStartSec=300
