@@ -122,34 +122,56 @@ def _file_events(path, host, stats):
     return evs
 
 
-def adapt_atlas(root, out_dir):
-    """ATLASv2 layout: <root>/data/{benign,attack}/{h1,h2}/sysmon/*.xml. Each benign file is a benign run, each attack file (s1..s4, m1..m6) one run of
-    that scenario, both spanning the file's first to last event. Attack files also hold the user's normal background activity, so the malicious label
-    is coarse: it says 'an attack was running', not 'this event is malicious'."""
+def adapt_atlas(root, out_dir, max_attack_min=60):
+    """ATLASv2 layout: <root>/data/{benign,attack}/{h1,h2}/sysmon/*.xml.
+    Benign files are CUMULATIVE (benign-N holds days 1..N) and on h2 the last one runs into the attack day, so per host the benign events are merged, de-duplicated,
+    cut at that host's first attack file and split into one run per UTC day. Each attack file (s1..s4, m1..m6) is one run spanning its first to last event;
+    runs longer than max_attack_min are skipped (a long span is mostly background activity and would label it malicious). Attack files also hold the user's
+    background activity, so the malicious label is coarse: it says 'an attack was running', not 'this event is malicious'."""
     import glob
     os.makedirs(out_dir, exist_ok=True)
-    stats = {"events": 0, "skipped_event_ids": 0, "bad_lines": 0, "runs": 0, "files": 0}
+    stats = {"events": 0, "skipped_event_ids": 0, "bad_lines": 0, "runs": 0, "files": 0, "attack_files_skipped_too_long": 0, "benign_events_after_first_attack_cut": 0}
     scen = {"public_benign": _catalogue_entry("public_benign", "benign", "public_benign", None)}
-    cap, streams = [], []
-    for kind in ("benign", "attack"):
-        for path in sorted(glob.glob(os.path.join(root, "data", kind, "h*", "sysmon", "*.xml"))):
-            host = path.replace("\\", "/").split("/")[-3]
-            name = os.path.basename(path)[:-4]
-            evs = _file_events(path, host, stats)
-            if not evs:
-                continue
+    cap, streams, attack_start, benign = [], [], {}, {}
+    atk = []
+    for path in sorted(glob.glob(os.path.join(root, "data", "attack", "h*", "sysmon", "*.xml"))):
+        host = path.replace("\\", "/").split("/")[-3]
+        evs = _file_events(path, host, stats)
+        if evs:
             stats["files"] += 1
-            stats["runs"] += 1
-            if kind == "benign":
-                sid = "public_benign"
-            else:
-                label = name.rsplit("-", 1)[-1]
-                sid = "public_attack_atlas_" + label
-                scen[sid] = _catalogue_entry(sid, "malicious", "atlas_" + label, None)
-            rid = "%s#%s#%s" % (sid, host, name)
-            cap += [dict(kind="run_start", host=host, t=evs[0]["wall"], scenario_id=sid, run_id=rid, platform="windows", operator="public-dataset"),
+            atk.append((host, os.path.basename(path)[:-4], evs))
+            attack_start[host] = min(attack_start.get(host, 1e18), evs[0]["wall"])
+    for path in sorted(glob.glob(os.path.join(root, "data", "benign", "h*", "sysmon", "*.xml"))):
+        host = path.replace("\\", "/").split("/")[-3]
+        stats["files"] += 1
+        for e in _file_events(path, host, stats):
+            benign.setdefault(host, {})[e["event_uuid"]] = e
+    for host, d in sorted(benign.items()):
+        days = {}
+        for e in d.values():
+            if e["wall"] >= attack_start.get(host, 1e18):
+                stats["benign_events_after_first_attack_cut"] += 1
+                continue
+            days.setdefault(int(e["wall"] // 86400), []).append(e)
+        for day, evs in sorted(days.items()):
+            evs.sort(key=lambda e: (e["wall"], e["event_uuid"]))
+            rid = "public_benign#%s#day%d" % (host, day)
+            cap += [dict(kind="run_start", host=host, t=evs[0]["wall"], scenario_id="public_benign", run_id=rid, platform="windows", operator="public-dataset"),
                     dict(kind="run_end", host=host, t=evs[-1]["wall"], run_id=rid)]
             streams.append(iter([(e["wall"], e["event_uuid"], e) for e in evs]))
+            stats["runs"] += 1
+    for host, name, evs in atk:
+        if (evs[-1]["wall"] - evs[0]["wall"]) / 60.0 > max_attack_min:
+            stats["attack_files_skipped_too_long"] += 1
+            continue
+        label = name.rsplit("-", 1)[-1]
+        sid = "public_attack_atlas_" + label
+        scen[sid] = _catalogue_entry(sid, "malicious", "atlas_" + label, None)
+        rid = "%s#%s#%s" % (sid, host, name)
+        cap += [dict(kind="run_start", host=host, t=evs[0]["wall"], scenario_id=sid, run_id=rid, platform="windows", operator="public-dataset"),
+                dict(kind="run_end", host=host, t=evs[-1]["wall"], run_id=rid)]
+        streams.append(iter([(e["wall"], e["event_uuid"], e) for e in evs]))
+        stats["runs"] += 1
     with open(os.path.join(out_dir, "events.jsonl"), "w", encoding="utf-8") as fh:
         for _, _, e in heapq.merge(*streams, key=lambda x: x[0]):
             fh.write(json.dumps(e, separators=(",", ":")) + "\n")
@@ -158,7 +180,8 @@ def adapt_atlas(root, out_dir):
         for r in sorted(cap, key=lambda r: (r["t"], r["kind"] != "run_end")):
             fh.write(json.dumps(r, separators=(",", ":")) + "\n")
     with open(os.path.join(out_dir, "catalogue.json"), "w", encoding="utf-8") as fh:
-        json.dump({"catalogue_version": "public-atlasv2", "note": "ATLASv2: one run per Sysmon file; attack files also contain background activity", "scenarios": sorted(scen.values(), key=lambda s: s["id"])}, fh, indent=1)
+        json.dump({"catalogue_version": "public-atlasv2", "note": "ATLASv2: benign split per day; attack = one run per scenario file (<= %d min); attack files contain background activity" % max_attack_min,
+                   "scenarios": sorted(scen.values(), key=lambda s: s["id"])}, fh, indent=1)
     return stats
 
 
