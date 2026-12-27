@@ -1,0 +1,161 @@
+"""Public Windows datasets (ATLASv2, RADAR-style raw Sysmon, Splunk attack_data) -> the lab files the GIE pipeline already reads.
+Reads Sysmon events as JSON lines (flat keys such as EventID/UtcTime/ProcessId/Image, or the nested Event.System/Event.EventData form) and writes
+  events.jsonl   lab-format events (wall, ts, type, comm, path, args, file, daddr, pid, ppid, machine_id, event_uuid), in time order
+  capture.jsonl  one run per interval you declare
+  catalogue.json the scenario ids those runs use
+Then build the dataset with the normal tool and mark it public:
+  python3 -m model_pipeline.gie.capture --events E --capture C --catalogue K --source-kind public --license "<the dataset's licence>" --out D --id ID
+The labels come ONLY from the intervals file you write from the dataset's own documentation: this tool never guesses what is an attack.
+intervals.json: {"hosts": {"<host>": {"benign": [[t0, t1], ...], "attacks": [{"name": "s1", "family": "execution", "attack": "T1059", "t0": ..., "t1": ...}]}}}
+(t0/t1: epoch seconds or ISO UTC text). Sysmon mapping: 1 process create -> process_exec, 3 network connect -> net_connect (destination in `file`, as the Windows
+agent does), 11 file create -> file_write. Other event ids are skipped and counted. Fixtures in the tests are written from the documented Sysmon fields, NOT from
+a real download. Needs no network.  python3 -m model_pipeline.gie.public_adapter --sysmon F [F ...] --intervals I --out DIR [--host NAME]"""
+import argparse
+import datetime
+import hashlib
+import heapq
+import json
+import os
+import sys
+
+EVENT_TYPE = {1: "process_exec", 3: "net_connect", 11: "file_write"}
+
+
+class AdapterError(ValueError):
+    pass
+
+
+def _t(x):
+    if isinstance(x, (int, float)):
+        return float(x) / 1000.0 if x > 1e11 else float(x)
+    if isinstance(x, str):
+        s = x.strip().replace("Z", "+00:00").replace(" ", "T", 1)
+        try:
+            d = datetime.datetime.fromisoformat(s)
+        except ValueError:
+            try:
+                return float(x)
+            except ValueError:
+                raise AdapterError("unreadable time %r" % x)
+        return (d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)).timestamp()
+    raise AdapterError("unreadable time %r" % (x,))
+
+
+def _flat(r):
+    ev = r.get("Event")
+    if isinstance(ev, dict):
+        out = {}
+        out.update(ev.get("System") or {})
+        out.update(ev.get("EventData") or {})
+        return out
+    return r
+
+
+def _base(p):
+    return (p or "").replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _int(x):
+    try:
+        return int(str(x), 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def convert(r, host=""):
+    """One Sysmon record -> a lab event dict, or None for an event id we do not map."""
+    f = _flat(r)
+    eid = f.get("EventID")
+    eid = _int(eid.get("#text") if isinstance(eid, dict) else eid)
+    typ = EVENT_TYPE.get(eid)
+    if typ is None:
+        return None
+    t = _t(f.get("UtcTime") or f.get("TimeCreated") or f.get("@timestamp") or f.get("time"))
+    image = f.get("Image") or ""
+    e = {"wall": t, "ts": t, "type": typ, "pid": _int(f.get("ProcessId")), "comm": _base(image), "machine_id": host or f.get("Computer") or ""}
+    if typ == "process_exec":
+        e.update(ppid=_int(f.get("ParentProcessId")), path=image, args=(f.get("CommandLine") or "")[:55])
+    elif typ == "net_connect":
+        e.update(file=f.get("DestinationIp") or "", daddr=f.get("DestinationIp") or "")
+    else:
+        e.update(path=f.get("TargetFilename") or "")
+    e["event_uuid"] = hashlib.sha1(json.dumps(r, sort_keys=True).encode()).hexdigest()[:24]
+    return e
+
+
+def _events(path, host, stats):
+    last = None
+    with open(path, encoding="utf-8") as fh:
+        for n, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                stats["bad_lines"] += 1
+                continue
+            e = convert(r, host)
+            if e is None:
+                stats["skipped_event_ids"] += 1
+                continue
+            if last is not None and e["wall"] < last:
+                raise AdapterError("%s line %d is out of time order: sort the file first (the pipeline streams in time order)" % (path, n))
+            last = e["wall"]
+            yield (e["wall"], e["event_uuid"], e)
+
+
+def _catalogue_entry(sid, label, family, attack):
+    return {"id": sid, "label": label, "family": family, "platforms": ["windows"], "attack": attack or None, "expected": "declared interval of a public dataset", "cleanup": "none"}
+
+
+def adapt(sysmon_paths, intervals_path, out_dir, host=""):
+    iv = json.load(open(intervals_path, encoding="utf-8"))
+    if not isinstance(iv.get("hosts"), dict) or not iv["hosts"]:
+        raise AdapterError("intervals.json needs a non-empty 'hosts' object")
+    os.makedirs(out_dir, exist_ok=True)
+    stats = {"events": 0, "skipped_event_ids": 0, "bad_lines": 0, "runs": 0}
+    scen = {"public_benign": _catalogue_entry("public_benign", "benign", "public_benign", None)}
+    cap = []
+    for h, spec in sorted(iv["hosts"].items()):
+        for i, (a, b) in enumerate(spec.get("benign") or []):
+            a, b = _t(a), _t(b)
+            cap += [dict(kind="run_start", host=h, t=a, scenario_id="public_benign", run_id="benign#%s#%d" % (h, i), platform="windows", operator="public-dataset"),
+                    dict(kind="run_end", host=h, t=b, run_id="benign#%s#%d" % (h, i))]
+        for i, at in enumerate(spec.get("attacks") or []):
+            if not at.get("name") or not at.get("family"):
+                raise AdapterError("every attack needs a name and a family")
+            sid = "public_attack_" + "".join(c if c.isalnum() else "_" for c in at["name"])
+            scen[sid] = _catalogue_entry(sid, "malicious", at["family"], at.get("attack"))
+            cap += [dict(kind="run_start", host=h, t=_t(at["t0"]), scenario_id=sid, run_id="%s#%s#%d" % (sid, h, i), platform="windows", operator="public-dataset"),
+                    dict(kind="run_end", host=h, t=_t(at["t1"]), run_id="%s#%s#%d" % (sid, h, i))]
+            stats["runs"] += 1
+        stats["runs"] += len(spec.get("benign") or [])
+    streams = [_events(p, host, stats) for p in sysmon_paths]
+    with open(os.path.join(out_dir, "events.jsonl"), "w", encoding="utf-8") as fh:
+        for _, _, e in heapq.merge(*streams, key=lambda x: x[0]):
+            fh.write(json.dumps(e, separators=(",", ":")) + "\n")
+            stats["events"] += 1
+    with open(os.path.join(out_dir, "capture.jsonl"), "w", encoding="utf-8") as fh:
+        for r in sorted(cap, key=lambda r: (r["t"], r["kind"] != "run_end")):
+            fh.write(json.dumps(r, separators=(",", ":")) + "\n")
+    with open(os.path.join(out_dir, "catalogue.json"), "w", encoding="utf-8") as fh:
+        json.dump({"catalogue_version": "public-1", "note": "scenarios declared from a public dataset's own documentation", "scenarios": sorted(scen.values(), key=lambda s: s["id"])}, fh, indent=1)
+    return stats
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--sysmon", nargs="+", required=True); ap.add_argument("--intervals", required=True); ap.add_argument("--out", required=True)
+    ap.add_argument("--host", default="", help="machine id to use for every event (default: the Computer field)")
+    a = ap.parse_args(argv)
+    try:
+        st = adapt(a.sysmon, a.intervals, a.out, a.host)
+    except (AdapterError, OSError) as ex:
+        sys.exit("refused: %s" % ex)
+    print(json.dumps(st, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

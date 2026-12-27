@@ -94,9 +94,9 @@ def _label(ws, we, ps):
     return None, "outside_declared"
 
 
-def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=(), scope="host", schema="v2"):
+def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=(), scope="host", schema="v2", catalogue=None, prov_kind="ground_truth_scenario"):
     """Streams events (input must be sorted by ts: export with ORDER BY ts). One 15 s window per host is open at a time, so memory does not grow with the capture."""
-    cat = L.catalogue()
+    cat = catalogue or L.catalogue()
     per = periods(capture_path, cat)
     ex = set(exclude)
     unknown = ex - {x["id"] for x in cat["scenarios"]}
@@ -137,7 +137,7 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=(), scope="
         v, o, q = w.compute()
         label = p["label"] if why == "labelled" else "uncertain"
         rec = D.FR.import_record(write_rec(v, o, ws, "observed", q, machine_id=host, platform=plat[host], entity=p["run_id"]))
-        prov = {"kind": "ground_truth_scenario", "reviewer": p["operator"] or None, "evidence": "declared %s run %s (%s)" % (p["kind"], p["run_id"], why),
+        prov = {"kind": prov_kind, "reviewer": p["operator"] or None, "evidence": "declared %s run %s (%s)" % (p["kind"], p["run_id"], why),
                 "ts": None, "confidence": 1.0 if why == "labelled" else 0.0}
         rows.append(D.Row(rec, label, prov, host, p["run_id"], p["family"], p["attack"]))
 
@@ -215,14 +215,16 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=(), scope="
     return rows, stats
 
 
-def build_dataset(out_dir, events_path, capture_path, dataset_id, version="1", **kw):
+def build_dataset(out_dir, events_path, capture_path, dataset_id, version="1", source_kind="observed_lab", license_text="owner's own lab data", **kw):
+    if source_kind == "public":
+        kw.setdefault("prov_kind", "public_source")
     rows, stats = build_rows(events_path, capture_path, **kw)
     stats["excluded_scenarios"] = sorted(kw.get("exclude", ()))
     if not rows:
         raise CaptureError("no labelled windows: nothing to write (%s)" % json.dumps(stats["dropped"]))
     man = D.write_dataset(
-        out_dir, rows, dataset_id=dataset_id, version=version, source_kind="observed_lab", source="lab capture: " + os.path.basename(events_path) + " + " + os.path.basename(capture_path),
-        license="owner's own lab data", schema_id={"v3": "ghost.behaviour.v3", "v4": "ghost.behaviour.v4"}.get(kw.get("schema"), "ghost.behaviour.v2"),
+        out_dir, rows, dataset_id=dataset_id, version=version, source_kind=source_kind, source=("public data: " if source_kind == "public" else "lab capture: ") + os.path.basename(events_path) + " + " + os.path.basename(capture_path),
+        license=license_text, schema_id={"v3": "ghost.behaviour.v3", "v4": "ghost.behaviour.v4"}.get(kw.get("schema"), "ghost.behaviour.v2"),
         transformations=["agent events (deduplicated by event_uuid) -> %.0f s windows -> WindowV2.compute -> labelled from the operator's declared periods" % WINDOW_S,
                          "guard %.0f s after each run -> uncertain; undeclared time dropped" % GUARD_S],
         limitations=["only the scenarios and hosts that were run: say nothing about attack types or machines not in the catalogue",
@@ -240,9 +242,13 @@ if __name__ == "__main__":
     ap.add_argument("--scope", default="host", choices=("host", "runner_tree"), help="runner_tree: only the process tree the lab runner started")
     ap.add_argument("--schema", default="v2", choices=("v2", "v3", "v4"), help="v3 adds net_gap_cv (connection-timing regularity); v4 adds exec_chain_ct (interpreter chain starting a downloader)")
     ap.add_argument("--exclude", default="", help="comma-separated scenario ids whose signal the agent could not see")
+    ap.add_argument("--catalogue", default="", help="scenario catalogue JSON (public datasets: the one public_adapter writes)")
+    ap.add_argument("--source-kind", default="observed_lab", choices=("observed_lab", "public"))
+    ap.add_argument("--license", default="owner's own lab data", help="licence text recorded in the manifest (required wording for public data)")
     a = ap.parse_args()
     try:
-        _, st = build_dataset(a.out, a.events, a.capture, a.id, exclude=tuple(x for x in a.exclude.split(",") if x), scope=a.scope, schema=a.schema)
+        _, st = build_dataset(a.out, a.events, a.capture, a.id, exclude=tuple(x for x in a.exclude.split(",") if x), scope=a.scope, schema=a.schema,
+                              catalogue=(json.load(open(a.catalogue)) if a.catalogue else None), source_kind=a.source_kind, license_text=a.license)
     except (CaptureError, D.BadRow) as ex:
         sys.exit("refused: %s" % ex)
     print(json.dumps(st, indent=2, sort_keys=True))
