@@ -195,7 +195,7 @@ class WindowV2:
         for name, value in (("proc_spawn_rate", len(self.execs) / mins), ("proc_spawn_diversity", len(pairs) / hrs),
                             ("lolbin_access_ct", lolbin_n / hrs), ("shadow_delete_ct", float(self.shadow)),
                             ("network_conn_rate", n_conn / mins),
-                            ("network_dst_diversity", len({x.get("daddr") or x.get("path") or "" for x in self.connects} - {""}) / hrs),
+                            ("network_dst_diversity", len({x.get("daddr") or x.get("path") or x.get("file") or "" for x in self.connects} - {""}) / hrs),
                             ("file_write_rate", len(self.writes) / mins),
                             ("write_ext_diversity", len(sens) / max(len(self.writes), 1)), ("unique_file_ext_writes", len(sens) / hrs),
                             ("auth_failure_rate", self.auth_failures / hrs), ("privilege_escalation_ct", self.priv / hrs),
