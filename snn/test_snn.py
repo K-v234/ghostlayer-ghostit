@@ -99,3 +99,16 @@ class Eval(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShadowReport(unittest.TestCase):
+    def test_agreement_counts_and_unavailable_are_separate(self):
+        from snn.shadow_report import summarise
+        rows = [{"status": "ok", "t": 0, "score": 1.0, "flag": True, "live_alerts": 1, "threshold": 2.0},
+                {"status": "ok", "t": 10, "score": 3.0, "flag": True, "live_alerts": 0, "threshold": 2.0},
+                {"status": "ok", "t": 20, "score": 0.5, "flag": False, "live_alerts": 2, "threshold": 2.0},
+                {"status": "ok", "t": 30, "score": 0.4, "flag": False, "live_alerts": 0, "threshold": 2.0},
+                {"status": "unavailable", "t": 40, "score": None}]
+        r = summarise(rows)
+        self.assertEqual(r["agreement"], {"both": 1, "snn_only": 1, "live_only": 1, "neither": 1})
+        self.assertEqual((r["buckets_scored"], r["unavailable"], r["snn_flag_rate"]), (4, 1, 0.5))

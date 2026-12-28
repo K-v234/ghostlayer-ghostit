@@ -5,5 +5,8 @@ services:
       - ./detection/behavioral/review_log.py:/app/detection/behavioral/review_log.py:ro
       - ./detection/behavioral/shadow_tap.py:/app/detection/behavioral/shadow_tap.py:ro
       - ./detection/behavioral/features_v2.py:/app/detection/behavioral/features_v2.py:ro
+      - ./detection/behavioral/snn_shadow.py:/app/detection/behavioral/snn_shadow.py:ro
+      # spiking-reservoir model code (read-only); the detection image already has numpy and PYTHONPATH=/app
+      - ./snn:/app/snn:ro
       # shadow candidates (opt-in): models, ENABLED kill-switch file, platforms map, and the shadow log live here
       - ${GHOST_SHADOW_HOST_DIR:-/var/lib/ghostit/shadow}:/shadow
