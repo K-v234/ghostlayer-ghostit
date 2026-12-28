@@ -150,5 +150,11 @@ class SSHHoneypot:
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [ssh-honeypot] %(levelname)s %(message)s")
     hp = SSHHoneypot(port=int(os.environ.get("HONEYPOT_PORT", "2222")), hostkey_path=os.environ.get("HONEYPOT_HOSTKEY", "/spool/ssh_host_rsa.key"))
+    try:                                           # optional passive decoys (SMB/RDP/MySQL/MSSQL); off unless GHOST_DECOY_PORTS is set
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import decoy_listener
+        decoy_listener.start_from_env(hp.forwarder)
+    except Exception as e:                         # a decoy problem must never stop the SSH honeypot
+        log.error("decoys not started: %s", e)
     log.info("SSH honeypot listening on %d (nothing is ever granted)", hp.port)
     hp.serve_forever()
