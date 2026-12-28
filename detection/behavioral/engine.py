@@ -26,7 +26,10 @@ from .isolation_forest import GhostIsolationForest
 from .anchors     import AnchorChecker, InvariantViolation, severity_for
 from .cross_entity import cross_entity_auditor, psi_detector
 from .cade        import CADEDriftDetector, DriftType
-from . import review_log
+try:
+    from . import review_log
+except ImportError:                       # optional opt-in logger: a missing file must never stop detection (it did on 28 Dec: the module was not in the container)
+    review_log = None
 
 log = logging.getLogger(__name__)
 
@@ -226,7 +229,8 @@ class BehavioralAIEngine:
         anomalous = final_score >= ANOMALY_SCORE_ALERT
         # Opt-in (GHOST_REVIEW_LOG): keep every window, alerted or not, with its identity, so a later human verdict can be joined to it. Learns nothing.
         _cust, _mach = self.__dict__.get("_ident", {}).get(entity_id, ("", ""))
-        review_log.log_window(entity_id, fv, final_score, anomalous, _cust, _mach)
+        if review_log is not None:
+            review_log.log_window(entity_id, fv, final_score, anomalous, _cust, _mach)
         if anomalous:
             self.stats_unlearned += 1
             z_scores = {f: baseline.trackers[f].peek(v) for f, v in fv.items() if f in baseline.trackers}
