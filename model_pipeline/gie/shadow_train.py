@@ -23,16 +23,32 @@ SCHEMAS = {"ghost.behaviour.v2": 16, "ghost.behaviour.v3": 17, "ghost.behaviour.
 
 
 def train(dataset_dir, platform, seed=7, target_fpr=0.01):
+    """dataset_dir: one dataset folder or a list of folders (same feature schema); benign trusted windows are pooled, so a long quiet baseline
+    can be added to a scenario capture. Each dataset keeps its own run ids, so the split never mixes windows of one run across train and test."""
     if platform not in ("linux", "windows"):
         raise SystemExit("BLOCKED: --platform must be linux or windows")
-    manifest = D.verify_dataset(dataset_dir)
-    if manifest["source_kind"] not in ("observed_lab", "public"):
-        raise SystemExit("BLOCKED: shadow candidates are fitted only on observed_lab or public data, not %s" % manifest["source_kind"])
-    rows, _ = D.load_rows(os.path.join(dataset_dir, "rows.jsonl"))
+    dirs = [dataset_dir] if isinstance(dataset_dir, str) else list(dataset_dir)
+    manifests = [D.verify_dataset(d) for d in dirs]
+    for m_ in manifests:
+        if m_["source_kind"] not in ("observed_lab", "public"):
+            raise SystemExit("BLOCKED: shadow candidates are fitted only on observed_lab or public data, not %s" % m_["source_kind"])
+    if len({m_["feature_schema_id"] for m_ in manifests}) != 1:
+        raise SystemExit("BLOCKED: the datasets use different feature schemas")
+    manifest = dict(manifests[0], dataset_id="+".join(m_["dataset_id"] for m_ in manifests),
+                    manifest_sha256="+".join(m_["manifest_sha256"][:16] for m_ in manifests), claims_allowed=all(m_["claims_allowed"] for m_ in manifests))
+    rows = []
+    for d in dirs:
+        r_, _ = D.load_rows(os.path.join(d, "rows.jsonl"))
+        rows += r_
     split = S.split_rows(rows, seed, ())
     S.assert_no_leakage(split, ())
-    bt = [r for r in split["train"] if r.label == "benign" and r.trusted]
-    bv = [r for r in split["val"] if r.label == "benign" and r.trusted]
+    bt = [r for r in split["train"] if r.label == "benign" and r.trusted and r.family != "baseline"]
+    bv = [r for r in split["val"] if r.label == "benign" and r.trusted and r.family != "baseline"]
+    # A quiet baseline is ONE long run, so the run-level split would put all of it on one side. Split it in contiguous blocks of 10 windows
+    # instead (every fifth block is validation): windows next to each other stay together, and both sides see the whole period.
+    base = [r for r in rows if r.family == "baseline" and r.label == "benign" and r.trusted]
+    for i, r in enumerate(base):
+        (bv if (i // 10) % 5 == 4 else bt).append(r)
     if len(bt) < 20 or len(bv) < 20:
         raise SystemExit("BLOCKED: not enough trusted benign windows in train/val (%d/%d)" % (len(bt), len(bv)))
     Xt, Mt, _ = B.matrices(bt)
@@ -53,13 +69,13 @@ def train(dataset_dir, platform, seed=7, target_fpr=0.01):
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="shadow_train")
-    p.add_argument("--dataset", required=True)
+    p.add_argument("--dataset", required=True, action="append", help="dataset folder; repeat to pool several (benign windows only are used)")
     p.add_argument("--platform", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--seed", type=int, default=7)
     p.add_argument("--target-fpr", type=float, default=0.01)
     a = p.parse_args(argv)
-    body = train(a.dataset, a.platform, a.seed, a.target_fpr)
+    body = train(a.dataset if len(a.dataset) > 1 else a.dataset[0], a.platform, a.seed, a.target_fpr)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w", encoding="utf-8") as fh:
         json.dump(body, fh, indent=1, sort_keys=True)
