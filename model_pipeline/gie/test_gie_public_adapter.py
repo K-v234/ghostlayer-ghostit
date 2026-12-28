@@ -114,5 +114,47 @@ class AtlasXml(unittest.TestCase):
         self.assertAlmostEqual(A._t("2022-07-19T13:35:46.490523700Z") % 1, 0.490523, places=5)
 
 
+class AtlasSecurity(unittest.TestCase):
+    """Record shapes copied from the filtered ATLASv2 Security output (4688 hex ids, 5156 direction %%14593 = outbound); values are made up."""
+
+    def rec(self, **kw):
+        d = {"id": 4688, "t": "2022-07-19T13:35:46.5061237Z", "rec": 1, "host": "WIN-32-H1", "pid": "0xe58", "ppid": "0xdb8", "exe": "C:\\Windows\\System32\\cmd.exe", "cmd": ""}
+        d.update(kw)
+        return d
+
+    def test_process_and_outbound_connection_are_mapped_inbound_is_not(self):
+        e = A.convert_security(self.rec(), "h1")
+        self.assertEqual((e["type"], e["pid"], e["ppid"], e["comm"]), ("process_exec", 0xe58, 0xdb8, "cmd.exe"))
+        c = A.convert_security(self.rec(id=5156, pid="1228", exe="\\device\\harddiskvolume1\\windows\\system32\\svchost.exe", dir="%%14593", dst="192.168.223.2"), "h1")
+        self.assertEqual((c["type"], c["pid"], c["comm"], c["file"]), ("net_connect", 1228, "svchost.exe", "192.168.223.2"))
+        self.assertIsNone(A.convert_security(self.rec(id=5156, dir="%%14592", dst="1.1.1.1"), "h1"))
+        self.assertIsNone(A.convert_security(self.rec(id=4663), "h1"))
+
+    def test_ground_truth_clusters_become_runs_and_benign_is_cut_at_first_attack(self):
+        d = tempfile.mkdtemp()
+        for sub in ("attack/h1/msft-security/groundtruth", "benign/h1/msft-security"):
+            os.makedirs(os.path.join(d, sub))
+        def w(path, rows):
+            with open(os.path.join(d, path), "w") as fh:
+                for r in rows:
+                    fh.write(json.dumps(r) + "\n")
+        atk = [self.rec(rec=i, t="2022-07-19T13:%02d:%02d.0000000Z" % (26, 10 * i % 60 if i < 6 else 59)) for i in range(1, 8)]
+        atk[5]["t"] = "2022-07-19T13:40:00.0000000Z"
+        atk[6]["t"] = "2022-07-19T13:40:05.0000000Z"
+        w("attack/h1/msft-security/msft-security-h1-s1.jsonl", atk)
+        open(os.path.join(d, "attack/h1/msft-security/groundtruth/h1_s1"), "w").write("1\n2\n6\n7\n")
+        w("benign/h1/msft-security/msft-security-h1-benign-1.jsonl", [self.rec(rec=100 + i, t="2022-07-18T10:00:%02d.0000000Z" % i) for i in range(5)]
+          + [self.rec(rec=200, t="2022-07-19T14:00:00.0000000Z")])
+        out = os.path.join(d, "o")
+        st = A.adapt_atlas_security(d, out)
+        self.assertEqual(st["malicious_runs"], 2)                       # events at 13:26:10-13:26:20 and 13:40:00-13:40:05 are two clusters
+        self.assertEqual(st["ground_truth_events_found"], 4)
+        cap = [json.loads(l) for l in open(os.path.join(out, "capture.jsonl"))]
+        starts = [r for r in cap if r["kind"] == "run_start" and r["scenario_id"] == "public_benign"]
+        self.assertEqual(len(starts), 1)                                  # day 18 only: the 14:00 benign record on the attack day is after the first attack and is cut
+        ends = [r for r in cap if r["kind"] == "run_end" and r["run_id"] == starts[0]["run_id"]]
+        self.assertLess(ends[0]["t"], min(r["t"] for r in cap if r["run_id"].startswith("public_attack")))
+
+
 if __name__ == "__main__":
     unittest.main()
