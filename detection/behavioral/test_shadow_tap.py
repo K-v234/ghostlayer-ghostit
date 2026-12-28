@@ -51,6 +51,8 @@ class Tap(unittest.TestCase):
             self.assertEqual(r[0]["status"], "ok")
             self.assertGreater(r[0]["candidate"], 0)
             self.assertIn("flag", r[0])
+            self.assertEqual(len(r[0]["top"]), 3)
+            self.assertEqual(len(r[0]["top"][0]), 4)
 
     def test_unknown_platform_is_unavailable_not_zero(self):
         with tempfile.TemporaryDirectory() as d:
