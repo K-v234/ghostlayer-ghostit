@@ -368,6 +368,14 @@ class Flow(unittest.TestCase):
         new.flows[("ssh", "10.9.*")] = 150
         self.assertGreater(m.parts(new)[0]["fanin"], 2.1)                                      # a flow never seen counts in full
 
+    def test_an_identity_tool_is_seen_by_its_own_process_and_by_the_exec_that_starts_it(self):
+        ev = [{"ts": T0, "ts_agent": 1000.0, "type": "exec", "comm": "bash", "path": "/usr/bin/sudo", "pid": 7, "machine_id": HOST, "event_uuid": "p1"},
+              {"ts": T0 + 1, "ts_agent": 1001.0, "type": "mmap_exec", "comm": "sudo", "pid": 7, "machine_id": HOST, "event_uuid": "p2"},
+              {"ts": T0 + 2, "ts_agent": 1002.0, "type": "prctl", "comm": "su", "pid": 8, "machine_id": HOST, "event_uuid": "p3"},
+              {"ts": T0 + 3, "ts_agent": 1003.0, "type": "exec", "comm": "bash", "path": "/usr/bin/ls", "pid": 9, "machine_id": HOST, "event_uuid": "p4"}]
+        b = [x for x in F.stream_buckets(iter(ev), HOST, T0, T0 + 3 * F.WINDOW_S, "linux") if x.n][0]
+        self.assertEqual(b.priv, 2)                                                            # processes 7 (sudo) and 8 (su), not the unrelated exec
+
     def test_a_container_address_change_is_the_same_flow(self):
         ev = [{"ts": T0, "ts_agent": 1000.0, "type": "connect", "comm": "python3", "daddr": "172.18.0.13", "machine_id": HOST, "event_uuid": "q1"},
               {"ts": T0 + 1, "ts_agent": 1001.0, "type": "connect", "comm": "python3", "daddr": "172.18.0.7:5432", "machine_id": HOST, "event_uuid": "q2"}]

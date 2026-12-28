@@ -135,13 +135,13 @@ def _vec(w):
 
 
 class Bucket:
-    __slots__ = ("i", "ws", "host", "fams", "pairs", "dests", "tree_fams", "tree_ev", "n", "flows", "beacon", "priv")
+    __slots__ = ("i", "ws", "host", "fams", "pairs", "dests", "tree_fams", "tree_ev", "n", "flows", "beacon", "priv", "privpids")
 
     def __init__(self, i, ws):
         self.i, self.ws, self.host, self.fams = i, ws, None, {}
         self.pairs, self.dests, self.tree_fams, self.n = set(), set(), set(), 0
         self.tree_ev = Counter()
-        self.flows, self.beacon, self.priv = Counter(), {}, 0
+        self.flows, self.beacon, self.priv, self.privpids = Counter(), {}, 0, set()
 
 
 OWN_PREFIX = "detection:"      # the platform's own rule engine writes events under this program name; they are our OUTPUT, not host behaviour
@@ -216,8 +216,10 @@ def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S,
                 t_ = V2._agent_seconds(e)
                 if t_ is not None:
                     pair_t.setdefault((comm, full), []).append(t_)
-        if kind == "exec" and comm in PRIV_TOOLS:
-            cur.priv += 1
+        # an identity tool is a PROCESS that is one (its own comm after the exec) or an exec of one (the exec event still carries the caller's comm)
+        if comm in PRIV_TOOLS or (kind == "exec" and os.path.basename(str(e.get("exe") or e.get("path") or e.get("file") or "")) in PRIV_TOOLS):
+            cur.privpids.add(e.get("pid") if e.get("pid") is not None else comm)
+            cur.priv = len(cur.privpids)
         if tree is not None and tree.member(e):
             cur.tree_fams.add(f)
             cur.tree_ev[(f, e.get("type") or e.get("event_type") or "?")] += 1
