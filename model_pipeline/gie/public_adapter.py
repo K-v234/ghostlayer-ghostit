@@ -199,6 +199,112 @@ def adapt_atlas(root, out_dir, max_attack_min=60, attack_times=None):
     return stats
 
 
+def convert_security(r, host):
+    """One filtered Windows Security record (4688 process create, 5156 allowed connection) -> a lab event dict, or None.
+    Only OUTBOUND connections (Direction %%14593) become net_connect. Hex process ids (4688) are converted to integers."""
+    k = r.get("id")
+    t = _t(r.get("t"))
+    base = {"wall": t, "ts": t, "machine_id": host}
+    if k == 4688:
+        exe = r.get("exe") or ""
+        e = dict(base, type="process_exec", pid=_int(r.get("pid")), ppid=_int(r.get("ppid")), comm=_base(exe), path=exe, args=(r.get("cmd") or "")[:55])
+    elif k == 5156:
+        if r.get("dir") != "%%14593":
+            return None
+        exe = r.get("exe") or ""
+        e = dict(base, type="net_connect", pid=_int(r.get("pid")), comm=_base(exe), file=r.get("dst") or "", daddr=r.get("dst") or "")
+    else:
+        return None
+    e["event_uuid"] = hashlib.sha256(("%s|%s|%s" % (host, k, r.get("rec"))).encode()).hexdigest()[:24]
+    return e
+
+
+def _sec_events(path, host, stats):
+    evs = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                e = convert_security(json.loads(line), host)
+            except ValueError:
+                stats["bad_lines"] += 1
+                continue
+            if e is None:
+                stats["skipped_event_ids"] += 1
+            else:
+                evs.append((e, json.loads(line).get("rec")))
+    evs.sort(key=lambda x: (x[0]["wall"], x[0]["event_uuid"]))
+    return evs
+
+
+def adapt_atlas_security(root, out_dir, cluster_gap_s=60.0, pad_s=15.0):
+    """ATLASv2 Windows Security log, filtered to 4688/5156 (see runbook). Layout: <root>/{benign,attack}/{h1,h2}/msft-security/*.jsonl and attack/*/msft-security/groundtruth/<host>_<scn>.
+    The dataset's ground truth lists the malicious EventRecordIDs. A malicious run is a cluster of those events (gap <= cluster_gap_s) padded by pad_s; every other
+    moment of an attack file is left undeclared. Benign files are cumulative: merged per host, de-duplicated by record id, cut at the host's first attack event, one run per UTC day."""
+    import glob
+    os.makedirs(out_dir, exist_ok=True)
+    stats = {"events": 0, "skipped_event_ids": 0, "bad_lines": 0, "runs": 0, "malicious_runs": 0, "ground_truth_events_found": 0, "ground_truth_records_not_in_filtered_log": 0}
+    scen = {"public_benign": _catalogue_entry("public_benign", "benign", "public_benign", None)}
+    cap, streams, first_attack, benign = [], [], {}, {}
+    for gt in sorted(glob.glob(os.path.join(root, "attack", "h*", "msft-security", "groundtruth", "*"))):
+        host, sc = os.path.basename(gt).split("_", 1)
+        src = os.path.join(root, "attack", host, "msft-security", "msft-security-%s-%s.jsonl" % (host, sc))
+        if not os.path.exists(src):
+            continue
+        recs = set(int(x) for x in open(gt).read().split() if x.strip().isdigit())
+        evs = _sec_events(src, host, stats)
+        mal = [e for e, rec in evs if rec in recs]
+        stats["ground_truth_events_found"] += len(mal)
+        stats["ground_truth_records_not_in_filtered_log"] += len(recs) - len(mal)
+        if not mal:
+            continue
+        first_attack[host] = min(first_attack.get(host, 1e18), evs[0][0]["wall"])
+        sid = "public_attack_atlas_" + sc
+        scen[sid] = _catalogue_entry(sid, "malicious", "atlas_" + sc, None)
+        clusters = [[mal[0]["wall"], mal[0]["wall"]]]
+        for e in mal[1:]:
+            if e["wall"] - clusters[-1][1] <= cluster_gap_s:
+                clusters[-1][1] = e["wall"]
+            else:
+                clusters.append([e["wall"], e["wall"]])
+        for i, (c0, c1) in enumerate(clusters):
+            rid = "%s#%s#c%d" % (sid, host, i)
+            cap += [dict(kind="run_start", host=host, t=c0, scenario_id=sid, run_id=rid, platform="windows", operator="public-dataset"),
+                    dict(kind="run_end", host=host, t=c1 + pad_s, run_id=rid)]
+            stats["runs"] += 1
+            stats["malicious_runs"] += 1
+        streams.append(iter([(e["wall"], e["event_uuid"], e) for e, _ in evs]))
+    for path in sorted(glob.glob(os.path.join(root, "benign", "h*", "msft-security", "*.jsonl"))):
+        host = path.replace("\\", "/").split("/")[-3]
+        for e, rec in _sec_events(path, host, stats):
+            benign.setdefault(host, {})[rec] = e
+    for host, d in sorted(benign.items()):
+        days = {}
+        for e in d.values():
+            if e["wall"] < first_attack.get(host, 1e18):
+                days.setdefault(int(e["wall"] // 86400), []).append(e)
+        for day, evs in sorted(days.items()):
+            evs.sort(key=lambda e: (e["wall"], e["event_uuid"]))
+            rid = "public_benign#%s#day%d" % (host, day)
+            cap += [dict(kind="run_start", host=host, t=evs[0]["wall"], scenario_id="public_benign", run_id=rid, platform="windows", operator="public-dataset"),
+                    dict(kind="run_end", host=host, t=evs[-1]["wall"], run_id=rid)]
+            streams.append(iter([(e["wall"], e["event_uuid"], e) for e in evs]))
+            stats["runs"] += 1
+    with open(os.path.join(out_dir, "events.jsonl"), "w", encoding="utf-8") as fh:
+        for _, _, e in heapq.merge(*streams, key=lambda x: x[0]):
+            fh.write(json.dumps(e, separators=(",", ":")) + "\n")
+            stats["events"] += 1
+    with open(os.path.join(out_dir, "capture.jsonl"), "w", encoding="utf-8") as fh:
+        for r in sorted(cap, key=lambda r: (r["t"], r["kind"] != "run_end")):
+            fh.write(json.dumps(r, separators=(",", ":")) + "\n")
+    with open(os.path.join(out_dir, "catalogue.json"), "w", encoding="utf-8") as fh:
+        json.dump({"catalogue_version": "public-atlasv2-security", "note": "ATLASv2 Security log: malicious runs are clusters of the dataset's ground-truth events; benign = days 1-5 before the first attack",
+                   "scenarios": sorted(scen.values(), key=lambda s: s["id"])}, fh, indent=1)
+    return stats
+
+
 def _events(path, host, stats):
     last = None
     with open(path, encoding="utf-8") as fh:
@@ -264,11 +370,14 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--sysmon", nargs="*", default=[]); ap.add_argument("--intervals", default=""); ap.add_argument("--out", required=True)
     ap.add_argument("--attack-times", default="", help="JSON of documented attack intervals (docs/intelligence/public/atlasv2_attack_times.json); with --atlas")
+    ap.add_argument("--atlas-security", default="", help="folder with the filtered ATLASv2 Security-log files (benign/, attack/ with groundtruth/)")
     ap.add_argument("--atlas", default="", help="ATLASv2 root folder (the one that holds data/benign and data/attack); labels come from the file names")
     ap.add_argument("--host", default="", help="machine id to use for every event (default: the Computer field)")
     a = ap.parse_args(argv)
     try:
-        if a.atlas:
+        if a.atlas_security:
+            st = adapt_atlas_security(a.atlas_security, a.out)
+        elif a.atlas:
             st = adapt_atlas(a.atlas, a.out, attack_times=(json.load(open(a.attack_times))["hosts"] if a.attack_times else None))
         elif a.sysmon and a.intervals:
             st = adapt(a.sysmon, a.intervals, a.out, a.host)
