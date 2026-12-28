@@ -343,7 +343,8 @@ def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
         if p is None or why != "labelled":
             continue
         sc, fs = score_bucket(frozen, b)
-        rows.append({"p": p, "attack": p["label"] == "malicious", "scores": sc, "fam_scores": fs, "tree_fams": b.tree_fams})
+        nov = sorted("%s>%s" % x if isinstance(x[1], str) and x in b.pairs else "%s@%s" % x for x in ((b.pairs - frozen["novelty"].pairs) | (b.dests - frozen["novelty"].dests)))
+        rows.append({"p": p, "attack": p["label"] == "malicious", "scores": sc, "fam_scores": fs, "tree_fams": b.tree_fams, "novel": nov})
     benign = [r for r in rows if not r["attack"]]
     attack = [r for r in rows if r["attack"]]
     digest = hashlib.sha256(json.dumps([[round(r["scores"][s][0], 9) if not math.isnan(r["scores"][s][0]) else None for s in SCORERS] for r in rows]).encode()).hexdigest()[:16]
@@ -382,7 +383,38 @@ def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
                       "by_scenario": {k: "%d/%d" % tuple(v) for k, v in sorted(by_sc.items())},
                       "runs_detected_and_attributed": (sum(1 for v in per_run.values() if v["attributed_to_runner_program"]) if s == "family" else None)}
         res["budgets"][str(N)] = out
+    res["ranking"] = ranking(benign, attack, runs, ben_s, budgets)
+    res["host_old_equals_host"] = all(abs(r["scores"]["host_old"][0] - r["scores"]["host"][0]) < 1e-9 for r in rows if not math.isnan(r["scores"]["host"][0]))
+    cnt = defaultdict(int)
+    for r in benign:
+        for x in r["novel"]:
+            cnt[x] += 1
+    res["novelty_benign_windows_with_any"] = sum(1 for r in benign if r["novel"])
+    res["novelty_top_items_in_benign"] = sorted(cnt.items(), key=lambda kv: -kv[1])[:15]
     return res
+
+
+def ranking(benign, attack, runs, ben_s, budgets):
+    """OPTIMISTIC, for RANKING scorers only: each scorer's threshold is set on the eval capture's own benign windows so that it raises N false alarms a day
+    there. A real deployment cannot do this (it needs the benign windows of the day it is judged on)."""
+    out = {}
+    for N in budgets:
+        per = {}
+        for s in SCORERS:
+            thr, rate = threshold_for_budget([r["scores"][s][0] for r in benign], ben_s, N)
+            if thr is None:
+                per[s] = None
+                continue
+            flag = lambda r: (not math.isnan(r["scores"][s][0])) and r["scores"][s][0] > thr
+            by = defaultdict(lambda: [0, 0])
+            for (rid, sid), rs in runs.items():
+                by[sid][1] += 1
+                by[sid][0] += 1 if any(flag(r) for r in rs) else 0
+            per[s] = {"benign_false_alarms_per_day": rate, "attack_windows_flagged": sum(1 for r in attack if flag(r)),
+                      "runs_detected": sum(v[0] for v in by.values()), "runs": sum(v[1] for v in by.values()),
+                      "by_scenario": {k: "%d/%d" % tuple(v) for k, v in sorted(by.items())}}
+        out[str(N)] = per
+    return out
 
 
 def render(res):
@@ -403,6 +435,20 @@ def render(res):
                 " ".join("%s %s" % (k.replace("sim_", ""), x) for k, x in v["by_scenario"].items())))
             if v["runs_detected_and_attributed"] is not None:
                 L_.append("            of those, runs where the flagged program was one the runner started: %d" % v["runs_detected_and_attributed"])
+    L_.append("")
+    L_.append("RANKING VIEW (optimistic: thresholds set on the eval capture's own benign windows; one benign window = %.0f alerts/day here)" % (DAY_S / (res["benign_windows"] * WINDOW_S)))
+    for N, per in res["ranking"].items():
+        L_.append("budget %s false alarms/day" % N)
+        for s in SCORERS:
+            v = per.get(s)
+            if v:
+                L_.append("  %-9s fa/day %6.1f | attack windows %3d | runs %2d/%d | %s" % (s, v["benign_false_alarms_per_day"], v["attack_windows_flagged"], v["runs_detected"], v["runs"],
+                          " ".join("%s %s" % (k.replace("sim_", ""), x) for k, x in v["by_scenario"].items())))
+    L_.append("")
+    L_.append("host_old and host give identical scores: %s" % res["host_old_equals_host"])
+    L_.append("novelty: %d of %d benign windows hold a first-seen item. most common (item, windows):" % (res["novelty_benign_windows_with_any"], res["benign_windows"]))
+    for k, n in res["novelty_top_items_in_benign"]:
+        L_.append("   %4d  %s" % (n, k))
     return "\n".join(L_)
 
 

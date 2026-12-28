@@ -80,6 +80,18 @@ class FamilyEval(unittest.TestCase):
         self.assertEqual(b["family"]["runs_detected_and_attributed"], 1)       # the flagged program was the one the runner started
         self.assertLessEqual(b["family"]["attack_windows_flagged"], 5)
 
+    def test_ranking_view_and_novelty_items_are_reported(self):
+        _, r = self.run_eval((25,))
+        v = r["ranking"]["25"]
+        self.assertGreaterEqual(v["family"]["runs_detected"], 1)
+        self.assertEqual(v["host"]["runs_detected"], 0)
+        self.assertLessEqual(v["family"]["benign_false_alarms_per_day"], 25 + 1e-9)
+        self.assertIn("host_old_equals_host", r)
+        txt = F.render(r)
+        self.assertIn("RANKING VIEW", txt)
+        self.assertIn("first-seen item", txt)
+        self.assertIsInstance(r["novelty_top_items_in_benign"], list)
+
     def test_alert_budget_is_kept_on_calibration_and_reported_honestly_on_eval(self):
         st, r = self.run_eval((50, 400))
         for N in (50, 400):
