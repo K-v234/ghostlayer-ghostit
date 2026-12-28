@@ -375,6 +375,19 @@ class Flow(unittest.TestCase):
         b = [x for x in F.stream_buckets(iter(ev), HOST, T0, T0 + 3 * F.WINDOW_S, "linux") if x.n][0]
         self.assertEqual(b.priv, 2)                                                            # process 7 (the exec of sudo) and 8 (su's own events), not the unrelated exec
 
+    def test_two_programs_with_one_name_are_two_flows_when_their_command_lines_differ(self):
+        def ev(n, ts, typ, comm, pid, **kw):
+            d = {"ts": T0 + ts, "ts_agent": 1000.0 + ts, "type": typ, "comm": comm, "pid": pid, "machine_id": HOST, "event_uuid": "i%d" % n}
+            d.update(kw)
+            return d
+        evs = [ev(1, 0, "exec", "bash", 10, file="/usr/bin/python3", args="-c import urllib.request; x"),
+               ev(2, 0.5, "exec", "bash", 11, file="/usr/bin/python3", args="-"),
+               ev(3, 1, "connect", "python3", 10, daddr="8.8.4.4"), ev(4, 2, "connect", "python3", 11, daddr="8.8.4.4"),
+               ev(5, 3, "connect", "python3", 12, daddr="8.8.4.4")]                               # pid 12 was never seen starting: plain name
+        b = [x for x in F.stream_buckets(iter(evs), HOST, T0, T0 + 3 * F.WINDOW_S, "linux") if x.flows][0]
+        self.assertEqual(set(b.flows), {("python3|-c import urllib.request; x", "8.8.4.4"), ("python3|-", "8.8.4.4"), ("python3", "8.8.4.4")})
+        self.assertEqual(F._sig("sleep 17 now"), F._sig("sleep 5 now"))
+
     def test_a_container_address_change_is_the_same_flow(self):
         ev = [{"ts": T0, "ts_agent": 1000.0, "type": "connect", "comm": "python3", "daddr": "172.18.0.13", "machine_id": HOST, "event_uuid": "q1"},
               {"ts": T0 + 1, "ts_agent": 1001.0, "type": "connect", "comm": "python3", "daddr": "172.18.0.7:5432", "machine_id": HOST, "event_uuid": "q2"}]
