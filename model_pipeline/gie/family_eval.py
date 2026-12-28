@@ -209,7 +209,7 @@ def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S,
             d = _dest(e)
             if d:
                 cur.dests.add((comm, d))
-            full = str(e.get("daddr") or "")
+            full = d                                                  # a flow is a program and a destination NETWORK (a private address by its /16): not one container's port
             if full:
                 w_ = e.get("coalesced")
                 cur.flows[(comm, full)] += min(max(int(w_), 1), 10000) if isinstance(w_, (int, float)) and not isinstance(w_, bool) else 1
@@ -325,41 +325,43 @@ class FlowModel:
 
     def __init__(self):
         self.known_periodic = set()
+        self.pair_max = {}
+        self.sur = {}
 
     @staticmethod
     def beacon_pairs(b):
         return {p: (n, cv) for p, (n, cv) in b.beacon.items() if cv <= BEACON_CV}
 
-    @staticmethod
-    def parts(b, known):
-        bp = {p: v for p, v in FlowModel.beacon_pairs(b).items() if p not in known}
-        beacon = max((1.0 / (cv + 0.05) for _, cv in bp.values()), default=0.0)
-        fan = float(max(b.flows.values(), default=0))
-        return {"beacon": beacon, "fanin": fan, "priv": float(b.priv)}, bp
+    def parts(self, b, known=None):
+        """Each part in log10 units. fan-in = connections beyond what that very flow reached in benign data (a flow never seen before counts in full);
+        beacon = a regular flow that benign data never had, by how many connections made it; priv = surprise of identity tools."""
+        known = self.known_periodic if known is None else known
+        bp = {p: v for p, v in self.beacon_pairs(b).items() if p not in known}
+        beacon = max((math.log10(1 + n) for n, _ in bp.values()), default=0.0)
+        fan = max((math.log10(1 + max(0, c - self.pair_max.get(p, 0))) for p, c in b.flows.items()), default=0.0)
+        priv = self.sur["priv"].score(float(b.priv)) if "priv" in self.sur else 0.0
+        return {"beacon": beacon, "fanin": fan, "priv": priv}, bp
 
     def learn(self, b):
         self.known_periodic |= set(self.beacon_pairs(b))
+        for p, c in b.flows.items():
+            if c > self.pair_max.get(p, 0):
+                self.pair_max[p] = c
 
     def fit(self, buckets):
         for b in buckets:
             self.learn(b)
-        cols = defaultdict(list)
-        for b in buckets:
-            v, _ = self.parts(b, self.known_periodic)
-            for k, x in v.items():
-                cols[k].append(x)
-        self.sur = {k: Surprise().fit(x) for k, x in cols.items()}
+        self.sur = {"priv": Surprise().fit([float(b.priv) for b in buckets])}
         return self
 
     def score(self, b):
-        v, bp = self.parts(b, self.known_periodic)
-        sub = {k: self.sur[k].score(x) for k, x in v.items()}
-        top = max(sub, key=sub.get)
-        return sub[top], top
+        v, _ = self.parts(b)
+        top = max(v, key=v.get)
+        return v[top], top
 
     def freeze_copy(self):
         n = FlowModel()
-        n.known_periodic, n.sur = set(self.known_periodic), self.sur
+        n.known_periodic, n.pair_max, n.sur = set(self.known_periodic), dict(self.pair_max), self.sur
         return n
 
 
@@ -745,11 +747,11 @@ def flow_debug(st, items, budget=50.0):
     fm = st["flow"].freeze_copy()
     thr, _ = threshold_for_budget(st["cal_scores"]["flow"], st["cal_span_s"], budget)
     cal = sorted(st["cal_scores"]["flow"])
-    out = ["FLOW DIAGNOSTIC (budget %g/day) threshold %s; calibration flow scores: min %.2f median %.2f max %.2f; fitted ceiling log10(n+1)=%.2f; periodic pairs known from benign: %d"
-           % (budget, thr, cal[0], cal[len(cal) // 2], cal[-1], math.log10(len(fm.sur["fanin"].v) + 1), len(fm.known_periodic))]
+    out = ["FLOW DIAGNOSTIC (budget %g/day) threshold %s; calibration flow scores: min %.2f median %.2f max %.2f; periodic pairs known from benign: %d"
+           % (budget, thr, cal[0], cal[len(cal) // 2], cal[-1], len(fm.known_periodic))]
     g = defaultdict(list)
     for b, p in items:
-        v, bp = fm.parts(b, fm.known_periodic)
+        v, bp = fm.parts(b)
         sc, top = fm.score(b)
         g[("ATTACK " if p["label"] == "malicious" else "benign ") + p["scenario_id"]].append((v, sc, top, len(b.beacon)))
     for k in sorted(g):
@@ -757,11 +759,10 @@ def flow_debug(st, items, budget=50.0):
         med = lambda f: float(np.median([f(x) for x in r]))
         mx = lambda f: max(f(x) for x in r)
         tops = Counter(x[2] for x in r)
-        out.append("  %-34s n=%3d fanin med %6.0f max %6.0f | priv med %.0f max %.0f | beacon pairs med %.0f | score med %.2f max %.2f | winning part %s"
+        out.append("  %-34s n=%3d fanin med %5.2f max %5.2f | priv med %.2f max %.2f | beacon pairs med %.0f | score med %.2f max %.2f | winning part %s"
                    % (k, len(r), med(lambda x: x[0]["fanin"]), mx(lambda x: x[0]["fanin"]), med(lambda x: x[0]["priv"]), mx(lambda x: x[0]["priv"]),
                       med(lambda x: x[3]), med(lambda x: x[1]), mx(lambda x: x[1]), dict(tops)))
-    fi = fm.sur["fanin"].v
-    out.append("  fitted benign fan-in: median %.0f p95 %.0f max %.0f; priv max %.0f" % (np.median(fi), np.percentile(fi, 95), fi.max(), fm.sur["priv"].v.max()))
+    out.append("  benign flows known: %d, the busiest reached %d connections in one window; priv max in benign %.0f" % (len(fm.pair_max), max(fm.pair_max.values(), default=0), fm.sur["priv"].v.max()))
     return "\n".join(out)
 
 
