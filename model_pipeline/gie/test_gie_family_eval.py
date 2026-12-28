@@ -191,5 +191,93 @@ class FamilyEval(unittest.TestCase):
             F.train(short, cap, HOST)
 
 
+def mk_events2(rng, start, nwin, worker=(), attack=(), own=False):
+    ev, pid, n = [], 30000, [0]
+
+    def add(t, typ, comm, pid_, ppid, **kw):
+        n[0] += 1
+        d = {"wall": t, "type": typ, "comm": comm, "pid": pid_, "ppid": ppid, "machine_id": HOST, "event_uuid": "w%d" % n[0]}
+        d.update(kw)
+        ev.append(d)
+
+    for b in range(nwin):
+        base = start + b * F.WINDOW_S
+        for _ in range(int(rng.integers(100, 301))):
+            pid += 1
+            add(base + rng.uniform(0, 14), "exec", "busy", pid, 1, path="/usr/bin/x")
+        pid += 1
+        add(base + 1, "exec", "cron", pid, 1, path="/usr/bin/y")
+        if b in worker:
+            for _ in range(int(rng.integers(150, 301))):
+                pid += 1
+                add(base + rng.uniform(0, 14), "write", "worker", 700, 1, path="/tmp/f%d.dat" % pid)
+        if b in attack:
+            for k in range(60):
+                pid += 1
+                add(base + 3 + k * 0.1, "exec", "cron", pid, ROOT, path="/usr/bin/z")
+        if own:
+            add(base + 5, "exec", "detection:r014", 99, 1, path="/x")
+    ev.sort(key=lambda e: e["wall"])
+    return ev
+
+
+class Lowo(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.tr_ev, self.tr_cap = os.path.join(self.d, "tr.jsonl"), os.path.join(self.d, "trc.jsonl")
+        write(self.tr_ev, mk_events2(np.random.default_rng(3), T0, 160))
+        write(self.tr_cap, [{"kind": "baseline_start", "host": HOST, "platform": "linux", "t": T0}, {"kind": "baseline_end", "host": HOST, "platform": "linux", "t": T0 + 160 * 15}])
+        E0 = T0 + 100000
+        cap, worker, attack, w = [], set(), set(), 0
+        cap += [{"kind": "baseline_start", "host": HOST, "platform": "linux", "t": E0}, {"kind": "baseline_end", "host": HOST, "platform": "linux", "t": E0 + 30 * 15}]
+        w = 33
+        for sid in ("benign_dev_build", "benign_backup_job"):
+            for k in range(4):
+                cap += [{"kind": "run_start", "host": HOST, "platform": "linux", "t": E0 + w * 15, "scenario_id": sid, "run_id": "%s%d" % (sid, k)},
+                        {"kind": "run_end", "host": HOST, "platform": "linux", "t": E0 + (w + 20) * 15, "scenario_id": sid, "run_id": "%s%d" % (sid, k)}]
+                worker |= set(range(w, w + 20))
+                w += 23
+        cap += [{"kind": "run_start", "host": HOST, "platform": "linux", "t": E0 + w * 15, "scenario_id": "sim_lolbin_chain", "run_id": "atk", "pid": ROOT},
+                {"kind": "run_end", "host": HOST, "platform": "linux", "t": E0 + (w + 10) * 15, "scenario_id": "sim_lolbin_chain", "run_id": "atk"}]
+        attack |= {w + 2, w + 4, w + 6}
+        self.nwin = w + 14
+        self.ev_ev, self.ev_cap = os.path.join(self.d, "ev.jsonl"), os.path.join(self.d, "evc.jsonl")
+        write(self.ev_ev, mk_events2(np.random.default_rng(4), E0, self.nwin, worker=worker, attack=attack, own=True))
+        write(self.ev_cap, cap)
+
+    def parts(self, N=(25,)):
+        stats = {}
+        base = F.collect_baseline(self.tr_ev, self.tr_cap, HOST, "linux", stats)
+        fit, cal = F.split_baseline(base)
+        items = F.collect_eval(self.ev_ev, self.ev_cap, HOST, "linux", stats)
+        return fit, cal, items, stats
+
+    def test_a_workload_the_quiet_baseline_never_saw_is_what_breaks_the_budget_and_lowo_measures_it(self):
+        fit, cal, items, stats = self.parts()
+        st = F.fit_state(fit, cal)
+        plain = F.evaluate_items(st, items, [25])
+        lo = F.lowo(fit, cal, items, [25])
+        self.assertEqual(set(lo["workloads"]), {"baseline_clean", "benign_backup_job", "benign_dev_build"})
+        pf = plain["budgets"]["25"]["family"]["benign_false_alarms_per_day"]
+        lf = lo["budgets"]["25"]["family"]["false_alarms_per_day"]
+        self.assertGreater(pf, 500)                 # the quiet baseline has never seen 'worker': nearly every workload window is a false alarm
+        self.assertLess(lf, pf / 3)                 # in a fold the other workload has taught the scorer what 'worker' does
+        self.assertGreater(lo["budgets"]["25"]["family"]["attack_run_share_by_scenario"]["sim_lolbin_chain"], 0.5)
+
+    def test_the_held_out_workload_is_never_in_its_own_training(self):
+        fit, cal, items, _ = self.parts()
+        only = [(b, p) for b, p in items if p["scenario_id"] in ("benign_dev_build", "sim_lolbin_chain")]
+        lo = F.lowo(fit, cal, only, [25])
+        # no other workload exists to teach the scorer what 'worker' does, so the held-out dev build must still look foreign
+        self.assertGreater(lo["budgets"]["25"]["family"]["false_alarms_per_day"], 500)
+
+    def test_the_platforms_own_detection_events_are_not_behaviour(self):
+        fit, cal, items, stats = self.parts()
+        self.assertGreater(stats["own_events_skipped"], 100)
+        for b, _ in items:
+            self.assertFalse([f for f in b.fams if f.startswith("detection:")])
+            self.assertFalse([x for x in b.pairs if x[1].startswith("detection:")])
+
+
 if __name__ == "__main__":
     unittest.main()
