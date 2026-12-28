@@ -114,6 +114,8 @@ class ShadowTap:
                 w = self._w[mach] = WindowV4(entity_id=mach, platform=self.platforms.get(mach, "unknown"), window_start=now, window_sec=self.window_sec)
                 self._stat[mach] = {"active_max": 0.0, "alerts": 0, "entities": set()}
             e = dict(event)
+            if "ts" in event and "ts_agent" not in e:
+                e["ts_agent"] = event.get("ts")   # the agent's own event time: net_gap_cv needs it (only differences are used). Without it the feature was never observed live (LC-23)
             e["ts"] = now            # the agent clock is boot-relative on Linux (LC-06); the lab builder used platform receive time too
             w.add_event(e)
         except Exception:

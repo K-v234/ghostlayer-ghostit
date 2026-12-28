@@ -32,6 +32,18 @@ def log(d):
 
 
 class Tap(unittest.TestCase):
+    def test_agent_time_is_kept_so_connection_timing_can_be_observed(self):
+        with tempfile.TemporaryDirectory() as d:
+            t = tap_in(d)
+            for i in range(8):
+                t.add("e", {"type": "connect", "comm": "x", "machine_id": "vm", "pid": 1, "ppid": 0, "daddr": "10.0.0.9", "ts": 5_000_000_000 + i * 2_000_000_000})
+            w = t._w["vm"]
+            self.assertEqual(len(w.connects), 8)
+            v, o, q = w.compute()
+            self.assertTrue(o["net_gap_cv"])                       # was always False live before the fix
+            self.assertAlmostEqual(v["net_gap_cv"], 0.0, places=6)  # a perfectly regular beacon
+            self.assertNotEqual(w.connects[0]["ts"], 5_000_000_000)  # ts itself is still the platform receive time
+
     def test_off_without_enabled_file(self):
         with tempfile.TemporaryDirectory() as d:
             t = tap_in(d, enable=False)
