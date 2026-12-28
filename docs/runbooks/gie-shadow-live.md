@@ -12,8 +12,8 @@ only a disagreement with the live model, not a detection.
 ## Switch on (VM terminal, one block at a time)
 1. Pull the code and redeploy detection (`~/redeploy.sh ghostit-detection`); the shadow directory is mounted but empty, so the tap stays off.
 2. Fit a candidate per platform from a dataset built with `capture --schema v4 --scope host`:
-   `PYTHONPATH=~/ghostlayer-ghostit ~/gievenv/bin/python -m model_pipeline.gie.shadow_train --dataset ~/ghostlab_capture5/bench4_host/../dataset --platform linux --out /var/lib/ghostit/shadow/linux.json`
-   (use the dataset folder the bench ran on; for Windows use the Windows host dataset with `--platform windows`).
+   `PYTHONPATH=~/ghostlayer-ghostit ~/gievenv/bin/python -m model_pipeline.gie.shadow_train --dataset ~/ghostlab_capture5/ds4_host --platform linux --out /var/lib/ghostit/shadow/linux.json`
+   (`ds4_host` is the Linux capture-5 host dataset. Windows needs its own host dataset built from the Windows capture with `--schema v4`; until that exists the Windows machine is logged as `unavailable`, never as 0).
 3. `echo "vm-test=linux,win-test-01=windows" | sudo tee /var/lib/ghostit/shadow/platforms` then `sudo touch /var/lib/ghostit/shadow/ENABLED`. The tap notices within 5 s; no restart.
 ## Switch off
 `sudo rm /var/lib/ghostit/shadow/ENABLED` (stops within 5 s). Delete the .json files to remove the candidate.
