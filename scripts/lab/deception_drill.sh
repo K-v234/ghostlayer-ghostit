@@ -19,8 +19,8 @@ for i in $(seq 1 "$ROUNDS"); do
     before=$(count); t0=$(now); "probe_$kind"; got=""
     while :; do
       c=$(count); t1=$(now)
-      if [ -n "$c" ] && [ "$c" -gt "$before" ]; then got=$(echo "$t1 - $t0" | bc -l); break; fi
-      [ "$(echo "$t1 - $t0 > $MAXW" | bc -l)" = 1 ] && break
+      if [ -n "$c" ] && [ "$c" -gt "$before" ]; then got=$(awk -v a="$t1" -v b="$t0" 'BEGIN{printf "%.3f", a-b}'); break; fi
+      [ "$(awk -v a="$t1" -v b="$t0" -v m="$MAXW" 'BEGIN{print (a-b>m)?1:0}')" = 1 ] && break
       sleep 0.5
     done
     if [ -n "$got" ]; then printf 'round %s %-4s alert row after %.1f s\n' "$i" "$kind" "$got" | tee -a "$LOG"; lat+=("$got")
