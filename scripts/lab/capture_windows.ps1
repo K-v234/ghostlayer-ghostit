@@ -1,6 +1,7 @@
 # GIE lab capture, Windows. HARMLESS simulations only, confined to $Work (inside Documents on purpose: the agent reports file writes only in user-data folders such as Documents and Downloads). No malware, no real shadow-copy deletion, nothing leaves this machine.
-# Run in a normal (not elevated) PowerShell:  .\capture_windows.ps1 -HostId win-test-01 [-Rounds 3]
-param([Parameter(Mandatory)][string]$HostId, [int]$Rounds = 3, [string[]]$Only = @(), [int]$Secs = 90, [string]$Out = "$env:USERPROFILE\ghostlab_capture", [string]$Work = "$env:USERPROFILE\Documents\ghostlab")
+# Run in a normal (not elevated) PowerShell:  .\capture_windows.ps1 -HostId win-test-01 [-Rounds 3] [-SkipBaseline]
+# Windows has no sensor events for failed logons or privilege changes, so the two Linux scenarios auth_bruteforce and priv_misuse have no Windows counterpart here (they would be undetectable, not harmless).
+param([Parameter(Mandatory)][string]$HostId, [int]$Rounds = 3, [string[]]$Only = @(), [switch]$SkipBaseline, [int]$Secs = 90, [string]$Out = "$env:USERPROFILE\ghostlab_capture", [string]$Work = "$env:USERPROFILE\Documents\ghostlab")
 $ErrorActionPreference = "Continue"
 New-Item -ItemType Directory -Force $Out, $Work | Out-Null
 $Log = Join-Path $Out "capture.jsonl"; if (-not (Test-Path $Log)) { New-Item $Log -ItemType File | Out-Null }
@@ -39,7 +40,7 @@ function S-ShadowCopyDelete {  # a COPY of whoami.exe named vssadmin.exe: the na
 function S-LolbinChain { cmd.exe /c "powershell.exe -NoProfile -Command ""cmd.exe /c echo ghostlab"" " | Out-Null; Start-Sleep 1 }
 
 Write-Host "capture log: $Log  host=$HostId rounds=$Rounds (do not use this PC for anything else while it runs)"
-Mark baseline_start; Start-Sleep 180; Mark baseline_end; Start-Sleep 45
+if (-not $SkipBaseline) { Mark baseline_start; Start-Sleep 180; Mark baseline_end; Start-Sleep 45 }   # 3 min is too short to learn from: use baseline_windows.ps1 for the real baseline, then -SkipBaseline here
 $plan = @(@("benign_dev_build","B-DevBuild"),@("benign_office_idle","B-OfficeIdle"),@("benign_backup_job","B-BackupJob"),@("benign_admin_script","B-AdminScript"),@("benign_patching","B-Patching"),@("benign_install","B-Install"),@("benign_large_copy","B-LargeCopy"),@("benign_archive","B-Archive"),@("benign_browse","B-Browse"),@("benign_log_rotate","B-LogRotate"),@("benign_sysinfo","B-SysInfo"),
           @("sim_bulk_file_modify","S-BulkFileModify"),@("sim_beacon","S-Beacon"),@("sim_shadow_copy_delete","S-ShadowCopyDelete"),@("sim_lolbin_chain","S-LolbinChain"),@("sim_beacon_slow","S-BeaconSlow"))
 if ($Only.Count -gt 0) { $plan = @($plan | Where-Object { $Only -contains $_[0] }) }

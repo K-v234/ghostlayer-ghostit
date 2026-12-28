@@ -23,7 +23,20 @@ Normal (not elevated) PowerShell, nothing else running. Copy `scripts\lab\captur
 ```
 .\capture_windows.ps1 -HostId win-test-01 -Rounds 3
 ```
-Run Linux and Windows one after the other, or together if you leave both alone.
+Run Linux and Windows one after the other. NEVER together: the VM and ORIONX are one physical machine, and each capture disturbs the other.
+
+### 2b. Windows quiet baseline and the evaluation (28 Dec 2026)
+The 3-minute baseline inside `capture_windows.ps1` is only enough to label the run. To learn what normal looks like, record a long quiet baseline first, with the PC left alone and the VM idle:
+```
+.\baseline_windows.ps1 -HostId win-test-01 -Minutes 150
+.\capture_windows.ps1 -HostId win-test-01 -Rounds 4 -SkipBaseline
+```
+Windows has five attack simulations (bulk file modify, beacon, slow beacon, shadow-copy delete, built-in-tool chain). Failed-logon and privilege scenarios have no Windows counterpart because the Windows agent sends no such events; do not read their absence as "detected nothing".
+Evaluate with the same tool as Linux, naming the platform (export the baseline and the capture as in step 3, one log file for each):
+```
+python3 -m model_pipeline.gie.family_eval --host win-test-01 --platform windows --train-events BASE_EVENTS --train-capture BASE_LOG --eval-events EVAL_EVENTS --eval-capture EVAL_LOG
+```
+The numbers are for this one PC. Windows needs at least three machines before any result is more than a first look.
 
 ## 3. Export the events (VM, after both finish)
 Take the first and last `t` from the capture logs (`head -1` / `tail -1` of each `capture.jsonl`, minus/plus 60 s), then:
