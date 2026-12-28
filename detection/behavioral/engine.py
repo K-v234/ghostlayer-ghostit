@@ -30,6 +30,10 @@ try:
     from . import review_log
 except ImportError:                       # optional opt-in logger: a missing file must never stop detection (it did on 28 Dec: the module was not in the container)
     review_log = None
+try:
+    from .shadow_tap import ShadowTap
+except Exception:                         # optional, opt-in: a missing or broken tap must never stop detection
+    ShadowTap = None
 
 log = logging.getLogger(__name__)
 
@@ -83,6 +87,7 @@ class BehavioralAIEngine:
     One instance handles all entities.
     Thread-safe — can be called from multiple threads.
     """
+    _shadow_tap = None      # class default so an engine built without __init__ (tests) still works; __init__ sets the real tap
 
     def __init__(self, pipeline_host: str = "127.0.0.1",
                  pipeline_port: int = 9000,
@@ -95,6 +100,10 @@ class BehavioralAIEngine:
         self._tcp_forward = _os.environ.get("GHOST_B001_TCP_FORWARD", "0") == "1"
         self.alert_sink = None   # callable(dict) for alerts with no other durable path (cross-entity audit)
         self.window_sec    = window_sec
+        try:
+            self._shadow_tap = ShadowTap(window_sec=window_sec) if ShadowTap else None
+        except Exception:
+            self._shadow_tap = None
 
         # Per-entity state
         self._windows:   dict[str, FeatureWindow]   = {}
@@ -169,6 +178,8 @@ class BehavioralAIEngine:
 
             # Add to window
             window.add_event(event)
+            if self._shadow_tap is not None:
+                self._shadow_tap.add(entity_id, event)       # shadow only: a second score is logged, nothing here reads it
 
             # Flush window if expired
             if window.is_expired:
@@ -206,6 +217,8 @@ class BehavioralAIEngine:
                     source         = "cade",
                     rationale      = drift.recommendation,
                 )
+                if self._shadow_tap is not None:
+                    self._shadow_tap.note(entity_id, 1.0, True)
                 self._forward(alert)
                 return alert
 
@@ -231,6 +244,8 @@ class BehavioralAIEngine:
         _cust, _mach = self.__dict__.get("_ident", {}).get(entity_id, ("", ""))
         if review_log is not None:
             review_log.log_window(entity_id, fv, final_score, anomalous, _cust, _mach)
+        if self._shadow_tap is not None:
+            self._shadow_tap.note(entity_id, final_score, anomalous)
         if anomalous:
             self.stats_unlearned += 1
             z_scores = {f: baseline.trackers[f].peek(v) for f, v in fv.items() if f in baseline.trackers}
