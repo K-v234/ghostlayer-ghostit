@@ -168,6 +168,9 @@ def build_rows(events_path, capture_path, window_s=WINDOW_S, exclude=(), scope="
             if not in_tree:
                 stats["out_of_scope_events"] += 1
                 continue
+        c_ = e.get("coalesced")                           # ClickHouse may quote integers; a number the feature code cannot read would silently count as 1
+        if isinstance(c_, str) and c_.strip().isdigit():
+            e["coalesced"] = int(c_)
         raw = e.get("ts")                                  # the agent's own clock, kept for gap measurements (`ts` below becomes platform time)
         if isinstance(raw, str) and raw.strip().isdigit():
             raw = int(raw)
