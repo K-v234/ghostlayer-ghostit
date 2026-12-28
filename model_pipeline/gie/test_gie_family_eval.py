@@ -264,6 +264,13 @@ class Lowo(unittest.TestCase):
         self.assertLess(lf, pf / 3)                 # in a fold the other workload has taught the scorer what 'worker' does
         self.assertGreater(lo["budgets"]["25"]["family"]["attack_run_share_by_scenario"]["sim_lolbin_chain"], 0.5)
 
+    def test_the_held_out_workload_is_never_in_its_own_training(self):
+        fit, cal, items, _ = self.parts()
+        only = [(b, p) for b, p in items if p["scenario_id"] in ("benign_dev_build", "sim_lolbin_chain")]
+        lo = F.lowo(fit, cal, only, [25])
+        # no other workload exists to teach the scorer what 'worker' does, so the held-out dev build must still look foreign
+        self.assertGreater(lo["budgets"]["25"]["family"]["false_alarms_per_day"], 500)
+
     def test_the_platforms_own_detection_events_are_not_behaviour(self):
         fit, cal, items, stats = self.parts()
         self.assertGreater(stats["own_events_skipped"], 100)
