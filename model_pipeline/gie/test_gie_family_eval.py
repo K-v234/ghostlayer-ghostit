@@ -92,6 +92,27 @@ class FamilyEval(unittest.TestCase):
         self.assertIn("first-seen item", txt)
         self.assertIsInstance(r["novelty_top_items_in_benign"], list)
 
+    def test_signal_check_says_what_the_runner_emitted_and_which_feature_moved(self):
+        _, r = self.run_eval((25,))
+        v = r["signals"]["sim_lolbin_chain"]
+        self.assertEqual(v["runner_events"], 180)
+        self.assertEqual(dict(v["by_type"])["exec"], 180)
+        self.assertEqual(v["mapped_share"], 1.0)
+        self.assertEqual(v["by_program"][0][0], "cron")
+        top = v["busiest_program_top_feature"][0]
+        self.assertEqual(top["program"], "cron")
+        self.assertIn(top["feature"], ("proc_spawn_rate", "proc_spawn_diversity"))
+        self.assertGreater(top["median_ratio"], 5)
+        self.assertIn("SIGNAL CHECK", F.render(r))
+
+    def test_a_private_destination_is_its_network_not_its_machine(self):
+        self.assertEqual(F._dest({"daddr": "172.18.0.19:443"}), "172.18.*")
+        self.assertEqual(F._dest({"daddr": "172.18.0.5"}), "172.18.*")
+        self.assertEqual(F._dest({"daddr": "192.168.154.130:22"}), "192.168.*")
+        self.assertEqual(F._dest({"daddr": "10.1.2.3"}), "10.1.*")
+        self.assertEqual(F._dest({"daddr": "8.8.8.8:53"}), "8.8.8.8")          # a public address keeps its identity
+        self.assertEqual(F._dest({"daddr": "172.40.0.1"}), "172.40.0.1")       # 172.40 is not private
+
     def test_alert_budget_is_kept_on_calibration_and_reported_honestly_on_eval(self):
         st, r = self.run_eval((50, 400))
         for N in (50, 400):
