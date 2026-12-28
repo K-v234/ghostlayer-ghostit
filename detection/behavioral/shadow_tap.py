@@ -32,17 +32,21 @@ def _load_models(spec):
     return out
 
 
-def _score(m, values, observed, names):
-    best = 0.0
-    n = 0
+def _contrib(m, values, observed, names):
+    """-> [(z_over_ref, name, value, median)] for every usable observed feature, largest first."""
+    out = []
     for j, name in enumerate(names):
         if j >= len(m["med"]) or not m["usable"][j] or not observed.get(name):
             continue
-        n += 1
-        z = abs((values.get(name, 0.0) - m["med"][j]) / m["scale"][j]) / m["ref"][j]
-        if z > best:
-            best = z
-    return best if n else None
+        v = values.get(name, 0.0)
+        out.append((abs((v - m["med"][j]) / m["scale"][j]) / m["ref"][j], name, v, m["med"][j]))
+    out.sort(reverse=True)
+    return out
+
+
+def _score(m, values, observed, names):
+    c = _contrib(m, values, observed, names)
+    return c[0][0] if c else None
 
 
 class ShadowTap:
@@ -131,9 +135,11 @@ class ShadowTap:
             if quality:
                 rec["quality"] = list(quality)
             else:
-                c = _score(m, values, observed, names)
-                if c is not None:
-                    rec.update(candidate=round(c, 6), status="ok", flag=bool(c >= m["threshold"]))
+                c = _contrib(m, values, observed, names)
+                if c:
+                    rec.update(candidate=round(c[0][0], 6), status="ok", flag=bool(c[0][0] >= m["threshold"]),
+                               top=[[n, round(v, 4), round(md, 4), round(z, 3)] for z, n, v, md in c[:3]],
+                               unobserved=[n for n in names if not observed.get(n)])
         self._write(rec)
 
     def _write(self, rec):
