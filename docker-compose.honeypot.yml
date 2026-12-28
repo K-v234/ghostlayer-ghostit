@@ -15,11 +15,18 @@ services:
       - deception
     ports:
       - "2222:2222"
+      # passive decoys (off unless GHOST_DECOY_PORTS is set). Default publish is loopback-only on high ports; to expose a decoy on the real port
+      # set e.g. GHOST_DECOY_SMB_BIND=0.0.0.0:445 before the redeploy (check `ss -ltn` first that nothing else uses it).
+      - "${GHOST_DECOY_SMB_BIND:-127.0.0.1:4450}:4450"
+      - "${GHOST_DECOY_RDP_BIND:-127.0.0.1:3390}:3390"
+      - "${GHOST_DECOY_MYSQL_BIND:-127.0.0.1:3307}:3307"
+      - "${GHOST_DECOY_MSSQL_BIND:-127.0.0.1:1434}:1434"
     environment:
       GHOST_BROKERS: redpanda:9092
       GHOST_DECEPTION_TENANT: ${GHOST_DECEPTION_TENANT:-customer-test-001}
       GHOST_ALERT_SPOOL: /spool/honeypot_alert_spool.jsonl
       HONEYPOT_PORT: "2222"
+      GHOST_DECOY_PORTS: ${GHOST_DECOY_PORTS:-}
     volumes:
       - ./detection/alert_publisher.py:/app/alert_publisher.py:ro
       - ghostit-honeypot-spool:/spool

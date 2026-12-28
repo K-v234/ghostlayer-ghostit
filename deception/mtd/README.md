@@ -1,7 +1,7 @@
 # C3: Moving Target Deception
 Owner: Keerthivahanan
 
-# STATUS: rotator and decoy logic code-complete (July 13, 2026); WireGuard announcer tested offline only — live tunnel proof and rotator wiring not done
+# STATUS (corrected 28 Dec 2026): `decoy_identity.py` IS wired: the canary HTTP face takes its Server banner and hostname from it and rotates on an HMAC schedule (canary/server.py). `rotator.py`, `topology_decoys.py` and `wireguard_announce.py` are code with no service; the WireGuard announcer is tested offline only.
 ## Files:
 - rotator.py — DeceptionAsset rotation scheduling (HMAC-jittered), confirmed working
 - topology_decoys.py — TopologyDecoyManager (ARP/mDNS flooding), confirmed logic works, needs `subprocess`-level network testing
