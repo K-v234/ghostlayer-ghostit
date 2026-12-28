@@ -137,7 +137,10 @@ class Bucket:
         self.tree_ev = Counter()
 
 
-def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S):
+OWN_PREFIX = "detection:"      # the platform's own rule engine writes events under this program name; they are our OUTPUT, not host behaviour
+
+
+def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S, stats=None):
     """Yield one Bucket per 15 s that had events: a whole-host feature vector, one vector per program family, the first-seen candidates, and which families
     held runner-tree events. `events` must be sorted by time. Memory does not grow with the capture."""
     pidcomm, cur, win = {}, None, {}
@@ -151,6 +154,10 @@ def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S)
     for e in events:
         sec = e["ts"]
         pid, comm = _int(e.get("pid")), family_of(e)
+        if comm.startswith(OWN_PREFIX):
+            if stats is not None:
+                stats["own_events_skipped"] = stats.get("own_events_skipped", 0) + 1
+            continue
         parent = pidcomm.get(_int(e.get("ppid")), "?")
         if pid and comm != "?":
             pidcomm[pid] = comm
@@ -285,21 +292,29 @@ def _span(per):
     return min(p["start"] for p in per), max(p["end"] for p in per)
 
 
-def train(events_path, capture_path, host, platform="linux"):
-    """Fit and calibrate on a declared benign baseline. -> state dict (fitted scorers, calibration scores, counts)."""
+def collect_baseline(events_path, capture_path, host, platform="linux", stats=None):
+    """The labelled-benign windows of the declared baseline, in time order."""
     per = [p for p in _periods(capture_path, host) if p["label"] == "benign"]
     if not per:
         raise C.CaptureError("no benign period declared in %s" % capture_path)
     t0, t1 = _span(per)
     bk = []
-    for b in stream_buckets(iter_events(events_path, host), host, t0, t1, platform):
+    for b in stream_buckets(iter_events(events_path, host), host, t0, t1, platform, stats=stats):
         p, why = C._label(b.ws, b.ws + WINDOW_S, per)
         if p is not None and why == "labelled":
             bk.append(b)
     if len(bk) < 40:
         raise C.CaptureError("only %d benign windows with events: a baseline needs far more" % len(bk))
+    return bk
+
+
+def split_baseline(bk):
     cut = len(bk) // 2
-    fit, cal = bk[:cut], bk[cut:]
+    return bk[:cut], bk[cut:]
+
+
+def fit_state(fit, cal):
+    """Fit every scorer on `fit` buckets (benign only) and record the scores `cal` buckets get (also benign only; used to set thresholds)."""
     HX, HM = np.array([b.host[0] for b in fit]), np.array([b.host[1] for b in fit])
     fams = defaultdict(list)
     for b in fit:
@@ -324,6 +339,11 @@ def train(events_path, capture_path, host, platform="linux"):
     return st
 
 
+def train(events_path, capture_path, host, platform="linux", stats=None):
+    """Fit and calibrate on a declared benign baseline (first half fits, second half calibrates)."""
+    return fit_state(*split_baseline(collect_baseline(events_path, capture_path, host, platform, stats)))
+
+
 def score_bucket(st, b, learn=False):
     """-> {scorer: (score, best_family)}. `learn` lets the novelty sets absorb the window AFTER it was scored (calibration only; never during evaluation)."""
     x, m = b.host
@@ -342,17 +362,28 @@ def score_bucket_simple(st, b, learn=False):
     return score_bucket(st, b, learn)[0]
 
 
-def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
+def collect_eval(events_path, capture_path, host, platform="linux", stats=None):
+    """-> [(bucket, period)] for every labelled window of the eval capture. The runner's process tree is followed only to describe attack windows."""
     per = _periods(capture_path, host)
     t0, t1 = _span(per)
+    root = next((p["pid"] for p in per if p.get("pid")), None)
+    items = []
+    for b in stream_buckets(iter_events(events_path, host), host, t0, t1, platform, tree=Tree(root), stats=stats):
+        p, why = C._label(b.ws, b.ws + WINDOW_S, per)
+        if p is not None and why == "labelled":
+            items.append((b, p))
+    return items
+
+
+def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
+    return evaluate_items(st, collect_eval(events_path, capture_path, host, platform), budgets)
+
+
+def evaluate_items(st, items, budgets):
     frozen = dict(st)
     frozen["novelty"] = st["novelty"].freeze_copy()
-    root = next((p["pid"] for p in per if p.get("pid")), None)
     rows = []
-    for b in stream_buckets(iter_events(events_path, host), host, t0, t1, platform, tree=Tree(root)):
-        p, why = C._label(b.ws, b.ws + WINDOW_S, per)
-        if p is None or why != "labelled":
-            continue
+    for b, p in items:
         sc, fs = score_bucket(frozen, b)
         nov = sorted("%s>%s" % x if isinstance(x[1], str) and x in b.pairs else "%s@%s" % x for x in ((b.pairs - frozen["novelty"].pairs) | (b.dests - frozen["novelty"].dests)))
         rows.append({"p": p, "attack": p["label"] == "malicious", "scores": sc, "fam_scores": fs, "tree_fams": b.tree_fams, "novel": nov,
@@ -405,6 +436,62 @@ def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
     res["novelty_benign_windows_with_any"] = sum(1 for r in benign if r["novel"])
     res["novelty_top_items_in_benign"] = sorted(cnt.items(), key=lambda kv: -kv[1])[:15]
     return res
+
+
+def lowo(base_fit, base_cal, items, budgets):
+    """LEAVE ONE WORKLOAD OUT. The declared benign runs of the eval capture (dev build, backup, patching ...) are programs a quiet baseline never saw.
+    For each benign workload W: fit on the quiet baseline plus HALF of the other workloads' runs, calibrate on the quiet baseline's calibration half plus the
+    other half of those runs, then test on W (never seen in any form) and on every attack window. Thresholds come from calibration only, per budget.
+    -> pooled false alarms per day on the held-out workloads, and per scenario the share of attack runs detected (mean over folds)."""
+    ben = [(b, p) for b, p in items if p["label"] == "benign"]
+    atk = [(b, p) for b, p in items if p["label"] == "malicious"]
+    names = sorted({p["scenario_id"] for _, p in ben})
+    runs = defaultdict(lambda: defaultdict(list))
+    for b, p in atk:
+        runs[(p["run_id"], p["scenario_id"])]["w"].append(b)
+    acc = {str(N): {s: {"flags": 0, "windows": 0, "by_workload": defaultdict(int), "det": defaultdict(float), "folds": 0, "cal_rate": []} for s in SCORERS} for N in budgets}
+    for W in names:
+        others = [(b, p) for b, p in ben if p["scenario_id"] != W]
+        ids = sorted({p["run_id"] for _, p in others})
+        fit_ids = set(ids[0::2])
+        fit = list(base_fit) + [b for b, p in others if p["run_id"] in fit_ids]
+        cal = list(base_cal) + [b for b, p in others if p["run_id"] not in fit_ids]
+        st = fit_state(fit, cal)
+        frozen = dict(st)
+        frozen["novelty"] = st["novelty"].freeze_copy()
+        held = [score_bucket_simple(frozen, b) for b, p in ben if p["scenario_id"] == W]
+        arun = {k: [score_bucket_simple(frozen, b) for b in v["w"]] for k, v in runs.items()}
+        for N in budgets:
+            for s in SCORERS:
+                thr, rate = threshold_for_budget(st["cal_scores"][s], st["cal_span_s"], N)
+                if thr is None:
+                    continue
+                a = acc[str(N)][s]
+                f = sum(1 for sc in held if not math.isnan(sc[s][0]) and sc[s][0] > thr)
+                a["flags"] += f
+                a["windows"] += len(held)
+                a["by_workload"][W] += f
+                a["folds"] += 1
+                a["cal_rate"].append(rate)
+                per_sc = defaultdict(lambda: [0, 0])
+                for (rid, sid), scs in arun.items():
+                    per_sc[sid][1] += 1
+                    per_sc[sid][0] += 1 if any((not math.isnan(x[s][0])) and x[s][0] > thr for x in scs) else 0
+                for sid, (d, n) in per_sc.items():
+                    a["det"][sid] += d / n
+    out = {"workloads": names, "budgets": {}}
+    for N, per in acc.items():
+        out["budgets"][N] = {}
+        for s, a in per.items():
+            if not a["folds"]:
+                out["budgets"][N][s] = None
+                continue
+            out["budgets"][N][s] = {
+                "false_alarms_per_day": a["flags"] * DAY_S / (a["windows"] * WINDOW_S) if a["windows"] else None, "held_out_windows": a["windows"],
+                "calibration_alerts_per_day_mean": float(np.mean([x for x in a["cal_rate"] if x is not None])),
+                "attack_run_share_by_scenario": {k: round(v / a["folds"], 2) for k, v in sorted(a["det"].items())},
+                "workloads_that_raised_alarms": {k: v for k, v in sorted(a["by_workload"].items(), key=lambda kv: -kv[1]) if v}}
+    return out
 
 
 def signal_report(attack, benign, st):
@@ -506,6 +593,22 @@ def render(res):
             if v:
                 L_.append("  %-9s fa/day %6.1f | attack windows %3d | runs %2d/%d | %s" % (s, v["benign_false_alarms_per_day"], v["attack_windows_flagged"], v["runs_detected"], v["runs"],
                           " ".join("%s %s" % (k.replace("sim_", ""), x) for k, x in v["by_scenario"].items())))
+    if res.get("lowo"):
+        L_.append("")
+        L_.append("LEAVE-ONE-WORKLOAD-OUT (honest: thresholds from calibration only; each benign workload is tested by a model that never saw it; %d workloads)" % len(res["lowo"]["workloads"]))
+        for N, per in res["lowo"]["budgets"].items():
+            L_.append("budget %s alerts/day (calibration)" % N)
+            for s in SCORERS:
+                v = per.get(s)
+                if not v:
+                    continue
+                L_.append("  %-9s false alarms/day on held-out workloads %7.1f (%d windows) | attack runs detected: %s" % (
+                    s, v["false_alarms_per_day"] or 0.0, v["held_out_windows"], " ".join("%s %.0f%%" % (k.replace("sim_", ""), 100 * x) for k, x in v["attack_run_share_by_scenario"].items())))
+                if v["workloads_that_raised_alarms"]:
+                    L_.append("            raised alarms: %s" % ", ".join("%s %d" % kv for kv in list(v["workloads_that_raised_alarms"].items())[:6]))
+    if res.get("own_events_skipped"):
+        L_.append("")
+        L_.append("platform's own detection events left out of the windows: %d" % res["own_events_skipped"])
     L_.append("")
     L_.append("SIGNAL CHECK: what the runner's own processes emitted per scenario (ratio = that program's feature vs its own baseline: 1 = at its usual top, >1 = beyond it)")
     for sid, v in res["signals"].items():
@@ -537,8 +640,14 @@ def main(argv=None):
     a = p.parse_args(argv)
     budgets = [float(x) for x in a.budgets.split(",") if x]
     try:
-        st = train(a.train_events, a.train_capture, a.host, a.platform)
-        res = evaluate(st, a.eval_events, a.eval_capture, a.host, budgets, a.platform)
+        stats = {}
+        base = collect_baseline(a.train_events, a.train_capture, a.host, a.platform, stats)
+        fit, cal = split_baseline(base)
+        st = fit_state(fit, cal)
+        items = collect_eval(a.eval_events, a.eval_capture, a.host, a.platform, stats)
+        res = evaluate_items(st, items, budgets)
+        res["lowo"] = lowo(fit, cal, items, budgets)
+        res["own_events_skipped"] = stats.get("own_events_skipped", 0)
     except C.CaptureError as ex:
         sys.exit("refused: %s" % ex)
     print(render(res))
