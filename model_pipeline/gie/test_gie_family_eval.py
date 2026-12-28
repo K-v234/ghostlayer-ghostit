@@ -337,6 +337,12 @@ class Flow(unittest.TestCase):
         self.assertEqual(v["by_scenario"], {"sim_auth_bruteforce": "1/1", "sim_beacon": "1/1", "sim_priv_misuse": "1/1"})
         self.assertEqual(v["benign_false_alarms"], 0)
 
+    def test_flow_debug_names_each_group_and_its_parts(self):
+        st = F.train(self.tr_ev, self.tr_cap, HOST)
+        out = F.flow_debug(st, F.collect_eval(self.ev_ev, self.ev_cap, HOST), 25)
+        self.assertIn("ATTACK sim_beacon", out)
+        self.assertIn("winning part", out)
+
     def test_a_pair_is_a_program_and_a_destination_not_the_host(self):
         # many programs each connecting rarely look regular only when they are split by destination
         b = F.Bucket(0, 0.0)

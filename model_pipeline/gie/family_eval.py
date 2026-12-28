@@ -740,6 +740,31 @@ def render(res):
     return "\n".join(L_)
 
 
+def flow_debug(st, items, budget=50.0):
+    """Why does the flow scorer score what it scores? Per group (a benign workload or an attack scenario): the raw parts and the surprise, median and max."""
+    fm = st["flow"].freeze_copy()
+    thr, _ = threshold_for_budget(st["cal_scores"]["flow"], st["cal_span_s"], budget)
+    cal = sorted(st["cal_scores"]["flow"])
+    out = ["FLOW DIAGNOSTIC (budget %g/day) threshold %s; calibration flow scores: min %.2f median %.2f max %.2f; fitted ceiling log10(n+1)=%.2f; periodic pairs known from benign: %d"
+           % (budget, thr, cal[0], cal[len(cal) // 2], cal[-1], math.log10(len(fm.sur["fanin"].v) + 1), len(fm.known_periodic))]
+    g = defaultdict(list)
+    for b, p in items:
+        v, bp = fm.parts(b, fm.known_periodic)
+        sc, top = fm.score(b)
+        g[("ATTACK " if p["label"] == "malicious" else "benign ") + p["scenario_id"]].append((v, sc, top, len(b.beacon)))
+    for k in sorted(g):
+        r = g[k]
+        med = lambda f: float(np.median([f(x) for x in r]))
+        mx = lambda f: max(f(x) for x in r)
+        tops = Counter(x[2] for x in r)
+        out.append("  %-34s n=%3d fanin med %6.0f max %6.0f | priv med %.0f max %.0f | beacon pairs med %.0f | score med %.2f max %.2f | winning part %s"
+                   % (k, len(r), med(lambda x: x[0]["fanin"]), mx(lambda x: x[0]["fanin"]), med(lambda x: x[0]["priv"]), mx(lambda x: x[0]["priv"]),
+                      med(lambda x: x[3]), med(lambda x: x[1]), mx(lambda x: x[1]), dict(tops)))
+    fi = fm.sur["fanin"].v
+    out.append("  fitted benign fan-in: median %.0f p95 %.0f max %.0f; priv max %.0f" % (np.median(fi), np.percentile(fi, 95), fi.max(), fm.sur["priv"].v.max()))
+    return "\n".join(out)
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="family_eval")
     p.add_argument("--host", required=True)
@@ -750,6 +775,7 @@ def main(argv=None):
     p.add_argument("--eval-capture", required=True)
     p.add_argument("--budgets", default="20,50,100,200")
     p.add_argument("--json", default="")
+    p.add_argument("--flow-debug", action="store_true", help="print the flow scorer's raw parts per workload and scenario, then stop")
     a = p.parse_args(argv)
     budgets = [float(x) for x in a.budgets.split(",") if x]
     try:
@@ -758,6 +784,9 @@ def main(argv=None):
         fit, cal = split_baseline(base)
         st = fit_state(fit, cal)
         items = collect_eval(a.eval_events, a.eval_capture, a.host, a.platform, stats)
+        if a.flow_debug:
+            print(flow_debug(st, items, budgets[0]))
+            return 0
         res = evaluate_items(st, items, budgets)
         res["lowo"] = lowo(fit, cal, items, budgets)
         res["own_events_skipped"] = stats.get("own_events_skipped", 0)
