@@ -24,6 +24,12 @@ int main() {
     CHECK(dest_text("10.0.0.1 extra").empty());                      // spaces refused
     CHECK(dest_text(std::string("10.0.0.1\0x", 10)).empty());        // control character refused
     CHECK(dest_text(std::string(56, '1')).empty());                  // longer than the field can hold
+    // owner process: the payload wins when it is a real id, otherwise the header's id stays
+    CHECK(owner_pid(4, 29736) == 29736);
+    CHECK(owner_pid(4, 0) == 4);
+    CHECK(owner_pid(4, 0xFFFFFFFFu) == 4);
+    CHECK(owner_pid(0, 812) == 812);
+    CHECK(owner_pid(500, 500) == 500);
     std::printf("ok\n");
     return 0;
 }

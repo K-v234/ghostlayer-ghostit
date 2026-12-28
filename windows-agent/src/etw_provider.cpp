@@ -1210,6 +1210,8 @@ bool EtwProvider::parse_network_event(PEVENT_RECORD record, ghost_event_t& out)
         return false;
     fill_common_fields(record, out);
     out.event_type = GHOST_EVT_NET_CONNECT;
+    // Whose connection it is: the header names the kernel for many connects, the payload names the owner (field audit 28 Dec 2026).
+    out.pid = ghost_net::owner_pid(out.pid, static_cast<uint32_t>(read_property_ulong(record, L"PID")));
     // Confirmed via live schema dump: real property names are lowercase
     // "daddr"/"dport"/"sport", not "DestAddress"/"DestPort"/"SourcePort"
     // -- this Kernel-Network schema uses different naming than the
