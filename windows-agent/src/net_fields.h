@@ -30,4 +30,13 @@ inline std::string dest_text(const std::string& path) {
     return path;
 }
 
+// Which process a network event belongs to. The ETW event header names the process that was running when the kernel logged the
+// event, which for many connects is the System process (pid 4) or 0, not the program that made the connection (found by the
+// 28 Dec 2026 field audit). The Kernel-Network payload carries the owner in its PID property. Use it when it is a real process id;
+// otherwise keep the header's id. 0 and 0xFFFFFFFF mean "not given".
+inline uint32_t owner_pid(uint32_t header_pid, uint32_t payload_pid) {
+    if (payload_pid == 0 || payload_pid == 0xFFFFFFFFu) return header_pid;
+    return payload_pid;
+}
+
 }  // namespace ghost_net
