@@ -1,0 +1,433 @@
+"""GIE-13: OFFLINE comparison of how we score behaviour, judged by an ALERT BUDGET instead of a hand-picked threshold. Read-only: changes no live
+scoring, threshold, model or file. Lab data written by us: a measurement, not a validation claim.
+
+  python3 -m model_pipeline.gie.family_eval --host vm-test \
+      --train-events BASE/events.jsonl --train-capture BASE/capture.jsonl \
+      --eval-events CAP/events.jsonl  --eval-capture CAP/capture.jsonl [--budgets 20,50,100,200] [--json OUT]
+
+Why: lab capture 5/6 showed the whole-host scorer cannot tell a small attack from the platform's own busy background (best case: half of the attack
+windows at ~340 false alarms a day). Three ideas are compared on the SAME events, each at the SAME number of false alarms per day:
+  host_old   the scorer used today in shadow mode (whole host, one window per 15 s)
+  host       the same idea with a sane scale floor (a feature that is always 0 in the baseline is scaled by ONE event, not by 0.001)
+  family     one window per process family (program name) per 15 s, each family judged against its own baseline; a family with too little history
+             is judged against the population of all families (peer comparison). The alert names the family: the analyst sees WHICH program.
+  novelty    count of first-seen (parent program -> program) pairs and first-seen (program -> destination) pairs in the 15 s window
+Nothing here sees a label while scoring. The declared lab periods and the runner's process tree are used only AFTERWARDS to say which windows were attacks.
+
+Method (fixed in advance):
+  * train capture = a declared quiet baseline. Its first half FITS every scorer; its second half CALIBRATES: for a budget of N alerts per day the
+    threshold is the score that the calibration half exceeds at most N/day times (a flag is score > threshold, one flagged 15 s window = one alert, no merging).
+  * eval capture = the attack runs and the benign periods declared in it. Scorers are frozen (novelty sets too: an attack is not allowed to teach them).
+  * reported per budget: false alarms per day on the eval capture's benign windows, attack windows flagged, attack RUNS with at least one flagged window.
+A budget below one alert per calibration window cannot be resolved with a short baseline: the report says what one alert is worth."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import sys
+from collections import defaultdict
+
+import numpy as np
+
+from . import bench as B
+from . import capture as C
+from . import lab as L
+
+V2 = L.V2
+NAMES = V2.NAMES_V4
+WINDOW_S = 15.0
+MIN_FAMILY_WINDOWS = 30          # fewer fitted windows than this: judge the family against the population
+DAY_S = 86400.0
+SCORERS = ("host_old", "host", "family", "novelty")
+
+
+# ------------------------------------------------------------------ events
+def _int(x):
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return 0
+
+
+def family_of(e):
+    c = (e.get("comm") or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if c.endswith(".exe"):
+        c = c[:-4]
+    return c or "?"
+
+
+def _dest(e):
+    d = str(e.get("daddr") or e.get("path") or e.get("file") or "")
+    if d.count(".") == 3 and d.count(":") == 1:          # a.b.c.d:port -> a.b.c.d (the port of a client is noise; the host is the identity)
+        d = d.split(":")[0]
+    return d
+
+
+def iter_events(path, host):
+    """Time-sorted export -> events of `host` with `ts` = platform wall seconds, `ts_agent` = agent clock, `coalesced` an int. Same rules as capture.build_rows."""
+    seen = set()
+    for e in C._jsonl(path):
+        h = e.get("machine_id") or e.get("host")
+        if h != host:
+            continue
+        u = e.get("event_uuid")
+        if u:
+            if u in seen:
+                continue
+            seen.add(u)
+        c_ = e.get("coalesced")
+        if isinstance(c_, str) and c_.strip().isdigit():
+            e["coalesced"] = int(c_)
+        raw = e.get("ts")
+        if isinstance(raw, str) and raw.strip().isdigit():
+            raw = int(raw)
+        e["ts_agent"] = raw if isinstance(raw, (int, float)) and not isinstance(raw, bool) else None
+        ts = e.get("wall")
+        if ts is None:
+            ts = e.get("ts")
+        if isinstance(ts, str) and ts.strip().replace(".", "", 1).isdigit():
+            ts = float(ts) if "." in ts else int(ts)
+        if not isinstance(ts, (int, float)) or isinstance(ts, bool):
+            continue
+        sec = ts / 1e9 if ts > 1e12 else float(ts)
+        if not (1.5e9 <= sec <= 4e9):
+            continue
+        e["ts"] = sec
+        yield e
+
+
+class Tree:
+    """The runner's process tree. Used ONLY to say afterwards which program windows held attack activity. Never an input to a score."""
+
+    def __init__(self, root):
+        self.root, self.pids = root, ({int(root)} if root else set())
+
+    def member(self, e):
+        pid, ppid = _int(e.get("pid")), _int(e.get("ppid"))
+        if not self.root and pid and "capture_" in (e.get("args") or "") and ("capture_linux.sh" in e["args"] or "capture_windows.ps1" in e["args"]):
+            self.root = pid
+            self.pids.add(pid)
+        if pid and pid not in self.pids and ppid and ppid in self.pids:
+            self.pids.add(pid)
+        inside = bool(pid) and pid in self.pids
+        if (e.get("type") or "") in ("exit", "process_exit") and pid and pid != self.root:
+            self.pids.discard(pid)
+        return inside
+
+
+def _vec(w):
+    v, o, _ = w.compute()
+    return np.array([v[n] for n in NAMES], dtype=float), np.array([o[n] for n in NAMES], dtype=bool)
+
+
+class Bucket:
+    __slots__ = ("i", "ws", "host", "fams", "pairs", "dests", "tree_fams", "n")
+
+    def __init__(self, i, ws):
+        self.i, self.ws, self.host, self.fams = i, ws, None, {}
+        self.pairs, self.dests, self.tree_fams, self.n = set(), set(), set(), 0
+
+
+def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S):
+    """Yield one Bucket per 15 s that had events: a whole-host feature vector, one vector per program family, the first-seen candidates, and which families
+    held runner-tree events. `events` must be sorted by time. Memory does not grow with the capture."""
+    pidcomm, cur, win = {}, None, {}
+
+    def close():
+        b = cur
+        b.host = _vec(win["*"])
+        b.fams = {f: _vec(w) for f, w in win.items() if f != "*"}
+        return b
+
+    for e in events:
+        sec = e["ts"]
+        pid, comm = _int(e.get("pid")), family_of(e)
+        parent = pidcomm.get(_int(e.get("ppid")), "?")
+        if pid and comm != "?":
+            pidcomm[pid] = comm
+            if len(pidcomm) > 500000:
+                pidcomm.clear()
+        if not (t0 <= sec < t1 + window_s):
+            if tree is not None:
+                tree.member(e)
+            continue
+        i = int((sec - t0) // window_s)
+        if cur is not None and i < cur.i:
+            continue                                    # out-of-order: tolerated, as in capture.build_rows
+        if cur is None or i != cur.i:
+            if cur is not None:
+                yield close()
+            cur, win = Bucket(i, t0 + i * window_s), {}
+            win["*"] = L.V2.WindowV4(host, platform, window_start=cur.ws, window_sec=window_s)
+        f = comm
+        if f not in win:
+            win[f] = L.V2.WindowV4(host, platform, window_start=cur.ws, window_sec=window_s)
+        win["*"].add_event(e)
+        win[f].add_event(e)
+        cur.n += 1
+        kind = V2.EVENT_MAP.get(e.get("type") or e.get("event_type") or "")
+        if kind == "exec":
+            cur.pairs.add((parent, comm))
+        elif kind == "connect":
+            d = _dest(e)
+            if d:
+                cur.dests.add((comm, d))
+        if tree is not None and tree.member(e):
+            cur.tree_fams.add(f)
+    if cur is not None:
+        yield close()
+
+
+# ------------------------------------------------------------------ scorers (none of them takes a label)
+class Zscorer:
+    """Median/MAD z per feature, each divided by how far fitted windows reach on that feature (95th percentile, at least 1); score = largest ratio over
+    the features observed in the window. Same idea as FeatureCalibratedZ with ONE change: the scale floor is `quantum`, the smallest positive value
+    in the pooled data (= one event in that feature's own unit), not 0.001. A feature that is always 0 in the baseline therefore scores 'how many
+    events above usual', not 'infinity'."""
+
+    def fit(self, X, M, quantum):
+        n = X.shape[1]
+        self.med = np.array([np.median(X[M[:, j], j]) if M[:, j].any() else 0.0 for j in range(n)])
+        mad = np.array([np.median(np.abs(X[M[:, j], j] - self.med[j])) if M[:, j].any() else 0.0 for j in range(n)])
+        self.scale = np.maximum(1.4826 * mad, quantum)
+        self.usable = M.mean(axis=0) >= 0.5
+        z = np.abs((X - self.med) / self.scale)
+        self.ref = np.array([max(float(np.quantile(z[M[:, j], j], 0.95)) if M[:, j].any() else 1.0, 1.0) for j in range(n)])
+        return self
+
+    def score(self, x, m):
+        ok = m & self.usable
+        if not ok.any():
+            return float("nan")
+        return float((np.abs((x - self.med) / self.scale) / self.ref)[ok].max())
+
+
+def quantum_of(X, M):
+    """Per feature, the smallest positive observed value in the pooled fitted data; 1.0 when a feature never moved."""
+    q = np.ones(X.shape[1])
+    for j in range(X.shape[1]):
+        v = X[M[:, j], j]
+        v = v[v > 0]
+        if v.size:
+            q[j] = v.min()
+    return q
+
+
+class FamilyModel:
+    def __init__(self, min_windows=MIN_FAMILY_WINDOWS):
+        self.min_windows = min_windows
+
+    def fit(self, per_family, quantum):
+        """per_family: {family: [(x, m), ...]} from benign fit windows only."""
+        allx = [xm for v in per_family.values() for xm in v]
+        X, M = np.array([a for a, _ in allx]), np.array([b for _, b in allx])
+        self.pop = Zscorer().fit(X, M, quantum)
+        self.own = {}
+        for f, v in per_family.items():
+            if len(v) >= self.min_windows:
+                self.own[f] = Zscorer().fit(np.array([a for a, _ in v]), np.array([b for _, b in v]), quantum)
+        return self
+
+    def score(self, family, x, m):
+        return (self.own.get(family) or self.pop).score(x, m)
+
+
+class Novelty:
+    def __init__(self):
+        self.pairs, self.dests = set(), set()
+
+    def learn(self, b):
+        self.pairs |= b.pairs
+        self.dests |= b.dests
+
+    def score(self, b):
+        return float(len(b.pairs - self.pairs) + len(b.dests - self.dests))
+
+    def freeze_copy(self):
+        n = Novelty()
+        n.pairs, n.dests = set(self.pairs), set(self.dests)
+        return n
+
+
+def threshold_for_budget(cal_scores, span_s, per_day):
+    """Smallest threshold such that the calibration windows exceed it at most `per_day` times per day. -> (threshold, alerts/day the calibration data would have raised)."""
+    s = sorted((x for x in cal_scores if x is not None and not math.isnan(x)), reverse=True)
+    if not s or span_s <= 0:
+        return None, None
+    allowed = int(math.floor(per_day * span_s / DAY_S))
+    thr = s[allowed] if allowed < len(s) else min(s) - 1.0
+    return thr, sum(1 for x in s if x > thr) * DAY_S / span_s
+
+
+# ------------------------------------------------------------------ pipeline
+def _periods(capture_path, host):
+    per = C.periods(capture_path, L.catalogue()).get(host)
+    if not per:
+        raise C.CaptureError("%s has no declared period for host %s" % (capture_path, host))
+    return per
+
+
+def _span(per):
+    return min(p["start"] for p in per), max(p["end"] for p in per)
+
+
+def train(events_path, capture_path, host, platform="linux"):
+    """Fit and calibrate on a declared benign baseline. -> state dict (fitted scorers, calibration scores, counts)."""
+    per = [p for p in _periods(capture_path, host) if p["label"] == "benign"]
+    if not per:
+        raise C.CaptureError("no benign period declared in %s" % capture_path)
+    t0, t1 = _span(per)
+    bk = []
+    for b in stream_buckets(iter_events(events_path, host), host, t0, t1, platform):
+        p, why = C._label(b.ws, b.ws + WINDOW_S, per)
+        if p is not None and why == "labelled":
+            bk.append(b)
+    if len(bk) < 40:
+        raise C.CaptureError("only %d benign windows with events: a baseline needs far more" % len(bk))
+    cut = len(bk) // 2
+    fit, cal = bk[:cut], bk[cut:]
+    HX, HM = np.array([b.host[0] for b in fit]), np.array([b.host[1] for b in fit])
+    fams = defaultdict(list)
+    for b in fit:
+        for f, xm in b.fams.items():
+            fams[f].append(xm)
+    allx = np.vstack([HX] + [np.array([a for a, _ in v]) for v in fams.values()])
+    allm = np.vstack([HM] + [np.array([m for _, m in v]) for v in fams.values()])
+    q = quantum_of(allx, allm)
+    old = B.FeatureCalibratedZ().fit(HX, HM)
+    st = {"quantum": q, "host_old": old, "host": Zscorer().fit(HX, HM, q), "family": FamilyModel().fit(fams, q), "novelty": Novelty(), "families_fitted": len(fams),
+          "families_own_model": 0, "fit_windows": len(fit), "cal_windows": len(cal)}
+    st["families_own_model"] = len(st["family"].own)
+    for b in fit:
+        st["novelty"].learn(b)
+    cal_scores = {s: [] for s in SCORERS}
+    for b in cal:
+        sc = score_bucket_simple(st, b, learn=True)
+        for s in SCORERS:
+            cal_scores[s].append(sc[s][0])
+    st["cal_scores"] = cal_scores
+    st["cal_span_s"] = len(cal) * WINDOW_S
+    return st
+
+
+def score_bucket(st, b, learn=False):
+    """-> {scorer: (score, best_family)}. `learn` lets the novelty sets absorb the window AFTER it was scored (calibration only; never during evaluation)."""
+    x, m = b.host
+    o = st["host_old"].score(x[None, :], m[None, :])[0]
+    fs = {f: st["family"].score(f, xm[0], xm[1]) for f, xm in b.fams.items()}
+    fs = {f: s for f, s in fs.items() if not math.isnan(s)}
+    best = max(fs, key=fs.get) if fs else None
+    out = {"host_old": (float(o), None), "host": (st["host"].score(x, m), None),
+           "family": (fs[best] if best else float("nan"), best), "novelty": (st["novelty"].score(b), None)}
+    if learn:
+        st["novelty"].learn(b)
+    return out, fs
+
+
+def score_bucket_simple(st, b, learn=False):
+    return score_bucket(st, b, learn)[0]
+
+
+def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
+    per = _periods(capture_path, host)
+    t0, t1 = _span(per)
+    frozen = dict(st)
+    frozen["novelty"] = st["novelty"].freeze_copy()
+    root = next((p["pid"] for p in per if p.get("pid")), None)
+    rows = []
+    for b in stream_buckets(iter_events(events_path, host), host, t0, t1, platform, tree=Tree(root)):
+        p, why = C._label(b.ws, b.ws + WINDOW_S, per)
+        if p is None or why != "labelled":
+            continue
+        sc, fs = score_bucket(frozen, b)
+        rows.append({"p": p, "attack": p["label"] == "malicious", "scores": sc, "fam_scores": fs, "tree_fams": b.tree_fams})
+    benign = [r for r in rows if not r["attack"]]
+    attack = [r for r in rows if r["attack"]]
+    digest = hashlib.sha256(json.dumps([[round(r["scores"][s][0], 9) if not math.isnan(r["scores"][s][0]) else None for s in SCORERS] for r in rows]).encode()).hexdigest()[:16]
+    runs = defaultdict(list)
+    for r in attack:
+        runs[(r["p"]["run_id"], r["p"]["scenario_id"])].append(r)
+    res = {"benign_windows": len(benign), "attack_windows": len(attack), "attack_runs": len(runs), "score_digest": digest, "budgets": {},
+           "resolution_per_day": DAY_S / st["cal_span_s"], "calibration_windows": st["cal_windows"], "fit_windows": st["fit_windows"],
+           "families_fitted": st["families_fitted"], "families_with_own_model": st["families_own_model"]}
+    ben_s = len(benign) * WINDOW_S
+    for N in budgets:
+        out = {}
+        for s in SCORERS:
+            thr, cal_rate = threshold_for_budget(st["cal_scores"][s], st["cal_span_s"], N)
+            if thr is None:
+                out[s] = None
+                continue
+            flag = lambda r: (not math.isnan(r["scores"][s][0])) and r["scores"][s][0] > thr
+            fa = sum(1 for r in benign if flag(r))
+            hit = sum(1 for r in attack if flag(r))
+            per_run = {}
+            for (rid, sid), rs in runs.items():
+                f_ = [r for r in rs if flag(r)]
+                attributed = None
+                if s == "family":
+                    attributed = any(any(fs_ > thr and fam in r["tree_fams"] for fam, fs_ in r["fam_scores"].items()) for r in rs)
+                per_run[rid] = {"scenario": sid, "flagged_windows": len(f_), "windows": len(rs), "detected": bool(f_), "attributed_to_runner_program": attributed}
+            by_sc = defaultdict(lambda: [0, 0])
+            for v in per_run.values():
+                by_sc[v["scenario"]][1] += 1
+                by_sc[v["scenario"]][0] += 1 if v["detected"] else 0
+            out[s] = {"threshold": thr, "calibration_alerts_per_day": cal_rate,
+                      "benign_false_alarms": fa, "benign_false_alarms_per_day": (fa * DAY_S / ben_s) if ben_s else None,
+                      "attack_windows_flagged": hit, "attack_window_recall": (hit / len(attack)) if attack else None,
+                      "runs_detected": sum(1 for v in per_run.values() if v["detected"]), "runs": len(per_run),
+                      "by_scenario": {k: "%d/%d" % tuple(v) for k, v in sorted(by_sc.items())},
+                      "runs_detected_and_attributed": (sum(1 for v in per_run.values() if v["attributed_to_runner_program"]) if s == "family" else None)}
+        res["budgets"][str(N)] = out
+    return res
+
+
+def render(res):
+    L_ = ["eval: %d benign windows, %d attack windows in %d runs. fit %d windows, calibrate %d windows (one calibration alert = %.0f per day)." % (
+        res["benign_windows"], res["attack_windows"], res["attack_runs"], res["fit_windows"], res["calibration_windows"], res["resolution_per_day"]),
+        "families fitted: %d, with their own model (>= %d windows): %d; the rest use the population." % (res["families_fitted"], MIN_FAMILY_WINDOWS, res["families_with_own_model"])]
+    for N, per in res["budgets"].items():
+        L_.append("")
+        L_.append("budget %s alerts/day (calibration)" % N)
+        for s in SCORERS:
+            v = per.get(s)
+            if not v:
+                L_.append("  %-9s unavailable" % s)
+                continue
+            L_.append("  %-9s false alarms/day on eval benign %7.1f | attack windows %3d (%s) | runs %d/%d | %s" % (
+                s, v["benign_false_alarms_per_day"] or 0.0, v["attack_windows_flagged"],
+                "n/a" if v["attack_window_recall"] is None else "%.0f%%" % (100 * v["attack_window_recall"]), v["runs_detected"], v["runs"],
+                " ".join("%s %s" % (k.replace("sim_", ""), x) for k, x in v["by_scenario"].items())))
+            if v["runs_detected_and_attributed"] is not None:
+                L_.append("            of those, runs where the flagged program was one the runner started: %d" % v["runs_detected_and_attributed"])
+    return "\n".join(L_)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="family_eval")
+    p.add_argument("--host", required=True)
+    p.add_argument("--platform", default="linux", choices=("linux", "windows"))
+    p.add_argument("--train-events", required=True)
+    p.add_argument("--train-capture", required=True)
+    p.add_argument("--eval-events", required=True)
+    p.add_argument("--eval-capture", required=True)
+    p.add_argument("--budgets", default="20,50,100,200")
+    p.add_argument("--json", default="")
+    a = p.parse_args(argv)
+    budgets = [float(x) for x in a.budgets.split(",") if x]
+    try:
+        st = train(a.train_events, a.train_capture, a.host, a.platform)
+        res = evaluate(st, a.eval_events, a.eval_capture, a.host, budgets, a.platform)
+    except C.CaptureError as ex:
+        sys.exit("refused: %s" % ex)
+    print(render(res))
+    if a.json:
+        json.dump(res, open(a.json, "w"), indent=1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

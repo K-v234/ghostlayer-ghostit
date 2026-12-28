@@ -1,0 +1,162 @@
+import json
+import math
+import os
+import tempfile
+import unittest
+
+import numpy as np
+
+from model_pipeline.gie import family_eval as F
+
+T0 = 1_700_000_000
+HOST = "h1"
+ROOT = 9000
+
+
+def mk_events(rng, start, buckets, attack_buckets=(), runner_root=ROOT, uniq=[0]):
+    """Busy platform: family 'busy' starts 100-300 programs a window; family 'cron' starts 1; 'agent' connects to one place.
+    Attack: family 'cron' starts 60 programs in the windows listed, from the runner's tree."""
+    ev = []
+
+    def add(t, typ, comm, pid, ppid, **kw):
+        uniq[0] += 1
+        d = {"wall": t, "type": typ, "comm": comm, "pid": pid, "ppid": ppid, "machine_id": HOST, "event_uuid": "u%d" % uniq[0]}
+        d.update(kw)
+        ev.append(d)
+
+    pid = 20000
+    for b in range(buckets):
+        base = start + b * F.WINDOW_S
+        for _ in range(int(rng.integers(100, 301))):
+            pid += 1
+            add(base + rng.uniform(0, 14), "exec", "busy", pid, 1, path="/usr/bin/x")
+        pid += 1
+        add(base + 1, "exec", "cron", pid, 1, path="/usr/bin/y")
+        add(base + 2, "connect", "agent", 500, 1, daddr="10.0.0.1:443")
+        if b in attack_buckets:
+            for k in range(60):
+                pid += 1
+                add(base + 3 + k * 0.1, "exec", "cron", pid, runner_root, path="/usr/bin/z")
+    ev.sort(key=lambda e: e["wall"])
+    return ev
+
+
+def write(path, rows):
+    with open(path, "w") as fh:
+        for r in rows:
+            fh.write(json.dumps(r) + "\n")
+
+
+class FamilyEval(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        rng = np.random.default_rng(3)
+        self.tr_ev = os.path.join(self.d, "tr.jsonl")
+        self.tr_cap = os.path.join(self.d, "trc.jsonl")
+        write(self.tr_ev, mk_events(rng, T0, 160))
+        write(self.tr_cap, [{"kind": "baseline_start", "host": HOST, "platform": "linux", "t": T0 - 1}, {"kind": "baseline_end", "host": HOST, "platform": "linux", "t": T0 + 160 * 15 + 1}])
+        # eval: 60 benign windows, then a malicious run (windows 60-69, attack in 62,64,66), then 40 more benign
+        self.ev_ev = os.path.join(self.d, "ev.jsonl")
+        self.ev_cap = os.path.join(self.d, "evc.jsonl")
+        E0 = T0 + 100000
+        write(self.ev_ev, mk_events(np.random.default_rng(4), E0, 120, attack_buckets=(62, 64, 66)))
+        self.E0 = E0
+        write(self.ev_cap, [
+            {"kind": "baseline_start", "host": HOST, "platform": "linux", "t": E0 - 1}, {"kind": "baseline_end", "host": HOST, "platform": "linux", "t": E0 + 60 * 15 - 1},
+            {"kind": "run_start", "host": HOST, "platform": "linux", "t": E0 + 60 * 15 + 0.5, "scenario_id": "sim_lolbin_chain", "run_id": "r1", "pid": ROOT},
+            {"kind": "run_end", "host": HOST, "platform": "linux", "t": E0 + 70 * 15 - 0.5, "scenario_id": "sim_lolbin_chain", "run_id": "r1"},
+            {"kind": "baseline_start", "host": HOST, "platform": "linux", "t": E0 + 90 * 15 + 0.5}, {"kind": "baseline_end", "host": HOST, "platform": "linux", "t": E0 + 120 * 15 - 0.5}])
+
+    def run_eval(self, budgets=(50,)):
+        st = F.train(self.tr_ev, self.tr_cap, HOST)
+        return st, F.evaluate(st, self.ev_ev, self.ev_cap, HOST, list(budgets))
+
+    def test_attack_buried_in_a_busy_host_is_found_per_family_not_per_host(self):
+        _, r = self.run_eval()
+        b = r["budgets"]["50"]
+        self.assertGreaterEqual(b["family"]["runs_detected"], 1)
+        self.assertEqual(b["host"]["runs_detected"], 0)
+        self.assertEqual(b["host_old"]["runs_detected"], 0)
+        self.assertEqual(b["family"]["runs_detected_and_attributed"], 1)       # the flagged program was the one the runner started
+        self.assertLessEqual(b["family"]["attack_windows_flagged"], 5)
+
+    def test_alert_budget_is_kept_on_calibration_and_reported_honestly_on_eval(self):
+        st, r = self.run_eval((50, 400))
+        for N in (50, 400):
+            for s in F.SCORERS:
+                v = r["budgets"][str(N)][s]
+                self.assertLessEqual(v["calibration_alerts_per_day"], N + 1e-9)
+        self.assertAlmostEqual(r["resolution_per_day"], 86400 / st["cal_span_s"])
+
+    def test_threshold_for_budget(self):
+        s = [5.0, 4.0, 3.0, 2.0, 1.0]
+        thr, rate = F.threshold_for_budget(s, 5 * 15.0, 0)          # nothing allowed: above the maximum
+        self.assertEqual(thr, 5.0)
+        self.assertEqual(rate, 0.0)
+        thr, rate = F.threshold_for_budget(s, 86400.0, 2)           # two a day over one day
+        self.assertEqual(thr, 3.0)
+        self.assertEqual(rate, 2.0)
+        thr, _ = F.threshold_for_budget(s, 86400.0, 100)            # budget larger than the data: everything may alert
+        self.assertLess(thr, 1.0)
+        self.assertEqual(F.threshold_for_budget([], 10, 5), (None, None))
+        self.assertEqual(F.threshold_for_budget([float("nan")], 10, 5), (None, None))
+
+    def test_an_always_zero_feature_scores_by_events_not_by_infinity(self):
+        X = np.zeros((100, 3)); X[:, 0] = np.random.default_rng(1).normal(100, 10, 100)
+        M = np.ones_like(X, dtype=bool)
+        q = np.array([1.0, 4.0, 1.0])
+        z = F.Zscorer().fit(X, M, q)
+        s = z.score(np.array([100.0, 8.0, 0.0]), np.ones(3, bool))   # two events' worth on the always-zero feature
+        self.assertLess(s, 5.0)
+        self.assertGreater(s, 0.5)
+        old = __import__("model_pipeline.gie.bench", fromlist=["x"]).FeatureCalibratedZ().fit(X, M)
+        self.assertGreater(old.score(np.array([[100.0, 8.0, 0.0]]), M[:1])[0], 1000)   # the current scorer's problem, for the record
+
+    def test_a_family_with_little_history_is_judged_by_the_population(self):
+        z = F.FamilyModel(min_windows=30)
+        rng = np.random.default_rng(2)
+        fam = {"big": [(np.array([rng.normal(10, 1)]), np.array([True])) for _ in range(60)], "tiny": [(np.array([50.0]), np.array([True])) for _ in range(3)]}
+        z.fit(fam, np.array([0.5]))
+        self.assertIn("big", z.own)
+        self.assertNotIn("tiny", z.own)
+        self.assertEqual(z.score("never_seen", np.array([10.0]), np.array([True])), z.pop.score(np.array([10.0]), np.array([True])))
+
+    def test_novelty_counts_first_seen_once_and_frozen_copy_does_not_learn(self):
+        n = F.Novelty()
+        b = F.Bucket(0, 0.0)
+        b.pairs, b.dests = {("sh", "curl")}, {("curl", "1.2.3.4")}
+        self.assertEqual(n.score(b), 2.0)
+        n.learn(b)
+        self.assertEqual(n.score(b), 0.0)
+        fz = n.freeze_copy()
+        b2 = F.Bucket(1, 15.0)
+        b2.pairs = {("a", "b")}
+        self.assertEqual(fz.score(b2), 1.0)
+        self.assertEqual(fz.score(b2), 1.0)                       # scoring does not teach it
+        fz.learn(F.Bucket(2, 30.0))
+        self.assertNotIn(("a", "b"), n.pairs)
+
+    def test_runner_tree_is_only_used_to_label_never_to_score(self):
+        st = F.train(self.tr_ev, self.tr_cap, HOST)
+        a = F.evaluate(st, self.ev_ev, self.ev_cap, HOST, [50])
+        cap2 = os.path.join(self.d, "evc2.jsonl")
+        rows = [json.loads(x) for x in open(self.ev_cap)]
+        for r in rows:
+            if r.get("pid"):
+                r["pid"] = 12345                                    # a different runner: no event belongs to its tree
+        write(cap2, rows)
+        b = F.evaluate(st, self.ev_ev, cap2, HOST, [50])
+        self.assertEqual(a["score_digest"], b["score_digest"])
+        self.assertEqual(b["budgets"]["50"]["family"]["runs_detected_and_attributed"], 0)
+
+    def test_too_little_baseline_is_refused(self):
+        short = os.path.join(self.d, "short.jsonl")
+        write(short, mk_events(np.random.default_rng(5), T0, 10))
+        cap = os.path.join(self.d, "shc.jsonl")
+        write(cap, [{"kind": "baseline_start", "host": HOST, "platform": "linux", "t": T0 - 1}, {"kind": "baseline_end", "host": HOST, "platform": "linux", "t": T0 + 151}])
+        with self.assertRaises(F.C.CaptureError):
+            F.train(short, cap, HOST)
+
+
+if __name__ == "__main__":
+    unittest.main()
