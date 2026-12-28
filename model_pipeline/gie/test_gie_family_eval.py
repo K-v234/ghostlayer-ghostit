@@ -331,7 +331,7 @@ class Flow(unittest.TestCase):
 
     def test_flow_scorer_finds_a_new_timer_a_repeated_flow_and_identity_tools_without_flagging_a_known_heartbeat(self):
         st = F.train(self.tr_ev, self.tr_cap, HOST)
-        self.assertIn(("agent", "10.0.0.1:443"), st["flow"].known_periodic)
+        self.assertIn(("agent", "10.0.*"), st["flow"].known_periodic)
         r = F.evaluate(st, self.ev_ev, self.ev_cap, HOST, [25])
         v = r["budgets"]["25"]["flow"]
         self.assertEqual(v["by_scenario"], {"sim_auth_bruteforce": "1/1", "sim_beacon": "1/1", "sim_priv_misuse": "1/1"})
@@ -344,12 +344,35 @@ class Flow(unittest.TestCase):
         self.assertIn("winning part", out)
 
     def test_a_pair_is_a_program_and_a_destination_not_the_host(self):
-        # many programs each connecting rarely look regular only when they are split by destination
+        m = F.FlowModel()
         b = F.Bucket(0, 0.0)
-        b.beacon = {("python3", "8.8.4.4:443"): (10, 0.1), ("curl", "1.1.1.1:443"): (10, 0.9)}
-        self.assertEqual(set(F.FlowModel.beacon_pairs(b)), {("python3", "8.8.4.4:443")})        # an irregular pair is not a beacon
-        v, bp = F.FlowModel.parts(b, {("python3", "8.8.4.4:443")})
-        self.assertEqual(v["beacon"], 0.0)                                                          # already regular in the benign data
+        b.beacon = {("python3", "8.8.4.4"): (10, 0.1), ("curl", "1.1.1.1"): (10, 0.9)}
+        self.assertEqual(set(F.FlowModel.beacon_pairs(b)), {("python3", "8.8.4.4")})            # an irregular pair is not a beacon
+        self.assertGreater(m.parts(b)[0]["beacon"], 0.0)
+        m.known_periodic = {("python3", "8.8.4.4")}
+        self.assertEqual(m.parts(b)[0]["beacon"], 0.0)                                          # already regular in the benign data
+
+    def test_a_busy_platform_flow_is_normal_and_only_what_goes_beyond_it_counts(self):
+        # real baseline: python3 -> a container made 470,000 connects; a flow's own history is its yardstick, a container's new address does not make it new
+        m = F.FlowModel()
+        old = F.Bucket(0, 0.0)
+        old.flows[("python3", "172.18.*")] = 900
+        m.fit([old])
+        same = F.Bucket(1, 15.0)
+        same.flows[("python3", "172.18.*")] = 900
+        self.assertEqual(m.parts(same)[0]["fanin"], 0.0)
+        more = F.Bucket(2, 30.0)
+        more.flows[("python3", "172.18.*")] = 3000
+        self.assertGreater(m.parts(more)[0]["fanin"], 3.0)
+        new = F.Bucket(3, 45.0)
+        new.flows[("ssh", "10.9.*")] = 150
+        self.assertGreater(m.parts(new)[0]["fanin"], 2.1)                                      # a flow never seen counts in full
+
+    def test_a_container_address_change_is_the_same_flow(self):
+        ev = [{"ts": T0, "ts_agent": 1000.0, "type": "connect", "comm": "python3", "daddr": "172.18.0.13", "machine_id": HOST, "event_uuid": "q1"},
+              {"ts": T0 + 1, "ts_agent": 1001.0, "type": "connect", "comm": "python3", "daddr": "172.18.0.7:5432", "machine_id": HOST, "event_uuid": "q2"}]
+        b = [x for x in F.stream_buckets(iter(ev), HOST, T0, T0 + 3 * F.WINDOW_S, "linux") if x.flows][0]
+        self.assertEqual(dict(b.flows), {("python3", "172.18.*"): 2})
 
     def test_incidents_merge_flagged_windows_of_one_run(self):
         self.assertEqual(F.incidents([("a", 0.0), ("a", 15.0), ("a", 30.0), ("a", 300.0), ("b", 0.0)]), 3)
