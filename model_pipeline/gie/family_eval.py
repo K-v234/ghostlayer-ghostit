@@ -43,7 +43,7 @@ NAMES = V2.NAMES_V4
 WINDOW_S = 15.0
 MIN_FAMILY_WINDOWS = 30          # fewer fitted windows than this: judge the family against the population
 DAY_S = 86400.0
-SCORERS = ("host_old", "host", "family", "novelty", "flow")
+SCORERS = ("host_old", "host", "family", "novelty", "flow", "combo")
 PRIV_TOOLS = {"sudo", "su", "pkexec", "doas", "runuser", "newgrp", "sg"}        # programs whose job is to change who a command runs as
 BEACON_MIN = 8            # connections of one program to one destination inside HORIZON_S before regularity means anything
 BEACON_CV = 0.3           # std/mean of the gaps: ~0.1 or less is a clean timer, ~0.3 still catches a jittered one (public hunting guidance, not tuned on our runs)
@@ -421,6 +421,14 @@ def split_baseline(bk):
     return bk[:cut], bk[cut:]
 
 
+def combo_score(st, sc):
+    r = st.get("combo")
+    if not r:
+        return float("nan")
+    v = [r[k].score(sc[k][0]) for k in ("flow", "family") if not math.isnan(sc[k][0])]
+    return max(v) if v else float("nan")
+
+
 def fit_state(fit, cal):
     """Fit every scorer on `fit` buckets (benign only) and record the scores `cal` buckets get (also benign only; used to set thresholds)."""
     HX, HM = np.array([b.host[0] for b in fit]), np.array([b.host[1] for b in fit])
@@ -443,6 +451,10 @@ def fit_state(fit, cal):
         sc = score_bucket_simple(st, b, learn=True)
         for s in SCORERS:
             cal_scores[s].append(sc[s][0])
+    # combo: one alarm if EITHER the flow scorer or the family scorer is rare among the calibration windows. Each score is turned into "how rare among benign
+    # calibration windows" (the same unit), so no weight or threshold comes from attack runs.
+    st["combo"] = {k: Surprise().fit([x for x in cal_scores[k] if not math.isnan(x)]) for k in ("flow", "family")}
+    cal_scores["combo"] = [combo_score(st, {"flow": (a, None), "family": (c, None)}) for a, c in zip(cal_scores["flow"], cal_scores["family"])]
     st["cal_scores"] = cal_scores
     st["cal_span_s"] = len(cal) * WINDOW_S
     return st
@@ -462,6 +474,7 @@ def score_bucket(st, b, learn=False):
     best = max(fs, key=fs.get) if fs else None
     out = {"host_old": (float(o), None), "host": (st["host"].score(x, m), None),
            "family": (fs[best] if best else float("nan"), best), "novelty": (st["novelty"].score(b), None), "flow": st["flow"].score(b)}
+    out["combo"] = (combo_score(st, out), None)
     if learn:
         st["novelty"].learn(b)
         st["flow"].learn(b)

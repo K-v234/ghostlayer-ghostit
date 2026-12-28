@@ -381,6 +381,23 @@ class Flow(unittest.TestCase):
         b = [x for x in F.stream_buckets(iter(ev), HOST, T0, T0 + 3 * F.WINDOW_S, "linux") if x.flows][0]
         self.assertEqual(dict(b.flows), {("python3", "172.18.*"): 2})
 
+    def test_combo_alarms_on_whichever_scorer_finds_it_rare_in_its_own_unit(self):
+        st = {"combo": {"flow": F.Surprise().fit([0.0] * 90 + [0.5] * 10), "family": F.Surprise().fit(list(np.linspace(1, 200, 100)))}}
+        usual = F.combo_score(st, {"flow": (0.0, None), "family": (20.0, None)})
+        flow_only = F.combo_score(st, {"flow": (3.0, None), "family": (20.0, None)})          # 3.0 in flow units is beyond every calibration window
+        family_only = F.combo_score(st, {"flow": (0.0, None), "family": (900.0, None)})       # 900 in family units is beyond every calibration window
+        self.assertGreater(flow_only, usual + 1.0)
+        self.assertGreater(family_only, usual + 1.0)
+        self.assertAlmostEqual(flow_only, family_only, places=6)                              # both are 'beyond all 100': the units no longer matter
+        self.assertTrue(math.isnan(F.combo_score(st, {"flow": (float("nan"), None), "family": (float("nan"), None)})))
+        self.assertTrue(math.isnan(F.combo_score({}, {"flow": (1.0, None), "family": (1.0, None)})))
+
+    def test_combo_end_to_end_keeps_the_flow_scorer_hits_and_no_benign_alarms(self):
+        st = F.train(self.tr_ev, self.tr_cap, HOST)
+        v = F.evaluate(st, self.ev_ev, self.ev_cap, HOST, [25])["budgets"]["25"]["combo"]
+        self.assertEqual(v["by_scenario"], {"sim_auth_bruteforce": "1/1", "sim_beacon": "1/1", "sim_priv_misuse": "1/1"})
+        self.assertEqual(v["benign_false_alarms"], 0)
+
     def test_incidents_merge_flagged_windows_of_one_run(self):
         self.assertEqual(F.incidents([("a", 0.0), ("a", 15.0), ("a", 30.0), ("a", 300.0), ("b", 0.0)]), 3)
         self.assertEqual(F.incidents([]), 0)
