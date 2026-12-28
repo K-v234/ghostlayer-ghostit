@@ -9,6 +9,7 @@
 
 #include "etw_provider.h"
 #include "account_cache.h"
+#include "net_fields.h"
 #include <fstream>
 #include <vector>
 #include "event_serializer.h"
@@ -653,6 +654,13 @@ void EtwProvider::ppid_worker_loop()
                 auto it = snapshot_map_.find(evt.pid);
                 if (it != snapshot_map_.end() && it->second != evt.pid) evt.ppid = it->second;
             }
+            // File, network and other events name only their own process. Give them the parent from the process snapshot when
+            // it is known (field audit 28 Dec 2026: ppid was 0 on every non-start event). Unknown stays 0, never a guess.
+            if (evt.reserved[0] != 1 && evt.ppid == 0 && evt.pid > 4) {
+                std::lock_guard<std::mutex> mlk(snapshot_map_mutex_);
+                auto it = snapshot_map_.find(evt.pid);
+                if (it != snapshot_map_.end() && it->second != evt.pid) evt.ppid = it->second;
+            }
             // Keep a CRITICAL priority set by the detectors (canary, ETW-TI, temp image loads); everything
             // else stays "high" as before. GHOST_LAYER_ETW (0x02) belongs in the layer field, not priority.
             // Name every event by its process, not just ProcessStart: use the cache, then the Win32 lookup.
@@ -1206,8 +1214,9 @@ bool EtwProvider::parse_network_event(PEVENT_RECORD record, ghost_event_t& out)
     // "daddr"/"dport"/"sport", not "DestAddress"/"DestPort"/"SourcePort"
     // -- this Kernel-Network schema uses different naming than the
     // standard MOF convention.
-    out.dst_port  = static_cast<uint16_t>(read_property_ulong(record, L"dport"));
-    out.src_port  = static_cast<uint16_t>(read_property_ulong(record, L"sport"));
+    // The provider reports ports in network byte order (found by the 28 Dec 2026 field audit: port 80 arrived as 20480).
+    out.dst_port  = ghost_net::port_from_network_order(read_property_ulong(record, L"dport"));
+    out.src_port  = ghost_net::port_from_network_order(read_property_ulong(record, L"sport"));
     std::string da = wstr_to_utf8(read_property_wstr(record, L"daddr"));
     strncpy_s(out.path, sizeof(out.path), da.c_str(), sizeof(out.path) - 1);
     return true;
