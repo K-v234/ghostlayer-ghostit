@@ -1,5 +1,6 @@
 #include "event_serializer.h"
 #include "account_cache.h"
+#include "net_fields.h"
 #include <nlohmann/json.hpp>
 #include <cstring>
 #include <windows.h>
@@ -90,6 +91,12 @@ std::string serialize_event(const ghost_event_t& evt) {
         j["entropy"] = ent;
     }
     if (evt.dst_ip != 0)   j["daddr"]    = ip_to_str(evt.dst_ip);
+    else if (evt.event_type == GHOST_EVT_NET_CONNECT) {
+        // The collector stores the destination as text in path (it can be IPv6). Send it as daddr too, so the platform can group
+        // by destination; path is left as it was.
+        const std::string d = ghost_net::dest_text(path_str);
+        if (!d.empty()) j["daddr"] = d;
+    }
     if (evt.dst_port != 0) j["dport"]    = evt.dst_port;
     if (evt.src_port != 0) j["sport"]    = evt.src_port;
     // replace invalid UTF-8 (e.g. a path cut mid-character at the 55-byte limit) instead of throwing
