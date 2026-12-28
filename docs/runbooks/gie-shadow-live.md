@@ -19,3 +19,6 @@ only a disagreement with the live model, not a detection.
 `sudo rm /var/lib/ghostit/shadow/ENABLED` (stops within 5 s). Delete the .json files to remove the candidate.
 ## Read it
 `python3 -m model_pipeline.gie.shadow_report --log /var/lib/ghostit/shadow/shadow_log.jsonl` (how often candidate and live disagree, per machine, unavailable windows counted separately).
+
+
+The detection container runs as uid 1000: the shadow folder must be owned by it (`sudo chown 1000:1000 /var/lib/ghostit/shadow`), or the tap cannot write its log and fails silently (found 28 Dec).

@@ -59,6 +59,14 @@ class ShadowTap:
         self.window_sec, self.cap = window_sec, int(max_mb * 1048576)
         self.models, self.platforms, self._sig, self._checked, self._on = {}, {}, None, 0.0, False
         self._w, self._stat, self._machine_of = {}, {}, {}
+        try:                                  # optional second shadow scorer (spiking-reservoir model); its own log, its own kill switch
+            try:
+                from .snn_shadow import SnnShadow
+            except ImportError:               # imported as a top-level module (tests, scripts)
+                from snn_shadow import SnnShadow
+            self.snn = SnnShadow(self.dir)
+        except Exception:
+            self.snn = None
 
     @property
     def enabled(self):
@@ -86,6 +94,12 @@ class ShadowTap:
 
     def add(self, entity_id, event):
         """Events are grouped by MACHINE (host scope, like the lab datasets the candidate was fitted on), not by the engine's per-process entities."""
+        if self.snn is not None:
+            try:
+                self._machine_of[entity_id] = str(event.get("machine_id") or "")
+                self.snn.add(event)
+            except Exception:
+                pass
         if not self.enabled:
             return
         try:
@@ -107,6 +121,11 @@ class ShadowTap:
 
     def note(self, entity_id, active_score, alerted):
         """The engine's own result for one of its per-entity windows. Recorded next to the candidate score; never read back."""
+        if self.snn is not None:
+            try:
+                self.snn.note(self._machine_of.get(entity_id, ""), active_score, alerted)
+            except Exception:
+                pass
         if not self.enabled:
             return
         try:
