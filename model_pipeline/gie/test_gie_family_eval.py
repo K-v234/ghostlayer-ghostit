@@ -279,5 +279,83 @@ class Lowo(unittest.TestCase):
             self.assertFalse([x for x in b.pairs if x[1].startswith("detection:")])
 
 
+def mk_flow_events(rng, start, nwin, beacon=(), brute=(), priv=()):
+    """A busy host with a regular heartbeat (agent -> 10.0.0.1:443 every window) and an occasional sudo. Attacks: python3 -> 8.8.4.4:443 on a jittered
+    20 s timer (beacon windows), ssh -> 10.0.0.5:22 150 times a window (brute windows), sudo 12 times a window (priv windows). Every event has the agent's own clock."""
+    ev, n, pid = [], [0], 40000
+
+    def add(t, typ, comm, **kw):
+        n[0] += 1
+        d = {"wall": t, "ts": t - T0 + 1000.0, "type": typ, "comm": comm, "pid": 800 + n[0] % 5, "ppid": 1, "machine_id": HOST, "event_uuid": "f%d" % n[0]}
+        d.update(kw)
+        ev.append(d)
+
+    nxt = None
+    for b in range(nwin):
+        base = start + b * F.WINDOW_S
+        for _ in range(int(rng.integers(100, 301))):
+            add(base + rng.uniform(0, 14), "exec", "busy", path="/usr/bin/x")
+        add(base + 2, "connect", "agent", daddr="10.0.0.1:443")
+        if b % 10 == 3:
+            add(base + 4, "exec", "sudo", path="/usr/bin/sudo")
+        if b in beacon:
+            nxt = nxt if nxt is not None else base + 1
+            while nxt < base + F.WINDOW_S:
+                add(nxt, "connect", "python3", daddr="8.8.4.4:443")
+                nxt += 20 + rng.uniform(-1, 1)
+        if b in brute:
+            for k in range(150):
+                add(base + 1 + k * 0.05, "connect", "ssh", daddr="10.0.0.5:22")
+        if b in priv:
+            for k in range(12):
+                add(base + 1 + k * 0.3, "exec", "sudo", path="/usr/bin/sudo")
+    ev.sort(key=lambda e: e["wall"])
+    return ev
+
+
+class Flow(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.tr_ev, self.tr_cap = os.path.join(self.d, "tr.jsonl"), os.path.join(self.d, "trc.jsonl")
+        write(self.tr_ev, mk_flow_events(np.random.default_rng(3), T0, 200))
+        write(self.tr_cap, [{"kind": "baseline_start", "host": HOST, "platform": "linux", "t": T0}, {"kind": "baseline_end", "host": HOST, "platform": "linux", "t": T0 + 200 * 15}])
+        E0 = T0 + 100000
+        beacon, brute, priv = set(range(36, 56)), set(range(60, 65)), set(range(69, 74))
+        cap = [{"kind": "baseline_start", "host": HOST, "platform": "linux", "t": E0}, {"kind": "baseline_end", "host": HOST, "platform": "linux", "t": E0 + 33 * 15}]
+        for sid, rid, a, z in (("sim_beacon", "rb", 36, 56), ("sim_auth_bruteforce", "ra", 60, 65), ("sim_priv_misuse", "rp", 69, 74)):
+            cap += [{"kind": "run_start", "host": HOST, "platform": "linux", "t": E0 + a * 15, "scenario_id": sid, "run_id": rid},
+                    {"kind": "run_end", "host": HOST, "platform": "linux", "t": E0 + z * 15, "scenario_id": sid, "run_id": rid}]
+        self.ev_ev, self.ev_cap = os.path.join(self.d, "ev.jsonl"), os.path.join(self.d, "evc.jsonl")
+        write(self.ev_ev, mk_flow_events(np.random.default_rng(4), E0, 80, beacon=beacon, brute=brute, priv=priv))
+        write(self.ev_cap, cap)
+
+    def test_flow_scorer_finds_a_new_timer_a_repeated_flow_and_identity_tools_without_flagging_a_known_heartbeat(self):
+        st = F.train(self.tr_ev, self.tr_cap, HOST)
+        self.assertIn(("agent", "10.0.0.1:443"), st["flow"].known_periodic)
+        r = F.evaluate(st, self.ev_ev, self.ev_cap, HOST, [25])
+        v = r["budgets"]["25"]["flow"]
+        self.assertEqual(v["by_scenario"], {"sim_auth_bruteforce": "1/1", "sim_beacon": "1/1", "sim_priv_misuse": "1/1"})
+        self.assertEqual(v["benign_false_alarms"], 0)
+
+    def test_a_pair_is_a_program_and_a_destination_not_the_host(self):
+        # many programs each connecting rarely look regular only when they are split by destination
+        b = F.Bucket(0, 0.0)
+        b.beacon = {("python3", "8.8.4.4:443"): (10, 0.1), ("curl", "1.1.1.1:443"): (10, 0.9)}
+        self.assertEqual(set(F.FlowModel.beacon_pairs(b)), {("python3", "8.8.4.4:443")})        # an irregular pair is not a beacon
+        v, bp = F.FlowModel.parts(b, {("python3", "8.8.4.4:443")})
+        self.assertEqual(v["beacon"], 0.0)                                                          # already regular in the benign data
+
+    def test_incidents_merge_flagged_windows_of_one_run(self):
+        self.assertEqual(F.incidents([("a", 0.0), ("a", 15.0), ("a", 30.0), ("a", 300.0), ("b", 0.0)]), 3)
+        self.assertEqual(F.incidents([]), 0)
+
+    def test_surprise_is_zero_for_usual_and_grows_beyond_everything_seen(self):
+        s = F.Surprise().fit([0, 0, 0, 1, 1, 2, 5])
+        self.assertEqual(s.score(0), 0.0)
+        self.assertLess(s.score(1), 0.3)
+        self.assertGreater(s.score(100), s.score(5))
+        self.assertAlmostEqual(s.score(100), math.log10(8))
+
+
 if __name__ == "__main__":
     unittest.main()

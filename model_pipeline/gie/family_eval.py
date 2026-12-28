@@ -12,6 +12,8 @@ windows at ~340 false alarms a day). Three ideas are compared on the SAME events
   family     one window per process family (program name) per 15 s, each family judged against its own baseline; a family with too little history
              is judged against the population of all families (peer comparison). The alert names the family: the analyst sees WHICH program.
   novelty    count of first-seen (parent program -> program) pairs and first-seen (program -> destination) pairs in the 15 s window
+  flow       three generic attacker needs, each as surprise against benign windows: a NEW timer (one program -> one destination, regular gaps over 10 min),
+             the most connections one program made to one destination, and identity tools (sudo, su ...) started. Names the flow or tool in the alert.
 Nothing here sees a label while scoring. The declared lab periods and the runner's process tree are used only AFTERWARDS to say which windows were attacks.
 
 Method (fixed in advance):
@@ -41,7 +43,11 @@ NAMES = V2.NAMES_V4
 WINDOW_S = 15.0
 MIN_FAMILY_WINDOWS = 30          # fewer fitted windows than this: judge the family against the population
 DAY_S = 86400.0
-SCORERS = ("host_old", "host", "family", "novelty")
+SCORERS = ("host_old", "host", "family", "novelty", "flow")
+PRIV_TOOLS = {"sudo", "su", "pkexec", "doas", "runuser", "newgrp", "sg"}        # programs whose job is to change who a command runs as
+BEACON_MIN = 8            # connections of one program to one destination inside HORIZON_S before regularity means anything
+BEACON_CV = 0.3           # std/mean of the gaps: ~0.1 or less is a clean timer, ~0.3 still catches a jittered one (public hunting guidance, not tuned on our runs)
+HORIZON_S = 600.0
 
 
 # ------------------------------------------------------------------ events
@@ -129,12 +135,13 @@ def _vec(w):
 
 
 class Bucket:
-    __slots__ = ("i", "ws", "host", "fams", "pairs", "dests", "tree_fams", "tree_ev", "n")
+    __slots__ = ("i", "ws", "host", "fams", "pairs", "dests", "tree_fams", "tree_ev", "n", "flows", "beacon", "priv")
 
     def __init__(self, i, ws):
         self.i, self.ws, self.host, self.fams = i, ws, None, {}
         self.pairs, self.dests, self.tree_fams, self.n = set(), set(), set(), 0
         self.tree_ev = Counter()
+        self.flows, self.beacon, self.priv = Counter(), {}, 0
 
 
 OWN_PREFIX = "detection:"      # the platform's own rule engine writes events under this program name; they are our OUTPUT, not host behaviour
@@ -144,9 +151,23 @@ def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S,
     """Yield one Bucket per 15 s that had events: a whole-host feature vector, one vector per program family, the first-seen candidates, and which families
     held runner-tree events. `events` must be sorted by time. Memory does not grow with the capture."""
     pidcomm, cur, win = {}, None, {}
+    pair_t = {}                     # (program, destination) -> agent-clock seconds of recent connections (rows, not coalesced repeats)
 
     def close():
         b = cur
+        for pair in b.flows:
+            ts = sorted(set(pair_t.get(pair, ())))
+            if not ts:
+                continue
+            ts = [x for x in ts if x >= ts[-1] - HORIZON_S]
+            pair_t[pair] = ts
+            if len(ts) >= BEACON_MIN:
+                gaps = [y - x for x, y in zip(ts, ts[1:])]
+                m = sum(gaps) / len(gaps)
+                if m > 0:
+                    b.beacon[pair] = (len(ts), math.sqrt(sum((g - m) ** 2 for g in gaps) / len(gaps)) / m)
+        if len(pair_t) > 50000:
+            pair_t.clear()
         b.host = _vec(win["*"])
         b.fams = {f: _vec(w) for f, w in win.items() if f != "*"}
         return b
@@ -188,6 +209,15 @@ def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S,
             d = _dest(e)
             if d:
                 cur.dests.add((comm, d))
+            full = str(e.get("daddr") or "")
+            if full:
+                w_ = e.get("coalesced")
+                cur.flows[(comm, full)] += min(max(int(w_), 1), 10000) if isinstance(w_, (int, float)) and not isinstance(w_, bool) else 1
+                t_ = V2._agent_seconds(e)
+                if t_ is not None:
+                    pair_t.setdefault((comm, full), []).append(t_)
+        if kind == "exec" and comm in PRIV_TOOLS:
+            cur.priv += 1
         if tree is not None and tree.member(e):
             cur.tree_fams.add(f)
             cur.tree_ev[(f, e.get("type") or e.get("event_type") or "?")] += 1
@@ -270,6 +300,80 @@ class Novelty:
         return n
 
 
+class Surprise:
+    """How rare a value is among benign values: -log10 of the share of fitted benign windows that reached at least this much. 0 for 'as usual', about
+    log10(n) for 'beyond everything seen'. Turns unlike things (a count, a regularity, a tool use) into one comparable unit without a hand-set threshold."""
+
+    def fit(self, values):
+        self.v = np.sort(np.asarray(values, dtype=float))
+        return self
+
+    def score(self, x):
+        if x <= 0 or not len(self.v):
+            return 0.0
+        k = len(self.v) - int(np.searchsorted(self.v, x, side="left"))
+        return float(-math.log10((1 + k) / (1 + len(self.v))))
+
+
+class FlowModel:
+    """Three generic things attackers must do, each scored as surprise against benign windows, the largest wins:
+      beacon    a program connecting to one destination on a timer (>= BEACON_MIN connections in HORIZON_S, gap cv <= BEACON_CV) that was NOT already
+                a regular flow in the benign data (a platform's own heartbeat is not a beacon)
+      fan-in    the most connections one program made to one destination in the window (guessing a login = the same flow over and over)
+      priv      programs that exist to change identity (sudo, su, pkexec ...) started in the window
+    None of the thresholds comes from our own attack runs. An alert names the flow or the tool, so the analyst sees WHAT."""
+
+    def __init__(self):
+        self.known_periodic = set()
+
+    @staticmethod
+    def beacon_pairs(b):
+        return {p: (n, cv) for p, (n, cv) in b.beacon.items() if cv <= BEACON_CV}
+
+    @staticmethod
+    def parts(b, known):
+        bp = {p: v for p, v in FlowModel.beacon_pairs(b).items() if p not in known}
+        beacon = max((1.0 / (cv + 0.05) for _, cv in bp.values()), default=0.0)
+        fan = float(max(b.flows.values(), default=0))
+        return {"beacon": beacon, "fanin": fan, "priv": float(b.priv)}, bp
+
+    def learn(self, b):
+        self.known_periodic |= set(self.beacon_pairs(b))
+
+    def fit(self, buckets):
+        for b in buckets:
+            self.learn(b)
+        cols = defaultdict(list)
+        for b in buckets:
+            v, _ = self.parts(b, self.known_periodic)
+            for k, x in v.items():
+                cols[k].append(x)
+        self.sur = {k: Surprise().fit(x) for k, x in cols.items()}
+        return self
+
+    def score(self, b):
+        v, bp = self.parts(b, self.known_periodic)
+        sub = {k: self.sur[k].score(x) for k, x in v.items()}
+        top = max(sub, key=sub.get)
+        return sub[top], top
+
+    def freeze_copy(self):
+        n = FlowModel()
+        n.known_periodic, n.sur = set(self.known_periodic), self.sur
+        return n
+
+
+def incidents(flagged, gap=60.0):
+    """flagged: [(run_id, window_start_seconds)] of flagged windows -> alerts an analyst would see: flagged windows of one run that are at most `gap`
+    seconds apart merge into one."""
+    n, last = 0, {}
+    for run, ws in sorted(flagged, key=lambda x: (x[0], x[1])):
+        if run not in last or ws - last[run] > gap:
+            n += 1
+        last[run] = ws
+    return n
+
+
 def threshold_for_budget(cal_scores, span_s, per_day):
     """Smallest threshold such that the calibration windows exceed it at most `per_day` times per day. -> (threshold, alerts/day the calibration data would have raised)."""
     s = sorted((x for x in cal_scores if x is not None and not math.isnan(x)), reverse=True)
@@ -329,6 +433,7 @@ def fit_state(fit, cal):
     st["families_own_model"] = len(st["family"].own)
     for b in fit:
         st["novelty"].learn(b)
+    st["flow"] = FlowModel().fit(fit)
     cal_scores = {s: [] for s in SCORERS}
     for b in cal:
         sc = score_bucket_simple(st, b, learn=True)
@@ -352,9 +457,10 @@ def score_bucket(st, b, learn=False):
     fs = {f: s for f, s in fs.items() if not math.isnan(s)}
     best = max(fs, key=fs.get) if fs else None
     out = {"host_old": (float(o), None), "host": (st["host"].score(x, m), None),
-           "family": (fs[best] if best else float("nan"), best), "novelty": (st["novelty"].score(b), None)}
+           "family": (fs[best] if best else float("nan"), best), "novelty": (st["novelty"].score(b), None), "flow": st["flow"].score(b)}
     if learn:
         st["novelty"].learn(b)
+        st["flow"].learn(b)
     return out, fs
 
 
@@ -382,12 +488,13 @@ def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
 def evaluate_items(st, items, budgets):
     frozen = dict(st)
     frozen["novelty"] = st["novelty"].freeze_copy()
+    frozen["flow"] = st["flow"].freeze_copy()
     rows = []
     for b, p in items:
         sc, fs = score_bucket(frozen, b)
         nov = sorted("%s>%s" % x if isinstance(x[1], str) and x in b.pairs else "%s@%s" % x for x in ((b.pairs - frozen["novelty"].pairs) | (b.dests - frozen["novelty"].dests)))
         rows.append({"p": p, "attack": p["label"] == "malicious", "scores": sc, "fam_scores": fs, "tree_fams": b.tree_fams, "novel": nov,
-                     "host": b.host, "tree_ev": b.tree_ev, "fam_vec": {f: b.fams[f] for f in b.tree_fams if f in b.fams}})
+                     "host": b.host, "tree_ev": b.tree_ev, "fam_vec": {f: b.fams[f] for f in b.tree_fams if f in b.fams}, "ws": b.ws, "run": p["run_id"]})
     benign = [r for r in rows if not r["attack"]]
     attack = [r for r in rows if r["attack"]]
     digest = hashlib.sha256(json.dumps([[round(r["scores"][s][0], 9) if not math.isnan(r["scores"][s][0]) else None for s in SCORERS] for r in rows]).encode()).hexdigest()[:16]
@@ -419,7 +526,9 @@ def evaluate_items(st, items, budgets):
             for v in per_run.values():
                 by_sc[v["scenario"]][1] += 1
                 by_sc[v["scenario"]][0] += 1 if v["detected"] else 0
+            inc = incidents([(r["run"], r["ws"]) for r in benign if flag(r)])
             out[s] = {"threshold": thr, "calibration_alerts_per_day": cal_rate,
+                      "benign_incidents_per_day": (inc * DAY_S / ben_s) if ben_s else None,
                       "benign_false_alarms": fa, "benign_false_alarms_per_day": (fa * DAY_S / ben_s) if ben_s else None,
                       "attack_windows_flagged": hit, "attack_window_recall": (hit / len(attack)) if attack else None,
                       "runs_detected": sum(1 for v in per_run.values() if v["detected"]), "runs": len(per_run),
@@ -449,7 +558,7 @@ def lowo(base_fit, base_cal, items, budgets):
     runs = defaultdict(lambda: defaultdict(list))
     for b, p in atk:
         runs[(p["run_id"], p["scenario_id"])]["w"].append(b)
-    acc = {str(N): {s: {"flags": 0, "windows": 0, "by_workload": defaultdict(int), "det": defaultdict(float), "folds": 0, "cal_rate": []} for s in SCORERS} for N in budgets}
+    acc = {str(N): {s: {"flags": 0, "incidents": 0, "windows": 0, "by_workload": defaultdict(int), "det": defaultdict(float), "folds": 0, "cal_rate": []} for s in SCORERS} for N in budgets}
     for W in names:
         others = [(b, p) for b, p in ben if p["scenario_id"] != W]
         ids = sorted({p["run_id"] for _, p in others})
@@ -459,7 +568,9 @@ def lowo(base_fit, base_cal, items, budgets):
         st = fit_state(fit, cal)
         frozen = dict(st)
         frozen["novelty"] = st["novelty"].freeze_copy()
-        held = [score_bucket_simple(frozen, b) for b, p in ben if p["scenario_id"] == W]
+        frozen["flow"] = st["flow"].freeze_copy()
+        held_items = [(b, p) for b, p in ben if p["scenario_id"] == W]
+        held = [score_bucket_simple(frozen, b) for b, p in held_items]
         arun = {k: [score_bucket_simple(frozen, b) for b in v["w"]] for k, v in runs.items()}
         for N in budgets:
             for s in SCORERS:
@@ -469,6 +580,7 @@ def lowo(base_fit, base_cal, items, budgets):
                 a = acc[str(N)][s]
                 f = sum(1 for sc in held if not math.isnan(sc[s][0]) and sc[s][0] > thr)
                 a["flags"] += f
+                a["incidents"] += incidents([(p["run_id"], b.ws) for (b, p), sc in zip(held_items, held) if not math.isnan(sc[s][0]) and sc[s][0] > thr])
                 a["windows"] += len(held)
                 a["by_workload"][W] += f
                 a["folds"] += 1
@@ -488,6 +600,7 @@ def lowo(base_fit, base_cal, items, budgets):
                 continue
             out["budgets"][N][s] = {
                 "false_alarms_per_day": a["flags"] * DAY_S / (a["windows"] * WINDOW_S) if a["windows"] else None, "held_out_windows": a["windows"],
+                "incidents_per_day": a["incidents"] * DAY_S / (a["windows"] * WINDOW_S) if a["windows"] else None,
                 "calibration_alerts_per_day_mean": float(np.mean([x for x in a["cal_rate"] if x is not None])),
                 "attack_run_share_by_scenario": {k: round(v / a["folds"], 2) for k, v in sorted(a["det"].items())},
                 "workloads_that_raised_alarms": {k: v for k, v in sorted(a["by_workload"].items(), key=lambda kv: -kv[1]) if v}}
@@ -578,8 +691,8 @@ def render(res):
             if not v:
                 L_.append("  %-9s unavailable" % s)
                 continue
-            L_.append("  %-9s false alarms/day on eval benign %7.1f | attack windows %3d (%s) | runs %d/%d | %s" % (
-                s, v["benign_false_alarms_per_day"] or 0.0, v["attack_windows_flagged"],
+            L_.append("  %-9s false alarms/day on eval benign %7.1f (incidents %6.1f) | attack windows %3d (%s) | runs %d/%d | %s" % (
+                s, v["benign_false_alarms_per_day"] or 0.0, v["benign_incidents_per_day"] or 0.0, v["attack_windows_flagged"],
                 "n/a" if v["attack_window_recall"] is None else "%.0f%%" % (100 * v["attack_window_recall"]), v["runs_detected"], v["runs"],
                 " ".join("%s %s" % (k.replace("sim_", ""), x) for k, x in v["by_scenario"].items())))
             if v["runs_detected_and_attributed"] is not None:
@@ -602,8 +715,8 @@ def render(res):
                 v = per.get(s)
                 if not v:
                     continue
-                L_.append("  %-9s false alarms/day on held-out workloads %7.1f (%d windows) | attack runs detected: %s" % (
-                    s, v["false_alarms_per_day"] or 0.0, v["held_out_windows"], " ".join("%s %.0f%%" % (k.replace("sim_", ""), 100 * x) for k, x in v["attack_run_share_by_scenario"].items())))
+                L_.append("  %-9s false alarms/day on held-out workloads %7.1f, as incidents %6.1f (%d windows) | attack runs detected: %s" % (
+                    s, v["false_alarms_per_day"] or 0.0, v["incidents_per_day"] or 0.0, v["held_out_windows"], " ".join("%s %.0f%%" % (k.replace("sim_", ""), 100 * x) for k, x in v["attack_run_share_by_scenario"].items())))
                 if v["workloads_that_raised_alarms"]:
                     L_.append("            raised alarms: %s" % ", ".join("%s %d" % kv for kv in list(v["workloads_that_raised_alarms"].items())[:6]))
     if res.get("own_events_skipped"):
