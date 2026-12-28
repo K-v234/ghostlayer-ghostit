@@ -28,7 +28,7 @@ import json
 import math
 import os
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -63,6 +63,11 @@ def _dest(e):
     d = str(e.get("daddr") or e.get("path") or e.get("file") or "")
     if d.count(".") == 3 and d.count(":") == 1:          # a.b.c.d:port -> a.b.c.d (the port of a client is noise; the host is the identity)
         d = d.split(":")[0]
+    o = d.split(".")
+    if len(o) == 4 and all(x.isdigit() for x in o):
+        a, b = int(o[0]), int(o[1])
+        if a == 10 or a == 127 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168):
+            return "%s.%s.*" % (o[0], o[1])             # a private address: its network, not the machine (containers get new addresses on every restart)
     return d
 
 
@@ -124,11 +129,12 @@ def _vec(w):
 
 
 class Bucket:
-    __slots__ = ("i", "ws", "host", "fams", "pairs", "dests", "tree_fams", "n")
+    __slots__ = ("i", "ws", "host", "fams", "pairs", "dests", "tree_fams", "tree_ev", "n")
 
     def __init__(self, i, ws):
         self.i, self.ws, self.host, self.fams = i, ws, None, {}
         self.pairs, self.dests, self.tree_fams, self.n = set(), set(), set(), 0
+        self.tree_ev = Counter()
 
 
 def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S):
@@ -177,6 +183,7 @@ def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S)
                 cur.dests.add((comm, d))
         if tree is not None and tree.member(e):
             cur.tree_fams.add(f)
+            cur.tree_ev[(f, e.get("type") or e.get("event_type") or "?")] += 1
     if cur is not None:
         yield close()
 
@@ -198,11 +205,15 @@ class Zscorer:
         self.ref = np.array([max(float(np.quantile(z[M[:, j], j], 0.95)) if M[:, j].any() else 1.0, 1.0) for j in range(n)])
         return self
 
+    def ratios(self, x, m):
+        """Per feature |z|/ref, nan where the feature is unobserved or unusable."""
+        return np.where(m & self.usable, np.abs((x - self.med) / self.scale) / self.ref, np.nan)
+
     def score(self, x, m):
         ok = m & self.usable
         if not ok.any():
             return float("nan")
-        return float((np.abs((x - self.med) / self.scale) / self.ref)[ok].max())
+        return float(self.ratios(x, m)[ok].max())
 
 
 def quantum_of(X, M):
@@ -344,7 +355,8 @@ def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
             continue
         sc, fs = score_bucket(frozen, b)
         nov = sorted("%s>%s" % x if isinstance(x[1], str) and x in b.pairs else "%s@%s" % x for x in ((b.pairs - frozen["novelty"].pairs) | (b.dests - frozen["novelty"].dests)))
-        rows.append({"p": p, "attack": p["label"] == "malicious", "scores": sc, "fam_scores": fs, "tree_fams": b.tree_fams, "novel": nov})
+        rows.append({"p": p, "attack": p["label"] == "malicious", "scores": sc, "fam_scores": fs, "tree_fams": b.tree_fams, "novel": nov,
+                     "host": b.host, "tree_ev": b.tree_ev, "fam_vec": {f: b.fams[f] for f in b.tree_fams if f in b.fams}})
     benign = [r for r in rows if not r["attack"]]
     attack = [r for r in rows if r["attack"]]
     digest = hashlib.sha256(json.dumps([[round(r["scores"][s][0], 9) if not math.isnan(r["scores"][s][0]) else None for s in SCORERS] for r in rows]).encode()).hexdigest()[:16]
@@ -384,6 +396,7 @@ def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
                       "runs_detected_and_attributed": (sum(1 for v in per_run.values() if v["attributed_to_runner_program"]) if s == "family" else None)}
         res["budgets"][str(N)] = out
     res["ranking"] = ranking(benign, attack, runs, ben_s, budgets)
+    res["signals"] = signal_report(attack, benign, frozen)
     res["host_old_equals_host"] = all(abs(r["scores"]["host_old"][0] - r["scores"]["host"][0]) < 1e-9 for r in rows if not math.isnan(r["scores"]["host"][0]))
     cnt = defaultdict(int)
     for r in benign:
@@ -392,6 +405,55 @@ def evaluate(st, events_path, capture_path, host, budgets, platform="linux"):
     res["novelty_benign_windows_with_any"] = sum(1 for r in benign if r["novel"])
     res["novelty_top_items_in_benign"] = sorted(cnt.items(), key=lambda kv: -kv[1])[:15]
     return res
+
+
+def signal_report(attack, benign, st):
+    """For each attack scenario: what did the runner's own processes emit, and did any feature move? Says whether a miss is a VISIBILITY problem
+    (the events or features are not there) or a SCORING problem (they are there and the score ignores them). Uses the runner tree only to describe."""
+    BX = np.array([r["host"][0] for r in benign]) if benign else np.zeros((0, len(NAMES)))
+    BM = np.array([r["host"][1] for r in benign]) if benign else np.zeros((0, len(NAMES)), bool)
+    p95 = np.array([np.quantile(BX[BM[:, j], j], 0.95) if BM[:, j].any() else np.nan for j in range(len(NAMES))])
+    by = defaultdict(list)
+    for r in attack:
+        by[r["p"]["scenario_id"]].append(r)
+    out = {}
+    for sid, rs in sorted(by.items()):
+        ev, fams = Counter(), Counter()
+        for r in rs:
+            for (f, t), n in r["tree_ev"].items():
+                ev[t] += n
+                fams[f] += n
+        total = sum(ev.values())
+        mapped = sum(n for t, n in ev.items() if V2.EVENT_MAP.get(t))
+        moved = []
+        for j, name in enumerate(NAMES):
+            vals = [r["host"][0][j] for r in rs if r["host"][1][j]]
+            if not vals or math.isnan(p95[j]):
+                continue
+            med = float(np.median(vals))
+            if med > p95[j]:
+                moved.append((name, med, float(p95[j])))
+        top, ratios = Counter(), defaultdict(list)
+        for r in rs:
+            cnt = Counter()
+            for (f, t), n in r["tree_ev"].items():
+                cnt[f] += n
+            if not cnt:
+                continue
+            f = cnt.most_common(1)[0][0]
+            if f not in r["fam_vec"]:
+                continue
+            x, m = r["fam_vec"][f]
+            rt = (st["family"].own.get(f) or st["family"].pop).ratios(x, m)
+            if np.isnan(rt).all():
+                continue
+            j = int(np.nanargmax(rt))
+            top[(f, NAMES[j])] += 1
+            ratios[(f, NAMES[j])].append(float(rt[j]))
+        out[sid] = {"windows": len(rs), "runner_events": total, "mapped_share": (mapped / total) if total else None, "by_type": ev.most_common(8),
+                    "by_program": fams.most_common(6), "host_features_above_benign_p95": moved[:6],
+                    "busiest_program_top_feature": [{"program": f, "feature": n, "windows": c, "median_ratio": float(np.median(ratios[(f, n)]))} for (f, n), c in top.most_common(3)]}
+    return out
 
 
 def ranking(benign, attack, runs, ben_s, budgets):
@@ -444,6 +506,16 @@ def render(res):
             if v:
                 L_.append("  %-9s fa/day %6.1f | attack windows %3d | runs %2d/%d | %s" % (s, v["benign_false_alarms_per_day"], v["attack_windows_flagged"], v["runs_detected"], v["runs"],
                           " ".join("%s %s" % (k.replace("sim_", ""), x) for k, x in v["by_scenario"].items())))
+    L_.append("")
+    L_.append("SIGNAL CHECK: what the runner's own processes emitted per scenario (ratio = that program's feature vs its own baseline: 1 = at its usual top, >1 = beyond it)")
+    for sid, v in res["signals"].items():
+        L_.append("%s: %d runner events in %d windows, %s of them in event types the features read" % (sid, v["runner_events"], v["windows"],
+                  "n/a" if v["mapped_share"] is None else "%.0f%%" % (100 * v["mapped_share"])))
+        L_.append("   event types: %s" % ", ".join("%s %d" % x for x in v["by_type"]))
+        L_.append("   programs:    %s" % ", ".join("%s %d" % x for x in v["by_program"]))
+        L_.append("   host features whose attack median is above the benign 95th percentile: %s" % (", ".join("%s %.3g>%.3g" % x for x in v["host_features_above_benign_p95"]) or "none"))
+        L_.append("   busiest runner program, its most-moved feature: %s" % ("; ".join("%s %s in %d windows, ratio %.3g" % (x["program"], x["feature"], x["windows"], x["median_ratio"])
+                  for x in v["busiest_program_top_feature"]) or "n/a"))
     L_.append("")
     L_.append("host_old and host give identical scores: %s" % res["host_old_equals_host"])
     L_.append("novelty: %d of %d benign windows hold a first-seen item. most common (item, windows):" % (res["novelty_benign_windows_with_any"], res["benign_windows"]))
