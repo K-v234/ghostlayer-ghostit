@@ -29,6 +29,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 from collections import Counter, defaultdict
 
@@ -75,6 +76,11 @@ def _dest(e):
         if a == 10 or a == 127 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168):
             return "%s.%s.*" % (o[0], o[1])             # a private address: its network, not the machine (containers get new addresses on every restart)
     return d
+
+
+def _sig(args):
+    """The start of a program's command line, numbers folded: `python3 -c import urllib...` and `python3 -` are different programs, `sleep 5` and `sleep 7` are one."""
+    return re.sub(r"\d+", "#", str(args or "")[:40])
 
 
 def iter_events(path, host):
@@ -150,7 +156,7 @@ OWN_PREFIX = "detection:"      # the platform's own rule engine writes events un
 def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S, stats=None):
     """Yield one Bucket per 15 s that had events: a whole-host feature vector, one vector per program family, the first-seen candidates, and which families
     held runner-tree events. `events` must be sorted by time. Memory does not grow with the capture."""
-    pidcomm, cur, win = {}, None, {}
+    pidcomm, pidsig, cur, win = {}, {}, None, {}
     pair_t = {}                     # (program, destination) -> agent-clock seconds of recent connections (rows, not coalesced repeats)
 
     def close():
@@ -184,6 +190,10 @@ def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S,
             pidcomm[pid] = comm
             if len(pidcomm) > 500000:
                 pidcomm.clear()
+        if pid and V2.EVENT_MAP.get(e.get("type") or e.get("event_type") or "") == "exec" and e.get("args"):
+            pidsig[pid] = _sig(e.get("args"))                 # what this process was started with, known to its later connects
+            if len(pidsig) > 500000:
+                pidsig.clear()
         if not (t0 <= sec < t1 + window_s):
             if tree is not None:
                 tree.member(e)
@@ -209,13 +219,14 @@ def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S,
             d = _dest(e)
             if d:
                 cur.dests.add((comm, d))
+            prog = comm + ("|" + pidsig[pid] if pid in pidsig else "")
             full = d                                                  # a flow is a program and a destination NETWORK (a private address by its /16): not one container's port
             if full:
                 w_ = e.get("coalesced")
-                cur.flows[(comm, full)] += min(max(int(w_), 1), 10000) if isinstance(w_, (int, float)) and not isinstance(w_, bool) else 1
+                cur.flows[(prog, full)] += min(max(int(w_), 1), 10000) if isinstance(w_, (int, float)) and not isinstance(w_, bool) else 1
                 t_ = V2._agent_seconds(e)
                 if t_ is not None:
-                    pair_t.setdefault((comm, full), []).append(t_)
+                    pair_t.setdefault((prog, full), []).append(t_)
         # an identity tool is a PROCESS that is one (its own comm after the exec) or an exec of one (the exec event still carries the caller's comm)
         if comm in PRIV_TOOLS or (kind == "exec" and os.path.basename(str(e.get("exe") or e.get("path") or e.get("file") or "")) in PRIV_TOOLS):
             cur.privpids.add(e.get("pid") if e.get("pid") is not None else comm)
