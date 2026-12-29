@@ -29,3 +29,14 @@ Not done: carrying the finding in the alert payload (a change to the alert contr
 - loss: the agent reports dropping more than 1% of events over 5 minutes (at least 200 events).
 
 A quiet host is not a clean host: silence is a finding, never a zero score. Hosts marked in maintenance are skipped. This is separate from `control/liveness.py`, which only watches the command-channel check-in. Thresholds are defaults, not measured on a fleet. Not wired into the live path and sends nothing. Proof (lab): replay the VM's ClickHouse batch times, stop the agent for 10 minutes, and show a silence Finding for `vm-test` within the limit and no finding on the steady stretch; the 8 hour Windows baseline already records the steady stretch.
+
+## Baseline guard (M3)
+
+`detection/baseline_guard.py`: probation, a frozen anchor, capped refresh and drift against the anchor (unit `baseline_shift_z`, evidence kind `baseline`).
+
+- A machine is `probation` until it has at least 240 accepted windows over at least 6 hours; until then nothing is judged and no baseline exists.
+- Windows any detector flagged are refused and never enter the baseline. A feature that was not observed is skipped, never counted as 0.
+- The working baseline can be refreshed, but each refresh moves a feature's median at most 0.25 spreads; `drift()` compares the working baseline with the anchor, which only `reset_anchor(machine, approver)` can change (it needs a named approver and restarts probation). Many small nudges therefore still show up as a finding.
+- Tests include a slow-poisoning case: a never-flagged shift of 20 spreads is reported after several capped refreshes, not instantly; two mutations (accepting flagged windows, removing the cap) make tests fail.
+
+Not done: wiring into the live scorers, choosing the production window counts from the baseline captures (the numbers above are defaults), and a lab proof on real captures (Windows 8 h baseline then the dev capture, replayed through the guard). It extends, and does not replace, `model_pipeline/gie/poison_drill.py`.
