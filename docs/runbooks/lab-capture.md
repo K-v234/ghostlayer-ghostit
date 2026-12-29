@@ -46,6 +46,15 @@ cat ~/ghostlab_capture/capture.jsonl  # the Windows log: copy it over with the f
 ```
 Keep `coalesced` in the export: the agent merges repeated identical events into one row that stands for n occurrences, and the live detector counts n. Without it a lab window counts rows and the live window counts occurrences (28 Dec: live network_conn_rate was 15-25x the lab value for the same traffic, LC-22). Replace START/END with epoch seconds. `wall` (the time the platform received the event) places each event in a window: the Linux agent's own `ts` is a boot-relative clock, not an epoch time. Both machines' `capture.jsonl` go into one file.
 
+### 3b. Windows export: use the event time, and mind old sessions
+The query above places events by RECEIVE time, which is right for the Linux VM and wrong for Windows. The Windows agent keeps events on disk while the platform is off or unreachable and delivers them all when it returns (29 Dec 2026: 2.5 hours of events arrived in one burst, with no gaps). Placed by receive time they pile into one window and the baseline is wrong. Windows `ts` is an epoch time in nanoseconds, so place by that, selecting the same columns and filtering by event time:
+```
+docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query "SELECT intDiv(ts,1000000000) AS wall,ts,type,comm,args,file,daddr,pid,ppid,machine_id,event_uuid,coalesced FROM ghostit.ghost_events WHERE machine_id='win-test-01' AND intDiv(ts,1000000000) BETWEEN START AND END ORDER BY wall FORMAT JSONEachRow" > ~/ghostlab_win/eval_events.jsonl
+```
+Run it once for the baseline period and once for the evaluation period. Check the result before using it: events per 30 minutes should be roughly even across the period, and the first and last `wall` must lie inside START and END.
+
+`capture_windows.ps1` APPENDS to an existing `capture.jsonl`, so a log can hold an older session. Before evaluating, keep only the lines whose `t` falls inside this session (the first `baseline_start` of the session to the last `run_end`) in a new file; do not edit the original.
+
 ## 4. Build the dataset (sandbox or VM, no network needed)
 ```
 python3 -m model_pipeline.gie.capture --events ~/ghostlab_capture/events.jsonl --capture ~/ghostlab_capture/capture.jsonl --out ~/ghostlab_capture/dataset --id gie-lab-v1
