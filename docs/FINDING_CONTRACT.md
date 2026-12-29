@@ -50,3 +50,13 @@ Not done: wiring into the live scorers, choosing the production window counts fr
 - `false_triggers(hits, benign_actors)` counts hits from known benign actors (scanners, backup, admins); the rate is None, not 0, when there were no hits.
 
 Not done: calling these from the live alert path, the list of benign actors per customer (an owner input), and a lab proof: trigger each decoy once from the lab network and show coverage 100% with a named actor in every Finding. Two mutations (ignoring the window, dropping the nearest-first sort) fail tests.
+
+## Story builder (M5)
+
+`detection/story.py`: findings of different detectors for one machine become an ordered story. Every link says how it is known:
+
+- OBSERVED: an event of one step has the parent pid (non-zero) of an event of an earlier step (`spawned`).
+- INFERRED: two steps name the same flow, tool, actor or decoy (`same_name`), or one starts within 120 s of another ending (`followed_within`). The text form says "may be related" and gives the basis. Links carry no confidence number, because none is calibrated.
+- BLIND SPOTS: sensor-health findings (silence, rate collapse, reported loss) overlapping the story are listed, and the story always states that events the sensors never delivered cannot appear in it.
+
+Mutations (labelling inferred links as observed, accepting pid 0) fail tests. Not done: calling it from the live alert path or the dashboard, richer link rules (file lineage, user), and a lab proof: build the story for the dev capture's attack scenarios and check, by hand, that every OBSERVED link is true and every scenario's steps are present.
