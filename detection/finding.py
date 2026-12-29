@@ -17,9 +17,9 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
 
 SCHEMA = "ghost.finding.v1"
-UNITS = ("benign_rarity_log10", "rule_confidence_pct", "raw_model_score")
+UNITS = ("benign_rarity_log10", "rule_confidence_pct", "raw_model_score", "silence_seconds", "loss_fraction", "rate_ratio")
 ENTITY_TYPES = ("machine", "process", "user", "flow", "file_set", "sequence")
-EVIDENCE_KINDS = ("flow", "tool", "file_set", "rule", "deception", "process", "event", "model_window")
+EVIDENCE_KINDS = ("flow", "tool", "file_set", "rule", "deception", "process", "event", "model_window", "sensor")
 
 
 class FindingError(ValueError):
