@@ -40,3 +40,13 @@ A quiet host is not a clean host: silence is a finding, never a zero score. Host
 - Tests include a slow-poisoning case: a never-flagged shift of 20 spreads is reported after several capped refreshes, not instantly; two mutations (accepting flagged windows, removing the cap) make tests fail.
 
 Not done: wiring into the live scorers, choosing the production window counts from the baseline captures (the numbers above are defaults), and a lab proof on real captures (Windows 8 h baseline then the dev capture, replayed through the guard). It extends, and does not replace, `model_pipeline/gie/poison_drill.py`.
+
+## Deception hit to evidence (M4)
+
+`detection/deception_story.py`:
+
+- `hit_to_finding(hit, events)` turns a canary or decoy hit event (shape from `deception/canary/alerts.py`) into a Finding. Evidence is the named decoy (id, token type, method, actor, probe details) followed by the other events the sensors really saw for the same actor on the same machine within 300 s, nearest first (at most 25). A hit with nothing around it says `0 related`; nothing is invented. A hit by a known benign actor is still reported and marked `known_benign_actor`.
+- `coverage(inventory, hits, exercised)` lists decoys never touched and never exercised by a drill (`never_exercised`), so a decoy nobody has shown to work is visible.
+- `false_triggers(hits, benign_actors)` counts hits from known benign actors (scanners, backup, admins); the rate is None, not 0, when there were no hits.
+
+Not done: calling these from the live alert path, the list of benign actors per customer (an owner input), and a lab proof: trigger each decoy once from the lab network and show coverage 100% with a named actor in every Finding. Two mutations (ignoring the window, dropping the nearest-first sort) fail tests.
