@@ -715,6 +715,90 @@
    "split": "dev",
    "expected": "a logon-script style inventory run by wscript: registry, files, a log file, HTTP calls to a local listener",
    "cleanup": "none"
+  },
+  {
+   "id": "benign_health_poll_cmd",
+   "label": "benign",
+   "family": "monitoring",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "beacon_slow",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "a monitoring agent's health check: 6 plain calls to this PC's own LAN address at a fixed 5 s interval, run from cmd.exe with curl.exe (dev variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_health_poll_cmd_t",
+   "label": "benign",
+   "family": "monitoring",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "beacon_slow",
+   "interpreter": "cmd",
+   "split": "test",
+   "expected": "a monitoring agent's health check: 6 plain calls to this PC's own LAN address at a fixed 8 s interval, run from cmd.exe with curl.exe (test variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_health_poll_python",
+   "label": "benign",
+   "family": "monitoring",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "beacon_slow",
+   "interpreter": "python",
+   "split": "dev",
+   "expected": "a monitoring agent's health check: 6 plain calls to this PC's own LAN address at a fixed 5 s interval, run from an installed Python (dev variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_health_poll_python_t",
+   "label": "benign",
+   "family": "monitoring",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "beacon_slow",
+   "interpreter": "python",
+   "split": "test",
+   "expected": "a monitoring agent's health check: 6 plain calls to this PC's own LAN address at a fixed 8 s interval, run from an installed Python (test variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_health_poll_powershell",
+   "label": "benign",
+   "family": "monitoring",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "beacon_slow",
+   "interpreter": "powershell",
+   "split": "dev",
+   "expected": "a monitoring agent's health check: 6 plain calls to this PC's own LAN address at a fixed 5 s interval, run from PowerShell (dev variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_health_poll_powershell_t",
+   "label": "benign",
+   "family": "monitoring",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "beacon_slow",
+   "interpreter": "powershell",
+   "split": "test",
+   "expected": "a monitoring agent's health check: 6 plain calls to this PC's own LAN address at a fixed 8 s interval, run from PowerShell (test variant)",
+   "cleanup": "none"
   }
  ]
 }

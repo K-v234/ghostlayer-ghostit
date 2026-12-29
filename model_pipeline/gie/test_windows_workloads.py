@@ -151,6 +151,36 @@ class PythonWorkloads(unittest.TestCase):
             pass
         self.assertEqual(n, 6)
 
+    def test_health_poll_is_regular_and_makes_six_plain_calls(self):
+        # same checks as the slow beacon but benign: fixed interval, a GET, 6 calls. Time is skipped so the test is fast; the intervals are read from the sleeps.
+        for variant, wait in (("dev", 5.0), ("test", 8.0)):
+            d = self.lab()
+            l = socket.socket()
+            l.bind(("127.0.0.1", 0))
+            l.listen(100)
+            code = ("import time, runpy, sys, json\nsl=[]\ntime.sleep=lambda s: sl.append(s)\n"
+                    "runpy.run_path(%r, run_name='__main__')\nprint(json.dumps(sl))" % os.path.join(WL, "health_poll.py"))
+            e = dict(os.environ, GL_WORK=d, GL_VARIANT=variant, GL_ADDR="127.0.0.1", GL_PORT=str(l.getsockname()[1]))
+            r = subprocess.run([sys.executable, "-c", code], env=e, capture_output=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout.decode()), [wait] * 6)
+            l.settimeout(0.3)
+            got = []
+            try:
+                while True:
+                    c = l.accept()[0]
+                    c.settimeout(0.3)
+                    got.append(c.recv(200))
+                    c.close()
+            except OSError:
+                pass
+            self.assertEqual(len(got), 6)
+            self.assertTrue(all(g.startswith(b"GET /") for g in got))
+
+    def test_health_poll_refuses_without_the_marker(self):
+        d = self.lab(marker=False)
+        self.assertEqual(self.run_py("health_poll.py", d, GL_VARIANT="dev", GL_ADDR="127.0.0.1", GL_PORT="9").returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
