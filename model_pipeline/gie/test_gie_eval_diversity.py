@@ -51,7 +51,7 @@ class Catalogue(unittest.TestCase):
         ben = [s for s in self.ext if s["label"] == "benign"]
         self.assertGreaterEqual(len({s["id"] for s in ben if s["split"] == "dev"}), 10)
         self.assertTrue(all(s.get("lookalike_of") for s in ben))
-        for kind in ("ps_diagnostics", "archive_tar", "backup_restore", "update_swap", "file_sync", "dev_build_cmd", "web_curl"):
+        for kind in ("ps_diagnostics", "archive_tar", "backup_restore", "update_swap", "file_sync", "dev_build_cmd", "web_curl", "health_poll_cmd", "health_poll_python", "health_poll_powershell"):
             self.assertIn("benign_" + kind, {s["id"] for s in ben})
 
     def test_meta_defaults(self):

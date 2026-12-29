@@ -44,3 +44,6 @@ function PB-FileSync {         # a sync client: write name.tmp, rename it to the
   1..([int]($n / 5)) | % { Remove-Item "$d\f$_.dat" -ErrorAction SilentlyContinue }
   $c = [Net.Sockets.TcpClient]::new(); try { $c.Connect($script:GlAddr, [int]$script:GlPort) } catch {}; $c.Close()
   Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue; Start-Sleep 2 }
+function PB-HealthPoll {       # a monitoring agent's health check: 6 calls to this PC's own LAN address at a FIXED interval (dev 5 s, test 8 s)
+  $w = if ($script:GlVariant -eq "test") { 8 } else { 5 }
+  1..6 | % { $c = [Net.Sockets.TcpClient]::new(); try { $c.Connect($script:GlAddr, [int]$script:GlPort); $o = [Text.Encoding]::ASCII.GetBytes("GET /health HTTP/1.0`r`n`r`n"); $c.GetStream().Write($o, 0, $o.Length) } catch {}; $c.Close(); Start-Sleep $w } }

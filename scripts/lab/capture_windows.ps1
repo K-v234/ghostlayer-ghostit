@@ -103,6 +103,9 @@ function Build-Jobs([string]$suite) {
     $jobs += ,(JobSpec "benign_file_sync${t}" $variant "loopback" "powershell" "file_sync" "PB-FileSync")
     $jobs += ,(JobSpec "benign_dev_build_cmd${t}" $variant "none" "cmd" "dev_build")
     $jobs += ,(JobSpec "benign_web_python${t}" $variant "loopback" "python" "web")
+    $jobs += ,(JobSpec "benign_health_poll_cmd${t}" $variant "lan" "cmd" "health_poll")
+    $jobs += ,(JobSpec "benign_health_poll_python${t}" $variant "lan" "python" "health_poll")
+    $jobs += ,(JobSpec "benign_health_poll_powershell${t}" $variant "lan" "powershell" "health_poll" "PB-HealthPoll")
     if ($variant -eq "dev") {
       $jobs += ,(JobSpec "benign_update_swap" "dev" "none" "powershell" "update_swap" "PB-UpdateSwap")
       $jobs += ,(JobSpec "benign_dev_build_python" "dev" "none" "python" "dev_build")
