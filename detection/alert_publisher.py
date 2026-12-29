@@ -10,6 +10,14 @@ import os
 import threading
 import time
 
+try:                     # optional: this file is also mounted alone into the canary, honeypot and ransom containers, where alert_evidence.py is absent
+    from . import alert_evidence as _evidence
+except ImportError:
+    try:
+        import alert_evidence as _evidence
+    except ImportError:
+        _evidence = None
+
 log = logging.getLogger("alert_publisher")
 
 
@@ -66,6 +74,9 @@ class AlertPublisher:
 
     def publish(self, alert):
         alert = dict(alert)
+        findings = alert.pop("_findings", None)      # internal hand-over, never published
+        if findings and _evidence is not None and _evidence.enabled():
+            _evidence.attach(alert, findings)
         if self._suppression is not None:
             alert = self._suppression.apply(alert)
         alert.setdefault("alert_id", alert_id(alert))

@@ -60,3 +60,7 @@ Not done: calling these from the live alert path, the list of benign actors per 
 - BLIND SPOTS: sensor-health findings (silence, rate collapse, reported loss) overlapping the story are listed, and the story always states that events the sensors never delivered cannot appear in it.
 
 Mutations (labelling inferred links as observed, accepting pid 0) fail tests. Not done: calling it from the live alert path or the dashboard, richer link rules (file lineage, user), and a lab proof: build the story for the dev capture's attack scenarios and check, by hand, that every OBSERVED link is true and every scenario's steps are present.
+
+## Named evidence on alerts (additive, off by default)
+
+`detection/alert_evidence.py` plus a three-line hook in `AlertPublisher.publish`. A caller may hand findings over as `alert["_findings"]`; the publisher always removes that key, and only when `GHOST_ALERT_EVIDENCE=1` adds `alert["evidence"]` (detector, kind, name, up to 5 event ids per item; at most 10 items and 4096 bytes; the overflow is counted in `evidence_truncated`, an invalid finding in `evidence_skipped`). Nothing is removed or renamed; with the switch off an alert is byte-identical to today's (tested); old alerts stay valid; alerts are stored whole in `alerts.raw_json` so no migration is needed. The publisher imports the module optionally because the file is also mounted alone into the canary, honeypot and ransom containers. No detector hands findings over yet, so even with the switch on nothing changes until one does. Rollback: switch off, or revert the merge.
