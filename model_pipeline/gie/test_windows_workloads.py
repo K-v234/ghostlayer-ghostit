@@ -30,7 +30,7 @@ class Manifest(unittest.TestCase):
         for ln in open(os.path.join(LAB, "WINDOWS_MANIFEST.sha256")):
             h, rel = ln.split()
             listed[rel] = h
-        expect = ["baseline_windows.ps1", "capture_windows.ps1", "fetch_lab_scripts.ps1"] + ["windows_workloads/" + f for f in sorted(os.listdir(WL))]
+        expect = ["baseline_windows.ps1", "capture_windows.ps1", "fetch_lab_scripts.ps1", "send_logs.ps1"] + ["windows_workloads/" + f for f in sorted(os.listdir(WL))]
         self.assertEqual(sorted(listed), sorted(expect), "run scripts/lab/build_windows_manifest.sh")
         for rel, h in listed.items():
             self.assertEqual(hashlib.sha256(open(os.path.join(LAB, rel), "rb").read()).hexdigest(), h, "%s changed: run scripts/lab/build_windows_manifest.sh" % rel)
