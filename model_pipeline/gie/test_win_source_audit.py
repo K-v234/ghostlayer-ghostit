@@ -3,7 +3,7 @@ import os
 import tempfile
 import unittest
 
-from . import win_source_audit as A
+from model_pipeline.gie import win_source_audit as A
 
 
 def write(rows):
