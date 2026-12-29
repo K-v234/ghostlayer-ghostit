@@ -1,0 +1,720 @@
+{
+ "catalogue_version": 1,
+ "note": "Windows evaluation diversity (29 Dec 2026). Extends scenarios_v1.json; ids never clash with it. Every scenario of scenarios_v1.json that is not listed here is interpreter 'powershell', split 'dev'. 'split' is a development rule, not a technical one: the 'test' variants differ in size, timing, names and tools from the 'dev' ones and must not be looked at, plotted or tuned against until a scorer version is frozen.",
+ "scenarios": [
+  {
+   "id": "sim_bulk_file_modify_cmd",
+   "label": "malicious",
+   "family": "ransomware_like",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1486",
+   "behaviour": "bulk_file_modify",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "many documents rewritten with random content, renamed to a new extension, then deleted (marker files in the lab folder only), driven by cmd.exe batch file (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_bulk_file_modify_cmd_t",
+   "label": "malicious",
+   "family": "ransomware_like",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1486",
+   "behaviour": "bulk_file_modify",
+   "interpreter": "cmd",
+   "split": "test",
+   "expected": "many documents rewritten with random content, renamed to a new extension, then deleted (marker files in the lab folder only), driven by cmd.exe batch file (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_bulk_file_modify_wsh",
+   "label": "malicious",
+   "family": "ransomware_like",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1486",
+   "behaviour": "bulk_file_modify",
+   "interpreter": "wsh",
+   "split": "dev",
+   "expected": "many documents rewritten with random content, renamed to a new extension, then deleted (marker files in the lab folder only), driven by Windows Script Host (wscript, VBScript) (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_bulk_file_modify_wsh_t",
+   "label": "malicious",
+   "family": "ransomware_like",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1486",
+   "behaviour": "bulk_file_modify",
+   "interpreter": "wsh",
+   "split": "test",
+   "expected": "many documents rewritten with random content, renamed to a new extension, then deleted (marker files in the lab folder only), driven by Windows Script Host (wscript, VBScript) (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_bulk_file_modify_python",
+   "label": "malicious",
+   "family": "ransomware_like",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1486",
+   "behaviour": "bulk_file_modify",
+   "interpreter": "python",
+   "split": "dev",
+   "expected": "many documents rewritten with random content, renamed to a new extension, then deleted (marker files in the lab folder only), driven by an installed Python interpreter (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_bulk_file_modify_python_t",
+   "label": "malicious",
+   "family": "ransomware_like",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1486",
+   "behaviour": "bulk_file_modify",
+   "interpreter": "python",
+   "split": "test",
+   "expected": "many documents rewritten with random content, renamed to a new extension, then deleted (marker files in the lab folder only), driven by an installed Python interpreter (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_bulk_file_modify_powershell_t",
+   "label": "malicious",
+   "family": "ransomware_like",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1486",
+   "behaviour": "bulk_file_modify",
+   "interpreter": "powershell",
+   "split": "test",
+   "expected": "many documents rewritten with random content, renamed to a new extension, then deleted (marker files in the lab folder only), driven by PowerShell (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_cmd",
+   "label": "malicious",
+   "family": "c2",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "regular connections to one loopback address, driven by cmd.exe batch file (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_cmd_t",
+   "label": "malicious",
+   "family": "c2",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon",
+   "interpreter": "cmd",
+   "split": "test",
+   "expected": "regular connections to one loopback address, driven by cmd.exe batch file (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_wsh",
+   "label": "malicious",
+   "family": "c2",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon",
+   "interpreter": "wsh",
+   "split": "dev",
+   "expected": "regular connections to one loopback address, driven by Windows Script Host (wscript, VBScript) (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_wsh_t",
+   "label": "malicious",
+   "family": "c2",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon",
+   "interpreter": "wsh",
+   "split": "test",
+   "expected": "regular connections to one loopback address, driven by Windows Script Host (wscript, VBScript) (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_python",
+   "label": "malicious",
+   "family": "c2",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon",
+   "interpreter": "python",
+   "split": "dev",
+   "expected": "regular connections to one loopback address, driven by an installed Python interpreter (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_python_t",
+   "label": "malicious",
+   "family": "c2",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon",
+   "interpreter": "python",
+   "split": "test",
+   "expected": "regular connections to one loopback address, driven by an installed Python interpreter (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_powershell_t",
+   "label": "malicious",
+   "family": "c2",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon",
+   "interpreter": "powershell",
+   "split": "test",
+   "expected": "regular connections to one loopback address, driven by PowerShell (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_slow_cmd",
+   "label": "malicious",
+   "family": "c2_periodic",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon_slow",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "connections to this machine's own LAN address on a slow, jittered timer, driven by cmd.exe batch file (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_slow_cmd_t",
+   "label": "malicious",
+   "family": "c2_periodic",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon_slow",
+   "interpreter": "cmd",
+   "split": "test",
+   "expected": "connections to this machine's own LAN address on a slow, jittered timer, driven by cmd.exe batch file (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_slow_wsh",
+   "label": "malicious",
+   "family": "c2_periodic",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon_slow",
+   "interpreter": "wsh",
+   "split": "dev",
+   "expected": "connections to this machine's own LAN address on a slow, jittered timer, driven by Windows Script Host (wscript, VBScript) (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_slow_wsh_t",
+   "label": "malicious",
+   "family": "c2_periodic",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon_slow",
+   "interpreter": "wsh",
+   "split": "test",
+   "expected": "connections to this machine's own LAN address on a slow, jittered timer, driven by Windows Script Host (wscript, VBScript) (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_slow_python",
+   "label": "malicious",
+   "family": "c2_periodic",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon_slow",
+   "interpreter": "python",
+   "split": "dev",
+   "expected": "connections to this machine's own LAN address on a slow, jittered timer, driven by an installed Python interpreter (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_slow_python_t",
+   "label": "malicious",
+   "family": "c2_periodic",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon_slow",
+   "interpreter": "python",
+   "split": "test",
+   "expected": "connections to this machine's own LAN address on a slow, jittered timer, driven by an installed Python interpreter (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_beacon_slow_powershell_t",
+   "label": "malicious",
+   "family": "c2_periodic",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1071",
+   "behaviour": "beacon_slow",
+   "interpreter": "powershell",
+   "split": "test",
+   "expected": "connections to this machine's own LAN address on a slow, jittered timer, driven by PowerShell (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_lolbin_chain_cmd",
+   "label": "malicious",
+   "family": "execution",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1059",
+   "behaviour": "lolbin_chain",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "an interpreter starting further interpreters and a built-in download/hash tool, driven by cmd.exe batch file (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_lolbin_chain_cmd_t",
+   "label": "malicious",
+   "family": "execution",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1059",
+   "behaviour": "lolbin_chain",
+   "interpreter": "cmd",
+   "split": "test",
+   "expected": "an interpreter starting further interpreters and a built-in download/hash tool, driven by cmd.exe batch file (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_lolbin_chain_wsh",
+   "label": "malicious",
+   "family": "execution",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1059",
+   "behaviour": "lolbin_chain",
+   "interpreter": "wsh",
+   "split": "dev",
+   "expected": "an interpreter starting further interpreters and a built-in download/hash tool, driven by Windows Script Host (wscript, VBScript) (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_lolbin_chain_wsh_t",
+   "label": "malicious",
+   "family": "execution",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1059",
+   "behaviour": "lolbin_chain",
+   "interpreter": "wsh",
+   "split": "test",
+   "expected": "an interpreter starting further interpreters and a built-in download/hash tool, driven by Windows Script Host (wscript, VBScript) (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_lolbin_chain_python",
+   "label": "malicious",
+   "family": "execution",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1059",
+   "behaviour": "lolbin_chain",
+   "interpreter": "python",
+   "split": "dev",
+   "expected": "an interpreter starting further interpreters and a built-in download/hash tool, driven by an installed Python interpreter (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_lolbin_chain_python_t",
+   "label": "malicious",
+   "family": "execution",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1059",
+   "behaviour": "lolbin_chain",
+   "interpreter": "python",
+   "split": "test",
+   "expected": "an interpreter starting further interpreters and a built-in download/hash tool, driven by an installed Python interpreter (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_lolbin_chain_powershell_t",
+   "label": "malicious",
+   "family": "execution",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1059",
+   "behaviour": "lolbin_chain",
+   "interpreter": "powershell",
+   "split": "test",
+   "expected": "an interpreter starting further interpreters and a built-in download/hash tool, driven by PowerShell (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_shadow_copy_delete_cmd",
+   "label": "malicious",
+   "family": "impact",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1490",
+   "behaviour": "shadow_copy_delete",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "a COPY of whoami.exe renamed to a backup-destruction tool name and called with its destructive arguments (it can delete nothing), driven by cmd.exe batch file (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_shadow_copy_delete_cmd_t",
+   "label": "malicious",
+   "family": "impact",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1490",
+   "behaviour": "shadow_copy_delete",
+   "interpreter": "cmd",
+   "split": "test",
+   "expected": "a COPY of whoami.exe renamed to a backup-destruction tool name and called with its destructive arguments (it can delete nothing), driven by cmd.exe batch file (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_shadow_copy_delete_wsh",
+   "label": "malicious",
+   "family": "impact",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1490",
+   "behaviour": "shadow_copy_delete",
+   "interpreter": "wsh",
+   "split": "dev",
+   "expected": "a COPY of whoami.exe renamed to a backup-destruction tool name and called with its destructive arguments (it can delete nothing), driven by Windows Script Host (wscript, VBScript) (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_shadow_copy_delete_wsh_t",
+   "label": "malicious",
+   "family": "impact",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1490",
+   "behaviour": "shadow_copy_delete",
+   "interpreter": "wsh",
+   "split": "test",
+   "expected": "a COPY of whoami.exe renamed to a backup-destruction tool name and called with its destructive arguments (it can delete nothing), driven by Windows Script Host (wscript, VBScript) (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_shadow_copy_delete_python",
+   "label": "malicious",
+   "family": "impact",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1490",
+   "behaviour": "shadow_copy_delete",
+   "interpreter": "python",
+   "split": "dev",
+   "expected": "a COPY of whoami.exe renamed to a backup-destruction tool name and called with its destructive arguments (it can delete nothing), driven by an installed Python interpreter (dev variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_shadow_copy_delete_python_t",
+   "label": "malicious",
+   "family": "impact",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1490",
+   "behaviour": "shadow_copy_delete",
+   "interpreter": "python",
+   "split": "test",
+   "expected": "a COPY of whoami.exe renamed to a backup-destruction tool name and called with its destructive arguments (it can delete nothing), driven by an installed Python interpreter (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "sim_shadow_copy_delete_powershell_t",
+   "label": "malicious",
+   "family": "impact",
+   "platforms": [
+    "windows"
+   ],
+   "attack": "T1490",
+   "behaviour": "shadow_copy_delete",
+   "interpreter": "powershell",
+   "split": "test",
+   "expected": "a COPY of whoami.exe renamed to a backup-destruction tool name and called with its destructive arguments (it can delete nothing), driven by PowerShell (test variant)",
+   "cleanup": "the runner deletes its lab folder"
+  },
+  {
+   "id": "benign_ps_diagnostics",
+   "label": "benign",
+   "family": "admin",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "lolbin_chain,shadow_copy_delete,beacon",
+   "interpreter": "powershell",
+   "split": "dev",
+   "expected": "an administrator's diagnostics: WMI, hashes with certutil, vssadmin LIST shadows, reg query, nslookup, curl to a local listener",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_ps_diagnostics_t",
+   "label": "benign",
+   "family": "admin",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "lolbin_chain,shadow_copy_delete,beacon",
+   "interpreter": "powershell",
+   "split": "test",
+   "expected": "an administrator's diagnostics: WMI, hashes with certutil, vssadmin LIST shadows, reg query, nslookup, curl to a local listener (test variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_archive_tar",
+   "label": "benign",
+   "family": "archive",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "bulk_file_modify",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "tar.exe creates and extracts archives, then the folder is deleted",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_archive_tar_t",
+   "label": "benign",
+   "family": "archive",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "bulk_file_modify",
+   "interpreter": "cmd",
+   "split": "test",
+   "expected": "tar.exe creates and extracts archives, then the folder is deleted (test variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_backup_restore",
+   "label": "benign",
+   "family": "backup",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "bulk_file_modify",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "robocopy mirror to a backup folder (with .bak renames), source files deleted, then restored",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_backup_restore_t",
+   "label": "benign",
+   "family": "backup",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "bulk_file_modify",
+   "interpreter": "cmd",
+   "split": "test",
+   "expected": "robocopy mirror to a backup folder (with .bak renames), source files deleted, then restored (test variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_update_swap",
+   "label": "benign",
+   "family": "install",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "bulk_file_modify",
+   "interpreter": "powershell",
+   "split": "dev",
+   "expected": "an updater: write new files, rename the old ones to .old, move the new ones in, delete the .old files",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_file_sync",
+   "label": "benign",
+   "family": "sync",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "bulk_file_modify,beacon",
+   "interpreter": "powershell",
+   "split": "dev",
+   "expected": "a sync client: write name.tmp, rename to the final name, delete tombstones, a small local connection now and then",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_file_sync_t",
+   "label": "benign",
+   "family": "sync",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "bulk_file_modify,beacon",
+   "interpreter": "powershell",
+   "split": "test",
+   "expected": "a sync client: write name.tmp, rename to the final name, delete tombstones, a small local connection now and then (test variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_dev_build_cmd",
+   "label": "benign",
+   "family": "dev_build",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "lolbin_chain",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "a batch build: many short tool starts and object files copied and renamed",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_dev_build_cmd_t",
+   "label": "benign",
+   "family": "dev_build",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "lolbin_chain",
+   "interpreter": "cmd",
+   "split": "test",
+   "expected": "a batch build: many short tool starts and object files copied and renamed (test variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_dev_build_python",
+   "label": "benign",
+   "family": "dev_build",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "lolbin_chain",
+   "interpreter": "python",
+   "split": "dev",
+   "expected": "python writes sources, compiles them, starts short tools",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_web_curl",
+   "label": "benign",
+   "family": "browse",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "beacon",
+   "interpreter": "cmd",
+   "split": "dev",
+   "expected": "curl.exe to a local listener at irregular intervals",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_web_python",
+   "label": "benign",
+   "family": "browse",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "beacon",
+   "interpreter": "python",
+   "split": "dev",
+   "expected": "python sockets to a local listener at irregular intervals",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_web_python_t",
+   "label": "benign",
+   "family": "browse",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "beacon",
+   "interpreter": "python",
+   "split": "test",
+   "expected": "python sockets to a local listener at irregular intervals (test variant)",
+   "cleanup": "none"
+  },
+  {
+   "id": "benign_wsh_inventory",
+   "label": "benign",
+   "family": "admin",
+   "platforms": [
+    "windows"
+   ],
+   "attack": null,
+   "lookalike_of": "lolbin_chain,beacon",
+   "interpreter": "wsh",
+   "split": "dev",
+   "expected": "a logon-script style inventory run by wscript: registry, files, a log file, HTTP calls to a local listener",
+   "cleanup": "none"
+  }
+ ]
+}
