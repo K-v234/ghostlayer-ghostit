@@ -338,3 +338,41 @@ class WindowV5(WindowV4):
             v[name] = float(value) if ok else 0.0
             o[name] = bool(ok)
         return v, o, q
+
+
+# ---- v6: Windows privilege, injection and persistence counts (M6, 29 Dec 2026) ------------------------------------------------------------------------
+NAMES_V6 = NAMES_V5 + ("inject_ct", "persistence_ct", "token_elevate_ct")
+SCHEMA_ID_V6 = "ghost.behaviour.v6"
+EVENT_MAP_V6 = {"thread_inject": "inject", "memory_exec": "inject", "service_install": "persist", "scheduled_task": "persist", "token_elevate": "elevate"}
+# Sources a Windows agent has been SHOWN to deliver. Empty on purpose: the agent source defines these event types but a code audit (29 Dec 2026) found that only
+# thread_inject and memory_exec (Threat-Intelligence ETW) are produced at all, none has appeared in a lab capture yet, and token_elevate, service_install and
+# scheduled_task are never produced. model_pipeline/gie/win_source_audit.py reads a lab capture and says which of these can be added here. Until then every v6
+# feature is UNOBSERVED (not 0.0) on every platform, so no score can move.
+PLATFORM_SOURCES_V6 = {"windows": set()}
+
+
+@dataclass
+class WindowV6(WindowV5):
+    """v5 plus inject_ct (thread_inject and memory_exec events), persistence_ct (service_install and scheduled_task) and token_elevate_ct, counts per window with
+    coalesced counts honoured. Each is observed only when its source is in PLATFORM_SOURCES_V6 for the platform and the window lost no events."""
+    injects: list = field(default_factory=list)
+    persists: list = field(default_factory=list)
+    elevates: list = field(default_factory=list)
+
+    def add_event(self, e: dict):
+        kind = EVENT_MAP_V6.get(e.get("type") or e.get("event_type") or "")
+        if kind is None:
+            return super().add_event(e)
+        {"inject": self.injects, "persist": self.persists, "elevate": self.elevates}[kind].append(e)
+
+    def compute(self):
+        v, o, q = super().compute()
+        v, o = dict(v), dict(o)
+        src = PLATFORM_SOURCES_V6.get(self.platform, set())
+        w = lambda x: min(max(int(x.get("coalesced") or 1), 1), 10000) if _finite(x.get("coalesced")) else 1
+        for name, rows, need in (("inject_ct", self.injects, "inject"), ("persistence_ct", self.persists, "persist"), ("token_elevate_ct", self.elevates, "elevate")):
+            ok = need in src and self.lost == 0
+            v[name] = float(sum(w(x) for x in rows)) if ok else 0.0
+            o[name] = bool(ok)
+        return v, o, q
+
