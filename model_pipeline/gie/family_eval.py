@@ -30,7 +30,10 @@ import json
 import math
 import os
 import re
+import statistics
+import subprocess
 import sys
+import time
 from collections import Counter, defaultdict
 
 import numpy as np
@@ -49,6 +52,49 @@ PRIV_TOOLS = {"sudo", "su", "pkexec", "doas", "runuser", "newgrp", "sg"}        
 BEACON_MIN = 8            # connections of one program to one destination inside HORIZON_S before regularity means anything
 BEACON_CV = 0.3           # std/mean of the gaps: ~0.1 or less is a clean timer, ~0.3 still catches a jittered one (public hunting guidance, not tuned on our runs)
 HORIZON_S = 600.0
+EXT_CATALOGUE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "scenarios_windows_v2.json")
+
+
+def catalogue():
+    """scenarios_v1.json plus the Windows diversity scenarios (interpreter, behaviour and split are fields of the extension's entries)."""
+    cat = L.catalogue()
+    with open(EXT_CATALOGUE, encoding="utf-8") as fh:
+        ext = json.load(fh)
+    clash = sorted({s_["id"] for s_ in cat["scenarios"]} & {s_["id"] for s_ in ext["scenarios"]})
+    if clash:
+        raise C.CaptureError("scenario ids defined twice: %s" % clash)
+    return dict(cat, scenarios=cat["scenarios"] + ext["scenarios"])
+
+
+_CAT = {}
+
+
+def meta(sid, platform=""):
+    """-> (interpreter, behaviour, split). A scenario from scenarios_v1.json has no interpreter field: on Windows it ran in PowerShell, elsewhere it is 'native'.
+    Its behaviour is its id without the sim_/benign_ prefix and its split is 'dev'. Quiet baseline periods belong to every split."""
+    if not _CAT:
+        _CAT.update({x["id"]: x for x in catalogue()["scenarios"]})
+    c = _CAT.get(sid, {})
+    beh = c.get("behaviour") or re.sub(r"^(sim|benign)_", "", sid)
+    return (c.get("interpreter") or ("powershell" if platform == "windows" else "native"), beh, c.get("split") or ("all" if sid == "baseline_clean" else "dev"))
+
+
+def check_independent(train_per, eval_per, train_path="", eval_path=""):
+    """The training capture and the evaluation capture must not share a single second. Refuses (never silently trims) on any overlap or when both are one file."""
+    if train_path and eval_path and os.path.abspath(train_path) == os.path.abspath(eval_path):
+        raise C.CaptureError("the training capture and the evaluation capture are the same file")
+    for a in train_per:
+        for b in eval_per:
+            if a["start"] < b["end"] + C.GUARD_S and b["start"] < a["end"] + C.GUARD_S:
+                raise C.CaptureError("training period %s (%.0f-%.0f) and evaluation period %s (%.0f-%.0f) overlap or touch (guard %.0f s): windows would be used for both" % (
+                    a["run_id"], a["start"], a["end"], b["run_id"], b["start"], b["end"], C.GUARD_S))
+
+
+def keep_splits(items, splits, platform=""):
+    """Items of the chosen split(s) only. 'dev' hides every test variant from the run, so nothing about them can influence a decision."""
+    if splits == "all":
+        return list(items)
+    return [(b, p) for b, p in items if meta(p["scenario_id"], p.get("platform") or platform)[2] in (splits, "all")]
 
 
 # ------------------------------------------------------------------ events
@@ -401,7 +447,7 @@ def threshold_for_budget(cal_scores, span_s, per_day):
 
 # ------------------------------------------------------------------ pipeline
 def _periods(capture_path, host):
-    per = C.periods(capture_path, L.catalogue()).get(host)
+    per = C.periods(capture_path, catalogue()).get(host)
     if not per:
         raise C.CaptureError("%s has no declared period for host %s" % (capture_path, host))
     return per
@@ -427,7 +473,18 @@ def collect_baseline(events_path, capture_path, host, platform="linux", stats=No
     return bk
 
 
-def split_baseline(bk):
+def split_baseline(bk, mode="halves", block=80):
+    """halves: first half fits, second half calibrates (default; what every earlier result used). blocks: alternate blocks of `block` windows (20 min), fit first;
+    for a baseline that spans a working day, so that calibration is not simply 'the afternoon'."""
+    if mode == "blocks":
+        fit, cal = [], []
+        for i in range(0, len(bk), block):
+            (fit if (i // block) % 2 == 0 else cal).extend(bk[i:i + block])
+        if len(fit) < 20 or len(cal) < 20:
+            raise C.CaptureError("baseline too short for block splitting: %d fit / %d calibration windows" % (len(fit), len(cal)))
+        return fit, cal
+    if mode != "halves":
+        raise C.CaptureError("baseline split must be halves or blocks")
     cut = len(bk) // 2
     return bk[:cut], bk[cut:]
 
@@ -517,9 +574,11 @@ def evaluate_items(st, items, budgets):
     frozen = dict(st)
     frozen["novelty"] = st["novelty"].freeze_copy()
     frozen["flow"] = st["flow"].freeze_copy()
-    rows = []
+    rows, cost = [], []
     for b, p in items:
+        t_ = time.perf_counter()
         sc, fs = score_bucket(frozen, b)
+        cost.append((time.perf_counter() - t_) * 1000.0)
         nov = sorted("%s>%s" % x if isinstance(x[1], str) and x in b.pairs else "%s@%s" % x for x in ((b.pairs - frozen["novelty"].pairs) | (b.dests - frozen["novelty"].dests)))
         rows.append({"p": p, "attack": p["label"] == "malicious", "scores": sc, "fam_scores": fs, "tree_fams": b.tree_fams, "novel": nov,
                      "host": b.host, "tree_ev": b.tree_ev, "fam_vec": {f: b.fams[f] for f in b.tree_fams if f in b.fams}, "ws": b.ws, "run": p["run_id"]})
@@ -531,7 +590,9 @@ def evaluate_items(st, items, budgets):
         runs[(r["p"]["run_id"], r["p"]["scenario_id"])].append(r)
     res = {"benign_windows": len(benign), "attack_windows": len(attack), "attack_runs": len(runs), "score_digest": digest, "budgets": {},
            "resolution_per_day": DAY_S / st["cal_span_s"], "calibration_windows": st["cal_windows"], "fit_windows": st["fit_windows"],
-           "families_fitted": st["families_fitted"], "families_with_own_model": st["families_own_model"]}
+           "families_fitted": st["families_fitted"], "families_with_own_model": st["families_own_model"],
+           "window_seconds": WINDOW_S, "calibration_span_s": st["cal_span_s"],
+           "scoring_ms_per_window": ({"median": statistics.median(cost), "p95": sorted(cost)[int(0.95 * (len(cost) - 1))], "max": max(cost), "note": "all six scorers together, one 15 s window, in this process (the sandbox or VM running the evaluation), NOT the endpoint's cost"} if cost else None)}
     ben_s = len(benign) * WINDOW_S
     for N in budgets:
         out = {}
@@ -549,13 +610,32 @@ def evaluate_items(st, items, budgets):
                 attributed = None
                 if s == "family":
                     attributed = any(any(fs_ > thr and fam in r["tree_fams"] for fam, fs_ in r["fam_scores"].items()) for r in rs)
-                per_run[rid] = {"scenario": sid, "flagged_windows": len(f_), "windows": len(rs), "detected": bool(f_), "attributed_to_runner_program": attributed}
+                lat = (min(r["ws"] for r in f_) + WINDOW_S - rs[0]["p"]["start"]) if f_ else None   # end of the first flagged 15 s window, from the declared run start
+                per_run[rid] = {"scenario": sid, "flagged_windows": len(f_), "windows": len(rs), "detected": bool(f_), "attributed_to_runner_program": attributed,
+                                "latency_s": lat, "interpreter": meta(sid, rs[0]["p"].get("platform", ""))[0], "behaviour": meta(sid, rs[0]["p"].get("platform", ""))[1]}
             by_sc = defaultdict(lambda: [0, 0])
             for v in per_run.values():
                 by_sc[v["scenario"]][1] += 1
                 by_sc[v["scenario"]][0] += 1 if v["detected"] else 0
             inc = incidents([(r["run"], r["ws"]) for r in benign if flag(r)])
-            out[s] = {"threshold": thr, "calibration_alerts_per_day": cal_rate,
+            lats = sorted(v["latency_s"] for v in per_run.values() if v["latency_s"] is not None)
+            by_int, by_cell = defaultdict(lambda: [0, 0]), defaultdict(lambda: [0, 0])
+            for v in per_run.values():
+                for tab, key in ((by_int, v["interpreter"]), (by_cell, "%s/%s" % (v["behaviour"], v["interpreter"]))):
+                    tab[key][1] += 1
+                    tab[key][0] += 1 if v["detected"] else 0
+            ben_int = defaultdict(lambda: [0, 0])
+            for r in benign:
+                k_ = meta(r["p"]["scenario_id"], r["p"].get("platform", ""))[0]
+                ben_int[k_][0] += 1 if flag(r) else 0
+                ben_int[k_][1] += 1
+            out[s] = {"threshold": thr,
+                      "window_precision": (hit / (hit + fa)) if (hit + fa) else None, "window_recall": (hit / len(attack)) if attack else None,
+                      "run_recall": (sum(1 for v in per_run.values() if v["detected"]) / len(per_run)) if per_run else None,
+                      "latency_s": ({"median": statistics.median(lats), "max": lats[-1], "runs": len(lats), "resolution_s": WINDOW_S} if lats else None),
+                      "attack_by_interpreter": {k: "%d/%d" % tuple(v) for k, v in sorted(by_int.items())},
+                      "attack_by_behaviour_interpreter": {k: "%d/%d" % tuple(v) for k, v in sorted(by_cell.items())},
+                      "benign_false_alarms_per_day_by_interpreter": {k: round(v[0] * DAY_S / (v[1] * WINDOW_S), 1) for k, v in sorted(ben_int.items())}, "calibration_alerts_per_day": cal_rate,
                       "benign_incidents_per_day": (inc * DAY_S / ben_s) if ben_s else None,
                       "benign_false_alarms": fa, "benign_false_alarms_per_day": (fa * DAY_S / ben_s) if ben_s else None,
                       "attack_windows_flagged": hit, "attack_window_recall": (hit / len(attack)) if attack else None,
@@ -575,7 +655,7 @@ def evaluate_items(st, items, budgets):
     return res
 
 
-def lowo(base_fit, base_cal, items, budgets):
+def lowo(base_fit, base_cal, items, budgets, platform=""):
     """LEAVE ONE WORKLOAD OUT. The declared benign runs of the eval capture (dev build, backup, patching ...) are programs a quiet baseline never saw.
     For each benign workload W: fit on the quiet baseline plus HALF of the other workloads' runs, calibrate on the quiet baseline's calibration half plus the
     other half of those runs, then test on W (never seen in any form) and on every attack window. Thresholds come from calibration only, per budget.
@@ -631,8 +711,17 @@ def lowo(base_fit, base_cal, items, budgets):
                 "incidents_per_day": a["incidents"] * DAY_S / (a["windows"] * WINDOW_S) if a["windows"] else None,
                 "calibration_alerts_per_day_mean": float(np.mean([x for x in a["cal_rate"] if x is not None])),
                 "attack_run_share_by_scenario": {k: round(v / a["folds"], 2) for k, v in sorted(a["det"].items())},
+                "attack_run_share_by_interpreter": _by_interp({k: v / a["folds"] for k, v in a["det"].items()}, platform),
                 "workloads_that_raised_alarms": {k: v for k, v in sorted(a["by_workload"].items(), key=lambda kv: -kv[1]) if v}}
     return out
+
+
+def _by_interp(shares, platform=""):
+    """{scenario: share} -> {interpreter: mean share over its scenarios}."""
+    g = defaultdict(list)
+    for sid, v in shares.items():
+        g[meta(sid, platform)[0]].append(v)
+    return {k: round(sum(v) / len(v), 2) for k, v in sorted(g.items())}
 
 
 def signal_report(attack, benign, st):
@@ -707,6 +796,77 @@ def ranking(benign, attack, runs, ben_s, budgets):
     return out
 
 
+def compare(prev, cur, drop=0.10):
+    """What got worse between two result files (the --json output of two runs). Only scenarios present in BOTH are compared, so a bigger catalogue cannot hide or fake a change.
+    -> list of text lines. A drop in false alarms with a drop in recall is reported as 'not an improvement', never as a win."""
+    out = []
+
+    def frac(x):
+        d, n = (int(t) for t in x.split("/"))
+        return d / n if n else None
+
+    def views(res):
+        v = {}
+        for N, per in res.get("budgets", {}).items():
+            for sc, r in per.items():
+                if r:
+                    v[("budget view", N, sc)] = (r["benign_false_alarms_per_day"], {k: frac(x) for k, x in r["by_scenario"].items()})
+        for N, per in (res.get("lowo") or {}).get("budgets", {}).items():
+            for sc, r in per.items():
+                if r:
+                    v[("leave-one-workload-out", N, sc)] = (r["false_alarms_per_day"], dict(r["attack_run_share_by_scenario"]))
+        return v
+
+    a, b = views(prev), views(cur)
+    for key in sorted(set(a) & set(b)):
+        fa0, d0 = a[key]
+        fa1, d1 = b[key]
+        shared = sorted(k for k in set(d0) & set(d1) if d0[k] is not None and d1[k] is not None)
+        if not shared:
+            continue
+        r0, r1 = sum(d0[k] for k in shared) / len(shared), sum(d1[k] for k in shared) / len(shared)
+        tag = "%s, budget %s, %s" % key
+        for k in shared:
+            if d1[k] < d0[k] - 1e-9:
+                out.append("REGRESSION  %s: %s detection %.0f%% -> %.0f%%" % (tag, k, 100 * d0[k], 100 * d1[k]))
+        if fa0 is not None and fa1 is not None and fa1 < fa0 and r1 < r0 - drop:
+            out.append("NOT AN IMPROVEMENT  %s: false alarms/day %.1f -> %.1f but mean recall over %d shared scenarios %.0f%% -> %.0f%%" % (tag, fa0, fa1, len(shared), 100 * r0, 100 * r1))
+        elif fa0 is not None and fa1 is not None and fa1 > fa0 * 1.25 + 25:
+            out.append("MORE FALSE ALARMS  %s: %.1f -> %.1f per day (recall %.0f%% -> %.0f%%)" % (tag, fa0, fa1, 100 * r0, 100 * r1))
+    return out or ["no regression found in the %d shared views" % len(set(a) & set(b))]
+
+
+def resource_report(path, per):
+    """Agent resource use measured by the capture runner on the endpoint (one JSON line per ~10 s: t, cpu_pct, ws_mb, cores; a value the endpoint could not read is null).
+    -> {scenario or 'baseline': {samples, cpu_pct median/max, ws_mb median/max}}. 'cpu_pct' is the agent's share of ONE core (100 = one core busy)."""
+    rows = []
+    with open(path, encoding="utf-8") as fh:
+        for ln in fh:
+            ln = ln.strip()
+            if ln:
+                rows.append(json.loads(ln))
+    g = defaultdict(lambda: {"cpu": [], "ws": [], "n": 0})
+    for r in rows:
+        for p in per:
+            if p["start"] <= r["t"] <= p["end"]:
+                k = "baseline" if p["kind"] == "baseline" else p["scenario_id"]
+                g[k]["n"] += 1
+                if r.get("cpu_pct") is not None:
+                    g[k]["cpu"].append(float(r["cpu_pct"]))
+                if r.get("ws_mb") is not None:
+                    g[k]["ws"].append(float(r["ws_mb"]))
+                break
+    out = {}
+    for k, v in sorted(g.items()):
+        out[k] = {"samples": v["n"], "cpu_pct_median": statistics.median(v["cpu"]) if v["cpu"] else None, "cpu_pct_max": max(v["cpu"]) if v["cpu"] else None,
+                  "ws_mb_median": statistics.median(v["ws"]) if v["ws"] else None, "ws_mb_max": max(v["ws"]) if v["ws"] else None}
+    return out
+
+
+def _pc(x):
+    return "n/a" if x is None else "%.0f%%" % (100 * x)
+
+
 def render(res):
     L_ = ["eval: %d benign windows, %d attack windows in %d runs. fit %d windows, calibrate %d windows (one calibration alert = %.0f per day)." % (
         res["benign_windows"], res["attack_windows"], res["attack_runs"], res["fit_windows"], res["calibration_windows"], res["resolution_per_day"]),
@@ -725,6 +885,13 @@ def render(res):
                 " ".join("%s %s" % (k.replace("sim_", ""), x) for k, x in v["by_scenario"].items())))
             if v["runs_detected_and_attributed"] is not None:
                 L_.append("            of those, runs where the flagged program was one the runner started: %d" % v["runs_detected_and_attributed"])
+            lat = v.get("latency_s")
+            L_.append("            threshold %.4g (calibration %.1f alerts/day) | window precision %s recall %s | run recall %s | detection latency %s" % (
+                v["threshold"], v["calibration_alerts_per_day"], _pc(v.get("window_precision")), _pc(v.get("window_recall")), _pc(v.get("run_recall")),
+                "none detected" if not lat else "median %.0f s, max %.0f s over %d runs (15 s windows: +-15 s)" % (lat["median"], lat["max"], lat["runs"])))
+            if v.get("attack_by_interpreter") and len(v["attack_by_interpreter"]) > 1:
+                L_.append("            by interpreter: %s | benign false alarms/day by interpreter: %s" % (
+                    " ".join("%s %s" % kv for kv in v["attack_by_interpreter"].items()), " ".join("%s %.0f" % kv for kv in v["benign_false_alarms_per_day_by_interpreter"].items())))
     L_.append("")
     L_.append("RANKING VIEW (optimistic: thresholds set on the eval capture's own benign windows; one benign window = %.0f alerts/day here)" % (DAY_S / (res["benign_windows"] * WINDOW_S)))
     for N, per in res["ranking"].items():
@@ -745,6 +912,8 @@ def render(res):
                     continue
                 L_.append("  %-9s false alarms/day on held-out workloads %7.1f, as incidents %6.1f (%d windows) | attack runs detected: %s" % (
                     s, v["false_alarms_per_day"] or 0.0, v["incidents_per_day"] or 0.0, v["held_out_windows"], " ".join("%s %.0f%%" % (k.replace("sim_", ""), 100 * x) for k, x in v["attack_run_share_by_scenario"].items())))
+                if v.get("attack_run_share_by_interpreter") and len(v["attack_run_share_by_interpreter"]) > 1:
+                    L_.append("            by interpreter: %s" % " ".join("%s %.0f%%" % (k, 100 * x) for k, x in v["attack_run_share_by_interpreter"].items()))
                 if v["workloads_that_raised_alarms"]:
                     L_.append("            raised alarms: %s" % ", ".join("%s %d" % kv for kv in list(v["workloads_that_raised_alarms"].items())[:6]))
     if res.get("own_events_skipped"):
@@ -760,6 +929,25 @@ def render(res):
         L_.append("   host features whose attack median is above the benign 95th percentile: %s" % (", ".join("%s %.3g>%.3g" % x for x in v["host_features_above_benign_p95"]) or "none"))
         L_.append("   busiest runner program, its most-moved feature: %s" % ("; ".join("%s %s in %d windows, ratio %.3g" % (x["program"], x["feature"], x["windows"], x["median_ratio"])
                   for x in v["busiest_program_top_feature"]) or "n/a"))
+    pv = res.get("provenance")
+    if pv:
+        L_.append("")
+        L_.append("PROVENANCE: code %s, splits %s, baseline split %s, %d baseline windows; input hashes %s" % (pv["code"], pv["splits"], pv["baseline_split"], pv["baseline_windows"], pv["inputs_sha256_16"]))
+        if pv["splits"] != "dev":
+            L_.append("   the test split is for ONE run per frozen scorer version: if you change a scorer or a feature after seeing this, the test variants are no longer independent")
+    if res.get("scoring_ms_per_window"):
+        t = res["scoring_ms_per_window"]
+        L_.append("scoring cost (evaluation machine, not the endpoint): median %.2f ms, p95 %.2f ms, max %.2f ms per 15 s window for all six scorers together" % (t["median"], t["p95"], t["max"]))
+    if res.get("agent_resources"):
+        L_.append("")
+        L_.append("AGENT RESOURCES on the endpoint (cpu = share of one core, ws = working set MB; n/a = the runner could not read it)")
+        for k, v in res["agent_resources"].items():
+            f = lambda x, u: "n/a" if x is None else "%.1f%s" % (x, u)
+            L_.append("   %-34s %3d samples | cpu median %s max %s | ws median %s max %s" % (k, v["samples"], f(v["cpu_pct_median"], "%"), f(v["cpu_pct_max"], "%"), f(v["ws_mb_median"], ""), f(v["ws_mb_max"], "")))
+    if res.get("compare"):
+        L_.append("")
+        L_.append("COMPARED WITH THE EARLIER RESULT")
+        L_.extend("   " + x for x in res["compare"])
     L_.append("")
     L_.append("host_old and host give identical scores: %s" % res["host_old_equals_host"])
     L_.append("novelty: %d of %d benign windows hold a first-seen item. most common (item, windows):" % (res["novelty_benign_windows_with_any"], res["benign_windows"]))
@@ -792,6 +980,22 @@ def flow_debug(st, items, budget=50.0):
     return "\n".join(out)
 
 
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()[:16]
+
+
+def _git_sha():
+    try:
+        r = subprocess.run(["git", "-C", os.path.dirname(os.path.abspath(__file__)), "rev-parse", "--short", "HEAD"], capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() or "unknown"
+    except Exception:
+        return "unknown"
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="family_eval")
     p.add_argument("--host", required=True)
@@ -803,20 +1007,38 @@ def main(argv=None):
     p.add_argument("--budgets", default="20,50,100,200")
     p.add_argument("--json", default="")
     p.add_argument("--flow-debug", action="store_true", help="print the flow scorer's raw parts per workload and scenario, then stop")
+    p.add_argument("--splits", default="dev", choices=("dev", "test", "all"),
+                   help="dev (default): development scenarios only. test: the independent test variants, to be run ONCE per frozen scorer version, never tuned against. all: both (reported as such)")
+    p.add_argument("--baseline-split", default="halves", choices=("halves", "blocks"), help="halves: first half fits, second calibrates (default, as before). blocks: alternate 20-minute blocks (for a working-day baseline)")
+    p.add_argument("--resources", default="", help="the agent resource samples file written by capture_windows.ps1 (resources.jsonl)")
+    p.add_argument("--compare", default="", help="an earlier --json result: print what got worse (regressions, false-alarm cuts that cost recall)")
     a = p.parse_args(argv)
     budgets = [float(x) for x in a.budgets.split(",") if x]
     try:
         stats = {}
+        train_per = _periods(a.train_capture, a.host)
+        eval_per = _periods(a.eval_capture, a.host)
+        check_independent([x for x in train_per if x["label"] == "benign"], eval_per, a.train_capture, a.eval_capture)
         base = collect_baseline(a.train_events, a.train_capture, a.host, a.platform, stats)
-        fit, cal = split_baseline(base)
+        fit, cal = split_baseline(base, a.baseline_split)
         st = fit_state(fit, cal)
-        items = collect_eval(a.eval_events, a.eval_capture, a.host, a.platform, stats)
+        items = keep_splits(collect_eval(a.eval_events, a.eval_capture, a.host, a.platform, stats), a.splits, a.platform)
+        for lab, what in (("malicious", "attack"), ("benign", "benign")):
+            if not any(x["label"] == lab for _, x in items):
+                raise C.CaptureError("no %s windows in split '%s': the capture holds no %s scenario of that split" % (what, a.splits, what))
         if a.flow_debug:
             print(flow_debug(st, items, budgets[0]))
             return 0
         res = evaluate_items(st, items, budgets)
-        res["lowo"] = lowo(fit, cal, items, budgets)
+        res["lowo"] = lowo(fit, cal, items, budgets, a.platform)
         res["own_events_skipped"] = stats.get("own_events_skipped", 0)
+        res["provenance"] = {"code": _git_sha(), "splits": a.splits, "baseline_split": a.baseline_split, "platform": a.platform, "host": a.host,
+                             "inputs_sha256_16": {k: _sha(getattr(a, k)) for k in ("train_events", "train_capture", "eval_events", "eval_capture")},
+                             "baseline_windows": len(base), "evaluated_scenarios": sorted({x["scenario_id"] for _, x in items})}
+        if a.resources:
+            res["agent_resources"] = resource_report(a.resources, eval_per + [x for x in train_per if x["kind"] == "baseline"])
+        if a.compare:
+            res["compare"] = compare(json.load(open(a.compare)), res)
     except C.CaptureError as ex:
         sys.exit("refused: %s" % ex)
     print(render(res))
