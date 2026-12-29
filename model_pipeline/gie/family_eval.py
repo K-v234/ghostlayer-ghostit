@@ -40,7 +40,7 @@ from . import capture as C
 from . import lab as L
 
 V2 = L.V2
-NAMES = V2.NAMES_V4
+NAMES = V2.NAMES_V5            # v5 adds Windows-only features; they are unobserved (masked) on Linux, so Linux scores do not move
 WINDOW_S = 15.0
 MIN_FAMILY_WINDOWS = 30          # fewer fitted windows than this: judge the family against the population
 DAY_S = 86400.0
@@ -205,10 +205,10 @@ def stream_buckets(events, host, t0, t1, platform, tree=None, window_s=WINDOW_S,
             if cur is not None:
                 yield close()
             cur, win = Bucket(i, t0 + i * window_s), {}
-            win["*"] = L.V2.WindowV4(host, platform, window_start=cur.ws, window_sec=window_s)
+            win["*"] = L.V2.WindowV5(host, platform, window_start=cur.ws, window_sec=window_s)
         f = comm
         if f not in win:
-            win[f] = L.V2.WindowV4(host, platform, window_start=cur.ws, window_sec=window_s)
+            win[f] = L.V2.WindowV5(host, platform, window_start=cur.ws, window_sec=window_s)
         win["*"].add_event(e)
         win[f].add_event(e)
         cur.n += 1
@@ -652,7 +652,7 @@ def signal_report(attack, benign, st):
                 ev[t] += n
                 fams[f] += n
         total = sum(ev.values())
-        mapped = sum(n for t, n in ev.items() if V2.EVENT_MAP.get(t))
+        mapped = sum(n for t, n in ev.items() if V2.EVENT_MAP.get(t) or V2.EVENT_MAP_V5.get(t))
         moved = []
         for j, name in enumerate(NAMES):
             vals = [r["host"][0][j] for r in rs if r["host"][1][j]]

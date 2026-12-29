@@ -29,6 +29,12 @@ NAMES = (
 NAMES_V3 = NAMES + ("net_gap_cv",)
 NAMES_V4 = NAMES_V3 + ("exec_chain_ct",)
 SCHEMA_ID_V4 = "ghost.behaviour.v4"
+NAMES_V5 = NAMES_V4 + ("file_rename_rate", "file_delete_rate", "rename_ext_unique_ct")
+SCHEMA_ID_V5 = "ghost.behaviour.v5"
+# v5 reads the two Windows file events v2 to v4 left unmapped (field audit 28 Dec 2026, evaluation 29 Dec 2026: 83% of a ransomware-style run was renames and deletes).
+# Only Windows sends them; a Windows file_rename carries the NEW name only (old name is not on the event), so no "extension changed" claim is made, only what the new names look like.
+EVENT_MAP_V5 = {"file_rename": "rename", "file_delete": "delete"}
+PLATFORM_SOURCES_V5 = {"windows": {"rename", "delete"}}
 # exec_chain_ct: a downloader/network tool started from a chain of at least two interpreters or shells started inside the same window.
 # Lab capture 5: a count of program starts cannot tell a 3-exec "python -> bash -> curl" chain from a dev build that starts thousands of programs.
 _CH_SCRIPT = {"python", "python3", "perl", "ruby", "php", "lua", "node", "awk", "gawk", "bash", "sh", "dash", "zsh",
@@ -300,4 +306,35 @@ class WindowV4(WindowV3):
         v, o = dict(v), dict(o)
         v["exec_chain_ct"] = float(exec_chain_count(self.execs))
         o["exec_chain_ct"] = bool(o.get("proc_spawn_rate"))
+        return v, o, q
+
+
+@dataclass
+class WindowV5(WindowV4):
+    """v4 plus three file-change features, observed only on a platform whose agent sends the event (Windows) and only when the window lost no events:
+    file_rename_rate and file_delete_rate (per minute, coalesced counts honoured) and rename_ext_unique_ct (distinct extensions among the NEW names of renames, per hour).
+    Linux has no such events in its contract: these three are unobserved there, never 0.0, so no Linux score changes."""
+    renames: list = field(default_factory=list)
+    deletes: list = field(default_factory=list)
+
+    def add_event(self, e: dict):
+        kind = EVENT_MAP_V5.get(e.get("type") or e.get("event_type") or "")
+        if kind is None:
+            return super().add_event(e)
+        (self.renames if kind == "rename" else self.deletes).append(e)
+
+    def compute(self):
+        v, o, q = super().compute()
+        v, o = dict(v), dict(o)
+        mins, hrs = max(self.window_sec / 60.0, 1e-6), max(self.window_sec / 3600.0, 1e-6)
+        src = PLATFORM_SOURCES_V5.get(self.platform, set())
+        w = lambda x: min(max(int(x.get("coalesced") or 1), 1), 10000) if _finite(x.get("coalesced")) else 1
+        ok_r, ok_d = "rename" in src and self.lost == 0, "delete" in src and self.lost == 0
+        exts = {os.path.splitext(x.get("path") or x.get("file") or "")[1].lower() for x in self.renames}
+        exts.discard("")
+        for name, value, ok in (("file_rename_rate", sum(w(x) for x in self.renames) / mins, ok_r),
+                                ("file_delete_rate", sum(w(x) for x in self.deletes) / mins, ok_d),
+                                ("rename_ext_unique_ct", len(exts) / hrs, ok_r)):
+            v[name] = float(value) if ok else 0.0
+            o[name] = bool(ok)
         return v, o, q
