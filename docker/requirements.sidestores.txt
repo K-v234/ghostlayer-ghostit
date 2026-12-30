@@ -7,7 +7,7 @@ charset-normalizer==3.5.3
 click==8.5.1
 clickhouse-connect==0.15.1
 duckdb==2.0.1
-fastapi==0.168.3
+fastapi==0.168.5
 googleapis-common-protos==1.76.0
 h11==0.16.0
 idna==3.22
@@ -28,8 +28,8 @@ opentelemetry-util-http==0.67b2
 packaging==26.4
 pandas==3.1.2
 protobuf==7.37.1
-psycopg==3.3.10
-psycopg-binary==3.3.10
+psycopg==3.3.11
+psycopg-binary==3.3.11
 psycopg-pool==3.3.4
 pyarrow==26.0.1
 pydantic==2.14.4

@@ -4,8 +4,8 @@ confluent-kafka==2.16.2
 lz4==4.4.5
 numpy==2.5.5
 protobuf==7.37.1
-psycopg==3.3.10
-psycopg-binary==3.3.10
+psycopg==3.3.11
+psycopg-binary==3.3.11
 psycopg-pool==3.3.4
 pyarrow==26.0.1
 pytz==2026.6
