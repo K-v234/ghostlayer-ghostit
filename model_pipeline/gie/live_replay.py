@@ -197,6 +197,9 @@ class Layer:
         self._batch.append((e, tree))
         pid, comm = e.get("pid", 0), e.get("comm", "")
         if pid and comm:
+            if len(self.cache) >= 200000:
+                for k in list(self.cache)[:20000]:
+                    del self.cache[k]
             self.cache[_scope(e) + (pid,)] = comm
         d = self.rules.check_event(e)
         if d:
@@ -235,24 +238,23 @@ def _label_of(ts, per):
     return None
 
 
-def replay(layer, events_path, capture_path, host, platform, learn_label):
+def replay(layer, events_path, capture_path, host, platform, shapes):
     """Feed every event of the capture in time order. -> (periods, list of (event, period or None, tree_member))."""
     per = F._periods(capture_path, host)
     check_no_test_split(per, platform)
     root = next((p["pid"] for p in per if p.get("pid")), None)
     tree = F.Tree(root)
     lo, hi = F._span(per)
-    log = []
-    for e in F.iter_events(events_path, host):
+    for e in F.iter_events(events_path, host, dedup_window=500000):
         if e["ts"] < lo - 60 or e["ts"] > hi + 60:
             continue
         inside = tree.member(e)
         live = to_live(e, platform)
         p = _label_of(e["ts"], per)
         layer.feed(live, inside)
-        log.append((live, p, inside))
+        shapes.add(live, p)
     layer.close()
-    return per, log
+    return per
 
 
 # ------------------------------------------------------------------ results
@@ -347,15 +349,18 @@ def summarise(per, hits, beh, base_hits, base_beh, base_span_s, platform):
     return {"families": fam_out, "per_rule_by_family": per_rule_out, "runs": runtab, "benign_eval": bl, "baseline_pass": base}
 
 
-def field_shapes(log, platform):
-    """Stored comm / args / file shapes for relevant programs, command-line truncation, and what each live matcher would do with them."""
-    out = {}
-    rules = _MODS["rules"]
-    for e, p, _ in log:
+class Shapes:
+    """Streaming: stored comm / args / file shapes for relevant programs, command-line truncation, and what each live matcher would do with them."""
+
+    def __init__(self):
+        self.out = {}
+
+    def add(self, e, p):
+        out = self.out
         c = (e["comm"] or "").lower()
         stem = re.sub(r"\.exe$", "", c)
         if stem not in PROGRAMS:
-            continue
+            return
         s = out.setdefault(stem, {"events": 0, "comm_forms": Counter(), "types": Counter(), "args_empty": 0, "args_len_ge_55": 0, "args_len_max": 0, "args_begins_with_program": 0,
                                   "args_samples": Counter(), "file_samples": Counter(), "r018_match": 0, "anchor_comm_exact": 0, "v1_comm_exact": 0, "in_attack_period": 0})
         a = e["args"] or ""
@@ -366,17 +371,22 @@ def field_shapes(log, platform):
         s["args_len_ge_55"] += len(a.encode("utf-8", "ignore")) >= 55
         s["args_len_max"] = max(s["args_len_max"], len(a.encode("utf-8", "ignore")))
         s["args_begins_with_program"] += a.lower().lstrip('"').startswith(stem)
-        s["args_samples"][a[:60]] += 1
-        s["file_samples"][e["file"][:60]] += 1
+        if len(s["args_samples"]) < 2000 or a[:60] in s["args_samples"]:
+            s["args_samples"][a[:60]] += 1
+        if len(s["file_samples"]) < 2000 or e["file"][:60] in s["file_samples"]:
+            s["file_samples"][e["file"][:60]] += 1
         s["in_attack_period"] += bool(p and p["label"] == "malicious")
         low = (e["comm"] + " " + a).lower()
         s["r018_match"] += any(x in (a.lower()) for x in ("vssadmin delete shadows", "wbadmin delete", "bcdedit /set", "wmic shadowcopy delete"))
         s["anchor_comm_exact"] += e["comm"] in ("vssadmin", "wmic", "bcdedit", "wbadmin")
         s["v1_comm_exact"] += e["comm"] in ("vssadmin", "wmic", "bcdedit")
-    for s in out.values():
-        for k in ("comm_forms", "types", "args_samples", "file_samples"):
-            s[k] = dict(s[k].most_common(8))
-    return out
+
+    def result(self):
+        for s in self.out.values():
+            for k in ("comm_forms", "types", "args_samples", "file_samples"):
+                if not isinstance(s[k], dict):
+                    s[k] = dict(s[k].most_common(8))
+        return self.out
 
 
 def run(a):
@@ -385,14 +395,15 @@ def run(a):
     base_per = F._periods(a.base_capture, a.host)
     eval_per_probe = F._periods(a.eval_capture, a.host)
     F.check_independent([x for x in base_per if x["label"] == "benign"], eval_per_probe, a.base_capture, a.eval_capture)
-    bper, blog = replay(layer, a.base_events, a.base_capture, a.host, a.platform, "baseline")
+    shapes = Shapes()
+    bper = replay(layer, a.base_events, a.base_capture, a.host, a.platform, shapes)
     base_hits, base_beh = list(layer.hits), list(layer.beh)
     layer.hits, layer.beh = [], []
-    eper, elog = replay(layer, a.eval_events, a.eval_capture, a.host, a.platform, "eval")
+    eper = replay(layer, a.eval_events, a.eval_capture, a.host, a.platform, shapes)
     hits, beh = list(layer.hits), list(layer.beh)
     bspan = sum(p["end"] - p["start"] for p in bper if p["label"] == "benign")
     res = summarise(eper, hits, beh, base_hits, base_beh, bspan, a.platform)
-    res["field_shapes"] = field_shapes(blog + elog, a.platform)
+    res["field_shapes"] = shapes.result()
     res["engine"] = {"stats": dict(layer.stats), "entities": len(layer.eng._windows), "forest_samples": len(layer.eng._iso_forest.training_data),
                      "forest_trained": layer.eng._iso_forest.model is not None, "stats_unlearned": layer.eng.stats_unlearned,
                      "ml_alerts_total": sum(1 for _, b, _ in beh if b.source != "invariant")}
