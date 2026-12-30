@@ -56,3 +56,7 @@ supervised ceiling is leave-one-run-out and is a diagnostic only. Labels describ
 candidates (at least 8 connections in 600 s) and how many are new compared with the baseline.
 
     python3 -m model_pipeline.gie.failure_analysis --base-cache day.cache.jsonl --eval-cache dev.cache.jsonl --json fa.json
+
+## M4.0 live-layer replay (read-only)
+
+`model_pipeline/gie/live_replay.py` replays the real live classes (rules R001-R018 incl. sequence rules, C14 chain and command-line patterns, anchors and the per-entity `BehavioralAIEngine` with its real baseline and self-training forest) over existing lab captures. It imports the live code unchanged, writes nothing outside a temporary directory (baseline dir, model path and model key are redirected), uses an event-time clock, refuses any capture that declares a test-split scenario, and lists what is NOT replayed and the replay limits in every report. Platforms are run separately. Run: `python3 -m model_pipeline.gie.live_replay --host H --platform P --base-events .. --base-capture .. --eval-events .. --eval-capture .. --json OUT --text OUT`.
