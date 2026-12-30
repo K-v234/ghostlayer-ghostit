@@ -188,9 +188,17 @@ class Layer:
         self.stats = Counter()
         self._sec, self._seen = None, set()
         self.max_rss_mb = 0
+        self._shift = None
         self.rss_limit_mb = int(os.environ.get("GHOST_REPLAY_RSS_LIMIT_MB", "2000"))
         self._batch, self._batch_end = [], None
         self.rules._R014_SEEN.clear()
+
+    def begin_stream(self):
+        """A new capture starts. Captures were recorded on different days, so the evaluation capture can be OLDER than the baseline: the replay clock must never run
+        backwards (engine windows would never expire and the sequence batch would never flush). The clock continues one hour after where it stopped; event
+        timestamps used for attribution stay the original ones."""
+        self._flush_batch()
+        self._batch_end, self._shift = None, None
 
     def _add_hit(self, h):
         """The same behaviour is stored once per second (kind, rule, program, tree): raw counts stay in stats, memory stays bounded."""
@@ -221,10 +229,12 @@ class Layer:
         self.stats["events"] += 1
         if self.stats["events"] % 500000 == 0:
             self.max_rss_mb = max(self.max_rss_mb, rss_mb())
-            print("progress: %d events, rss %d MB, stored hits %d (raw %d), behaviour alerts %d" % (self.stats["events"], rss_mb(), len(self.hits), self.stats["raw_hits"], len(self.beh)), file=sys.stderr, flush=True)
+            print("progress: %d events, rss %d MB, entities %d, batch %d, stored hits %d (raw %d), behaviour alerts %d" % (self.stats["events"], rss_mb(), len(self.eng._windows), len(self._batch), len(self.hits), self.stats["raw_hits"], len(self.beh)), file=sys.stderr, flush=True)
             if self.rss_limit_mb and rss_mb() > self.rss_limit_mb:
                 raise MemoryError("replay stopped by its own guard: rss %d MB above the limit %d MB (nothing is written)" % (rss_mb(), self.rss_limit_mb))
-        Clock.t = e["ts"]
+        if self._shift is None:
+            self._shift = max(Clock.t + 3600.0 - e["ts"], 0.0) if Clock.t else 0.0
+        Clock.t = e["ts"] + self._shift
         if self._batch_end is None:
             self._batch_end = e["ts"] + BATCH_S
         if e["ts"] >= self._batch_end:
@@ -281,6 +291,7 @@ def replay(layer, events_path, capture_path, host, platform, shapes):
     root = next((p["pid"] for p in per if p.get("pid")), None)
     tree = F.Tree(root)
     lo, hi = F._span(per)
+    layer.begin_stream()
     for e in F.iter_events(events_path, host, dedup_window=500000):
         if e["ts"] < lo - 60 or e["ts"] > hi + 60:
             continue
