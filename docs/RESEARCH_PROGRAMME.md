@@ -30,3 +30,10 @@ Platforms are never pooled: a Linux pair is run separately.
     python3 -m model_pipeline.gie.candidates e0b ...
 
 Not replayed in E0b: CADE drift, invariants, the other checkers, and the runtime-trained pickle the live engine loads (the shipped ONNX file is used instead).
+
+## PR 4 (E3: SNN temporal-memory controls and seed sweep)
+`snn_controls.py` runs the unchanged reservoir (snn/model.py) on the cached windows: ten fixed seeds (7, 11, 13, 17, 19, 23, 29, 31, 37, 41), variants snn / zero_rec /
+reset_each / shuffled, and plain and EWMA Mahalanobis on the same preprocessed input. The temporal-memory rule and the "beats the strongest baseline" rule are written in
+the module header before any run; promotion is never reported as possible from one machine.
+
+    python3 -m model_pipeline.gie.snn_controls --base-cache day.cache.jsonl --eval-cache dev.cache.jsonl --json e3.json
