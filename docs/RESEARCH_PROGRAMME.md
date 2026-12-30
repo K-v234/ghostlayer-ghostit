@@ -37,3 +37,13 @@ reset_each / shuffled, and plain and EWMA Mahalanobis on the same preprocessed i
 the module header before any run; promotion is never reported as possible from one machine.
 
     python3 -m model_pipeline.gie.snn_controls --base-cache day.cache.jsonl --eval-cache dev.cache.jsonl --json e3.json
+
+## PR 6 (experiment C: event-level beacon detection)
+`beacon_sequences.py` builds an episode cache from the raw events (one episode = one program and destination inside one declared period, connection times from the agent
+clock, runner process tree used only to say afterwards which episodes are the attack) and compares, on identical episodes, baseline split and prefix lengths (4, 6, 8, 12, 16
+connections): novel pair, gap Mahalanobis, cv and band-share periodicity statistics, EWMA gap Mahalanobis, and the E3 reservoir with its controls (ten seeds). The rule for
+"temporal information shown" is written in the module header before any run. Same Tree, labels and test-split refusal as the window caches; the build never overwrites.
+
+    python3 -m model_pipeline.gie.beacon_sequences build --role baseline --host H --events E --capture C --platform P --out base.flowseq.jsonl
+    python3 -m model_pipeline.gie.beacon_sequences build --role eval --host H --events E --capture C --platform P --out eval.flowseq.jsonl
+    python3 -m model_pipeline.gie.beacon_sequences run --base base.flowseq.jsonl --eval eval.flowseq.jsonl --json c.json
