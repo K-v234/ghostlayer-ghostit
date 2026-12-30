@@ -363,11 +363,21 @@ def make_candidates(exp, model):
 LIMITS = [
     "dev split only; one machine per run; platforms are never pooled; not a test result and not a claim of detection accuracy",
     "windows are fixed 15 s event-time windows; the export keeps fewer fields than the live engine sees; entity = program name + uid 0 (no uid column in the export)",
-    "the baseline day is split into alternating blocks: fit blocks train, calibration blocks set each budget's threshold, a 4 h calibration resolves steps of 6 alerts/day (see the warnings)",
+    "the baseline is split into alternating blocks: fit blocks train, calibration blocks set each budget's threshold (the calibration span, and so the step between budgets, is stated per run below)",
     "run recall rests on 3 rounds per scenario written by us; windows of one run are correlated, so window-level AUROC and PR-AUC are optimistic (run-level bootstrap intervals are given)",
     "per-day rates are extrapolated; the dev benign windows are back-to-back heavy workloads and overstate a real day; the working-day figure uses baseline blocks",
     "constants in the module header were fixed before the first run; the standard-deviation floor (0.1) and shrinkage (0.9/0.1) were not tuned",
 ]
+
+
+def calibration_note(results):
+    """The calibration span and the smallest step between alert budgets, computed from the run itself (never a constant: a 1 h Linux baseline and an 8 h Windows day differ)."""
+    r = results[0]
+    n = r["windows"]["baseline_calibration"]
+    span_h = n * F.WINDOW_S / 3600.0
+    step = r.get("resolution_per_day")
+    return "this run's calibration blocks hold %d windows (%.2f h of baseline): thresholds resolve steps of %s alerts/day, and budgets below that step cannot be told apart (see the warnings)" % (
+        n, span_h, "n/a" if not step else "%.1f" % step)
 
 
 def run_experiment(exp, base_cache, eval_cache, model, budgets, split="blocks", fixed=None):
@@ -376,13 +386,14 @@ def run_experiment(exp, base_cache, eval_cache, model, budgets, split="blocks", 
     from .research_eval import _check_pair, _versions, feature_activity
     _check_pair(bh, eh)
     fixed = (LIVE_ALERT, LIVE_CRITICAL) if (fixed is None and exp == "e0b") else (fixed or ())
-    out = {"experiment": exp, "what": EXPERIMENTS[exp], "host": bh["host"], "platform": bh["platform"], "results": [], "limits": LIMITS}
+    out = {"experiment": exp, "what": EXPERIMENTS[exp], "host": bh["host"], "platform": bh["platform"], "results": [], "limits": list(LIMITS)}
     from .research_eval import evaluate
     for cand in make_candidates(exp, model):
         r = evaluate(cand, bw, ew, budgets, split, fixed=fixed)
         if hasattr(cand, "inp"):
             r["candidate"]["imputed_cells"] = "%d of %d (unobserved, set to the fit median)" % (cand.inp.imputed_cells, cand.inp.total_cells) if hasattr(cand.inp, "imputed_cells") else None
         out["results"].append(r)
+    out["limits"].append(calibration_note(out["results"]))
     out["provenance"] = {"base_cache": {"file": os.path.basename(base_cache), "events_sha256": bh["events"]["sha256"], "capture_sha256": bh["capture"]["sha256"], "git_sha": bh["git_sha"]},
                          "eval_cache": {"file": os.path.basename(eval_cache), "events_sha256": eh["events"]["sha256"], "capture_sha256": eh["capture"]["sha256"], "git_sha": eh["git_sha"]},
                          "budgets": list(budgets), "baseline_split": split, "versions": _versions(), "peak_rss_mb": round(_rss_mb(), 1)}
@@ -391,6 +402,24 @@ def run_experiment(exp, base_cache, eval_cache, model, budgets, split="blocks", 
 
 def _fmt(x, nd=1):
     return "n/a" if x is None else ("%.*f" % (nd, x))
+
+
+def family_comparison(out):
+    """Per attack family, side by side across the candidates of one experiment, at every budget: runs detected of runs, then the benign incidents per day that bought it."""
+    R = out["results"]
+    L_ = []
+    names = [r["candidate"]["name"] for r in R]
+    for n in R[0]["budgets"]:
+        rows = [r["budgets"].get(n) for r in R]
+        if not any(rows):
+            continue
+        fams = sorted({k for b in rows if b for k in b["by_behaviour"]})
+        L_ += ["PER ATTACK FAMILY, budget %s alerts/day (runs detected; candidates in columns)" % n, "  %-18s" % "family" + "".join("%-30s" % x[:28] for x in names)]
+        for f in fams:
+            L_.append("  %-18s" % f + "".join("%-30s" % ((b["by_behaviour"].get(f) or "-") if b else "-") for b in rows))
+        L_.append("  %-18s" % "benign incid./day" + "".join("%-30s" % (_fmt(b["benign_eval_incidents_per_day"], 0) if b else "-") for b in rows))
+        L_.append("")
+    return L_
 
 
 def render_experiment(out):
@@ -426,6 +455,7 @@ def render_experiment(out):
                     L_.append("E2 %s over %d seeds, budget %s: runs detected min/median/max %s/%s/%s of %d; dev-benign FA/day %s/%s/%s; AUROC %s/%s/%s" % (
                         kind, len(rs), n, det[0], det[len(det) // 2], det[-1], rs[0]["budgets"][n]["runs"], _fmt(fa[0]), _fmt(fa[len(fa) // 2]), _fmt(fa[-1]), au[0], au[len(au) // 2], au[-1]))
         L_.append("")
+    L_ += family_comparison(out)
     L_ += ["LIMITS:"] + ["  - " + x for x in out["limits"]] + ["provenance: %s" % out["provenance"]]
     return "\n".join(L_)
 
