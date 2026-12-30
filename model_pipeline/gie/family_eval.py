@@ -25,6 +25,7 @@ A budget below one alert per calibration window cannot be resolved with a short 
 from __future__ import annotations
 
 import argparse
+import collections
 import hashlib
 import json
 import math
@@ -129,9 +130,9 @@ def _sig(args):
     return re.sub(r"\d+", "#", str(args or "")[:40])
 
 
-def iter_events(path, host):
+def iter_events(path, host, dedup_window=None):
     """Time-sorted export -> events of `host` with `ts` = platform wall seconds, `ts_agent` = agent clock, `coalesced` an int. Same rules as capture.build_rows."""
-    seen = set()
+    seen = set() if not dedup_window else collections.OrderedDict()      # dedup_window: remember only the last N ids (a 10-million-event capture does not fit a set)
     for e in C._jsonl(path):
         h = e.get("machine_id") or e.get("host")
         if h != host:
@@ -140,7 +141,12 @@ def iter_events(path, host):
         if u:
             if u in seen:
                 continue
-            seen.add(u)
+            if dedup_window:
+                seen[u] = None
+                if len(seen) > dedup_window:
+                    seen.popitem(last=False)
+            else:
+                seen.add(u)
         c_ = e.get("coalesced")
         if isinstance(c_, str) and c_.strip().isdigit():
             e["coalesced"] = int(c_)
