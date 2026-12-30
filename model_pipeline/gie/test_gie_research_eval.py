@@ -175,6 +175,33 @@ class E0(Base):
         thr, _ = F.threshold_for_budget(c.score_windows(cal), len(cal) * F.WINDOW_S, 50)
         self.assertEqual(a["budgets"]["50"]["threshold"], thr)
 
+    def test_tied_scores_collapse_budgets_and_the_report_says_so_without_changing_numbers(self):
+        class Flat(RE.Candidate):
+            name = "flat"
+            def score_windows(self, ws):
+                return [0.5 if i % 7 else 0.9 for i, _ in enumerate(ws)]      # most windows tie
+        res = RE.evaluate(Flat(), self.bw, self.ew, [20, 50, 200])
+        thr = {n: b["threshold"] for n, b in res["budgets"].items()}
+        self.assertEqual(len(set(thr.values())), 1)
+        text = " ".join(res["budget_table_notes"])
+        self.assertIn("NOT separate operating points", text)
+        self.assertIn("score exactly the threshold", text)
+        for b in res["budgets"].values():
+            self.assertGreater(b["calibration_windows_tied_at_threshold"], 1)
+            self.assertIn("eval_attack_tied_at_threshold", b)
+        # the numbers are those of the unchanged rule: strict 'above the threshold' on the calibration ranking
+        fit, cal = F.split_baseline(self.bw, "blocks")
+        t, _ = F.threshold_for_budget(Flat().score_windows(cal), len(cal) * F.WINDOW_S, 20)
+        self.assertEqual(thr["20"], t)
+
+    def test_distinct_budgets_give_no_warning_about_shared_thresholds(self):
+        class Ramp(RE.Candidate):
+            name = "ramp"
+            def score_windows(self, ws):
+                return [i / 1000.0 for i, _ in enumerate(ws)]
+        res = RE.evaluate(Ramp(), self.bw, self.ew, [200, 1000])
+        self.assertNotIn("NOT separate", " ".join(res["budget_table_notes"]))
+
     def test_the_model_file_and_its_folder_are_not_changed(self):
         folder = os.path.dirname(MODEL)
         before = {n: RC.file_sha256(os.path.join(folder, n)) for n in sorted(os.listdir(folder)) if os.path.isfile(os.path.join(folder, n))}

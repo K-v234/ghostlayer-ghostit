@@ -196,6 +196,7 @@ def evaluate(cand, base, eval_, budgets, split="blocks"):
             res["budgets"][str(N)] = None
             continue
         flag = lambda s: (not math.isnan(s)) and s > thr
+        tied = lambda xs: sum(1 for x in xs if not math.isnan(x) and x == thr)
         fa = sum(1 for _, s in benign if flag(s))
         hit = sum(1 for _, s in attack if flag(s))
         per_run, by_sc, by_int, by_cell = {}, defaultdict(lambda: [0, 0]), defaultdict(lambda: [0, 0]), defaultdict(lambda: [0, 0])
@@ -220,6 +221,8 @@ def evaluate(cand, base, eval_, budgets, split="blocks"):
         base_fa = sum(1 for s in fit_s if flag(s))
         res["budgets"][str(N)] = {
             "threshold": thr, "calibration_alerts_per_day": cal_rate,
+            "requested_per_day": N, "windows_allowed_above_threshold": int(math.floor(N * cal_span / DAY_S)),
+            "calibration_windows_tied_at_threshold": tied(cal_s), "eval_benign_tied_at_threshold": tied([s for _, s in benign]), "eval_attack_tied_at_threshold": tied([s for _, s in attack]),
             "benign_eval_false_alarms": fa, "benign_eval_false_alarms_per_day": (fa * DAY_S / ben_span) if ben_span else None,
             "benign_eval_incidents_per_day": (inc * DAY_S / ben_span) if ben_span else None,
             "working_day_false_alarms_per_day": (base_fa * DAY_S / fit_span) if fit_span else None,
@@ -232,8 +235,31 @@ def evaluate(cand, base, eval_, budgets, split="blocks"):
             "benign_false_alarms_per_day_by_interpreter": {k: round(v[0] * DAY_S / (v[1] * F.WINDOW_S), 1) for k, v in sorted(ben_int.items())},
             "benign_false_alarms_by_workload": {k: "%d/%d" % tuple(v) for k, v in sorted(ben_wl.items()) if v[0]},
         }
+    res["budget_table_notes"] = budget_notes(res)
     res["cost"] = cand.cost()
     return res
+
+
+def budget_notes(res):
+    """Plain-language warnings about the budget table itself. Report-only: no number is changed. A threshold is the calibration score ranked just below the allowed
+    number of alerts, and a window alerts only if its score is STRICTLY above it, so windows tied at the threshold never alert. Many ties, or a calibration span too
+    short to tell two budgets apart, make different budgets share one threshold."""
+    notes = []
+    seen = {}
+    for n, b in res["budgets"].items():
+        if b is None:
+            continue
+        seen.setdefault(b["threshold"], []).append(n)
+        if b["calibration_windows_tied_at_threshold"] > 1:
+            notes.append("budget %s: %d calibration windows score exactly the threshold; none of them (or any evaluation window with that score: %d benign, %d attack) counts as an alert"
+                         % (n, b["calibration_windows_tied_at_threshold"], b["eval_benign_tied_at_threshold"], b["eval_attack_tied_at_threshold"]))
+        if b["calibration_alerts_per_day"] is not None and b["calibration_alerts_per_day"] < 0.75 * b["requested_per_day"]:
+            notes.append("budget %s: the calibration data raises only %.1f alerts/day at this threshold, below the %s requested (ties or too few windows)" % (n, b["calibration_alerts_per_day"], n))
+    for thr, ns in seen.items():
+        if len(ns) > 1:
+            notes.append("budgets %s all resolve to the same threshold %.4f: they are NOT separate operating points, so their rows are identical (calibration span %.1f h resolves steps of %.1f alerts/day)"
+                         % (", ".join(ns), thr, res["windows"]["baseline_calibration"] * F.WINDOW_S / 3600.0, res["resolution_per_day"]))
+    return notes
 
 
 def _check_pair(bh, eh):
@@ -266,6 +292,8 @@ def render(res, header_b, header_e):
                    "n/a" if b["window_recall"] is None else "%.0f%%" % (100 * b["window_recall"]), "n/a" if b["window_precision"] is None else "%.0f%%" % (100 * b["window_precision"]), b["latency_s"]),
                "  by behaviour/interpreter: %s" % b["by_behaviour_interpreter"],
                "  benign false alarms by workload: %s" % b["benign_false_alarms_by_workload"]]
+    if res.get("budget_table_notes"):
+        L_ += ["", "BUDGET TABLE WARNINGS:"] + ["  ! " + x for x in res["budget_table_notes"]]
     L_ += ["", "cost: %s" % res["cost"], "score digest %s" % res["score_digest"], "",
            "v1 feature activity (share of entity-windows non-zero; a feature that is 0 everywhere has no source on this platform):"]
     for k, v in res["feature_activity"].items():
