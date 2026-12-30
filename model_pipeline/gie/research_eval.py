@@ -154,6 +154,44 @@ def _rank_metrics(scores, labels):
     return {"auroc": round(float(roc_auc_score(y_, s)), 4), "pr_auc": round(float(average_precision_score(y_, s)), 4), "n_scored": len(y_), "n_nan": len(scores) - len(y_)}
 
 
+def _bootstrap_rank(scores, labels, groups, B, seed=0):
+    """95 % percentile interval for AUROC and PR-AUC when whole RUNS (not windows) are resampled with replacement. Windows of one run stay together."""
+    if not B:
+        return None
+    keys = sorted(set(groups), key=str)
+    idx = defaultdict(list)
+    for i, g in enumerate(groups):
+        idx[g].append(i)
+    s_, y_ = np.array(scores, dtype=float), np.array([1 if x else 0 for x in labels])
+    ok = ~np.isnan(s_)
+    rng = np.random.default_rng(seed)
+    from sklearn.metrics import average_precision_score, roc_auc_score
+    a, p = [], []
+    for _ in range(B):
+        pick = [keys[j] for j in rng.integers(0, len(keys), len(keys))]
+        ii = np.array([i for g in pick for i in idx[g]], dtype=int)
+        ii = ii[ok[ii]]
+        if not len(ii) or y_[ii].sum() in (0, len(ii)):
+            continue
+        a.append(roc_auc_score(y_[ii], s_[ii]))
+        p.append(average_precision_score(y_[ii], s_[ii]))
+    if len(a) < 20:
+        return None
+    q = lambda v: [round(float(np.quantile(v, 0.025)), 4), round(float(np.quantile(v, 0.975)), 4)]
+    return {"auroc_ci95": q(a), "pr_auc_ci95": q(p), "resamples_used": len(a), "unit": "run (benign periods and attack runs resampled with their windows)", "seed": seed}
+
+
+def _fixed_row(t, benign, attack, runs, fit, fit_s, ben_span, fit_span):
+    """Alerts at a threshold that was NOT calibrated here (for example the live 0.65): strictly above it."""
+    flag = lambda s: (not math.isnan(s)) and s > t
+    fa = sum(1 for _, s in benign if flag(s))
+    det = sum(1 for rs in runs.values() if any(flag(s) for _, s in rs))
+    return {"threshold": t, "benign_eval_false_alarms_per_day": (fa * DAY_S / ben_span) if ben_span else None,
+            "working_day_false_alarms_per_day": (sum(1 for s in fit_s if flag(s)) * DAY_S / fit_span) if fit_span else None,
+            "runs_detected": det, "runs": len(runs), "run_recall_ci95": _wilson(det, len(runs)),
+            "window_recall": (sum(1 for _, s in attack if flag(s)) / len(attack)) if attack else None}
+
+
 def feature_activity(base, eval_, v1_names):
     """Share of entity-windows in which each v1 feature is non-zero, for baseline, benign eval and attack eval windows, with the feature contract's own status. A feature
     that is zero everywhere has no source on this platform: the forest cannot use it, and zero there is not 'no attack'."""
@@ -175,9 +213,11 @@ def feature_activity(base, eval_, v1_names):
     return out
 
 
-def evaluate(cand, base, eval_, budgets, split="blocks"):
+def evaluate(cand, base, eval_, budgets, split="blocks", fixed=(), boot=500):
     """One candidate, one baseline, one evaluation capture. Everything that is not a score (labels, runs, interpreters) is read from the cache afterwards."""
     fit, cal = F.split_baseline(base, mode=split)
+    if hasattr(cand, "fit"):
+        cand.fit(fit, base)          # a candidate that learns sees the FIT blocks only (E0b also streams the whole baseline day, in order, as the live engine would)
     cal_s, fit_s, ev_s = cand.score_windows(cal), cand.score_windows(fit), cand.score_windows(eval_)
     benign = [(w, s) for w, s in zip(eval_, ev_s) if w["label"] == "benign"]
     attack = [(w, s) for w, s in zip(eval_, ev_s) if w["label"] == "malicious"]
@@ -188,6 +228,11 @@ def evaluate(cand, base, eval_, budgets, split="blocks"):
     res = {"candidate": cand.describe(), "baseline_split": split, "windows": {"baseline_fit": len(fit), "baseline_calibration": len(cal), "eval_benign": len(benign),
            "eval_attack": len(attack), "attack_runs": len(runs)}, "ranking": _rank_metrics([s for _, s in benign] + [s for _, s in attack], [False] * len(benign) + [True] * len(attack)),
            "resolution_per_day": DAY_S / cal_span if cal_span else None, "budgets": {}}
+    res["ranking_ci"] = _bootstrap_rank([s for _, s in benign] + [s for _, s in attack], [False] * len(benign) + [True] * len(attack),
+                                        [(w["run_id"], w["p_start"]) for w, _ in benign] + [(w["run_id"], w["p_start"]) for w, _ in attack], boot)
+    res["fixed"] = {}
+    for t in fixed:
+        res["fixed"][str(t)] = _fixed_row(t, benign, attack, runs, fit, fit_s, ben_span, fit_span)
     digest = hashlib.sha256(json.dumps([None if math.isnan(x) else round(x, 9) for x in cal_s + fit_s + ev_s]).encode()).hexdigest()[:16]
     res["score_digest"] = digest
     for N in budgets:
@@ -229,6 +274,7 @@ def evaluate(cand, base, eval_, budgets, split="blocks"):
             "window_precision": (hit / (hit + fa)) if (hit + fa) else None, "window_recall": (hit / len(attack)) if attack else None,
             "runs_detected": det, "runs": len(per_run), "run_recall": (det / len(per_run)) if per_run else None, "run_recall_ci95": _wilson(det, len(per_run)),
             "latency_s": ({"median": statistics.median(lats), "max": lats[-1], "runs": len(lats), "resolution_s": F.WINDOW_S} if lats else None),
+            "by_behaviour": _by_behaviour(by_cell),
             "by_scenario": {k: "%d/%d" % tuple(v) for k, v in sorted(by_sc.items())},
             "by_interpreter": {k: "%d/%d" % tuple(v) for k, v in sorted(by_int.items())},
             "by_behaviour_interpreter": {k: "%d/%d" % tuple(v) for k, v in sorted(by_cell.items())},
@@ -238,6 +284,14 @@ def evaluate(cand, base, eval_, budgets, split="blocks"):
     res["budget_table_notes"] = budget_notes(res)
     res["cost"] = cand.cost()
     return res
+
+
+def _by_behaviour(cells):
+    out = defaultdict(lambda: [0, 0])
+    for k, v in cells.items():
+        out[k.split("/")[0]][0] += v[0]
+        out[k.split("/")[0]][1] += v[1]
+    return {k: "%d/%d" % tuple(v) for k, v in sorted(out.items())}
 
 
 def budget_notes(res):
