@@ -130,6 +130,19 @@ class Cands(_Base):
         fa = sum(1 for s in sc if s > 1.0)
         self.assertAlmostEqual(a["fixed"]["1.0"]["benign_eval_false_alarms_per_day"], fa * F.DAY_S / (len(sc) * F.WINDOW_S))
 
+    def test_calibration_text_is_computed_from_the_run_and_families_are_tabled(self):
+        out = CD.run_experiment("e1", self.bc, self.ec, MODEL, [50, 200])
+        text = CD.render_experiment(out)
+        n = out["results"][0]["windows"]["baseline_calibration"]
+        self.assertIn("calibration blocks hold %d windows (%.2f h of baseline)" % (n, n * F.WINDOW_S / 3600.0), text)
+        self.assertNotIn("4 h calibration", text)                       # the old constant was the Windows day's; a 40-minute Linux baseline must not print it
+        self.assertEqual(sum(1 for x in CD.LIMITS if "4 h" in x), 0)
+        self.assertIn("PER ATTACK FAMILY, budget 50", text)
+        self.assertIn("lolbin_chain", text)
+        for name in [r["candidate"]["name"] for r in out["results"]]:
+            self.assertIn(name[:28], text)
+        self.assertIn("benign incid./day", text)
+
     def test_experiments_run_end_to_end_and_report_separately(self):
         for exp in ("e1", "e2", "e0b"):
             out = CD.run_experiment(exp, self.bc, self.ec, MODEL, [50, 200])

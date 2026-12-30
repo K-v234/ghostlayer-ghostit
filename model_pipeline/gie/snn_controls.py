@@ -35,6 +35,11 @@ VARIANTS = ("snn", "zero_rec", "reset_each", "shuffled")
 BASELINES = ("mahalanobis", "ewma_mahalanobis")
 MARGIN = 0.03
 MIN_SEEDS_AHEAD = 8
+def earlier_for(platform):
+    """The earlier snn_eval numbers exist only for the Windows dev captures; on any other platform there is nothing to reproduce (never compare across machines)."""
+    return EARLIER_SNN_EVAL if platform == "windows" else None
+
+
 EARLIER_SNN_EVAL = {"seed": 7, "runs_detected": {"20": 24, "50": 31, "100": 34, "200": 45}, "note": "snn_eval on the 30 Dec 2026 Windows dev captures (blocks split)"}
 
 
@@ -225,7 +230,7 @@ def run(base_cache, eval_cache, budgets=(20.0, 50.0, 100.0, 200.0), split="block
     labels = [w["label"] == "malicious" for w in ew]
     groups = [(w["run_id"], w["p_start"]) for w in ew]
     res = {"experiment": "e3", "host": bh["host"], "platform": bh["platform"], "seeds": list(seeds), "variants": {}, "baselines": {}, "limits": LIMITS,
-           "earlier_snn_eval": EARLIER_SNN_EVAL}
+           "earlier_snn_eval": earlier_for(bh["platform"])}
     scores = {}
     for v in VARIANTS:
         rows = []
@@ -251,17 +256,28 @@ def run(base_cache, eval_cache, budgets=(20.0, 50.0, 100.0, 200.0), split="block
         res["baselines"][b] = {"auroc": r["ranking"]["auroc"], "pr_auc": r["ranking"]["pr_auc"], "ranking_ci": r.get("ranking_ci"), "digest": r["score_digest"],
                                "budgets": {n: (None if x is None else {"runs_detected": x["runs_detected"], "runs": x["runs"], "benign_incidents_per_day": x["benign_eval_incidents_per_day"],
                                                                      "by_behaviour": x["by_behaviour"]}) for n, x in r["budgets"].items()}}
-    # per-behaviour at 20/day: median over seeds
-    beh = {}
-    for v in VARIANTS:
-        acc = {}
-        for ps in res["variants"][v]["per_seed"]:
-            b20 = ps["budgets"].get("20.0") or ps["budgets"].get("20")
-            if b20:
-                for k, val in b20["by_behaviour"].items():
-                    acc.setdefault(k, []).append(int(val.split("/")[0]))
-        beh[v] = {k: "median %s of 12 (min %d, max %d)" % (_stat(x)["median"], min(x), max(x)) for k, x in sorted(acc.items())}
-    res["per_behaviour_20_per_day"] = beh
+    # per attack family at every budget: median (min, max) over seeds for the SNN variants, exact for the baselines; n comes from the data, never a constant
+    fam = {}
+    for n in [k for k in res["variants"]["snn"]["runs_detected"]]:
+        row = {}
+        for v in VARIANTS:
+            acc, tot = {}, {}
+            for ps in res["variants"][v]["per_seed"]:
+                b_ = ps["budgets"].get(n)
+                if b_:
+                    for k, val in b_["by_behaviour"].items():
+                        a_, t_ = val.split("/")
+                        acc.setdefault(k, []).append(int(a_))
+                        tot[k] = int(t_)
+            row[v] = {k: {"median": _stat(x)["median"], "min": min(x), "max": max(x), "of": tot[k]} for k, x in sorted(acc.items())}
+        for b in BASELINES:
+            r_ = res["baselines"][b]["budgets"].get(n)
+            if r_:
+                row[b] = {k: {"median": int(val.split("/")[0]), "min": int(val.split("/")[0]), "max": int(val.split("/")[0]), "of": int(val.split("/")[1])} for k, val in sorted(r_["by_behaviour"].items())}
+        fam[n] = row
+    res["per_family"] = fam
+    first_n = next(iter(fam))
+    res["per_behaviour_20_per_day"] = {v: {k: "median %s of %d (min %d, max %d)" % (d["median"], d["of"], d["min"], d["max"]) for k, d in fam[first_n][v].items()} for v in VARIANTS}
     auc = {v: [p["auroc"] for p in res["variants"][v]["per_seed"]] for v in VARIANTS}
     boots = [paired_run_bootstrap(scores["snn"], scores[c], labels, groups, B=boot) for c in ("zero_rec", "reset_each")]
     shown, reasons = temporal_verdict(auc["snn"], [auc["zero_rec"], auc["reset_each"]], boots)
@@ -277,7 +293,7 @@ def run(base_cache, eval_cache, budgets=(20.0, 50.0, 100.0, 200.0), split="block
     base20 = res["baselines"][best_name]["budgets"][first]
     ok, why = beats_baseline(auc["snn"], res["baselines"][best_name]["auroc"], bb, snn20, base20["runs_detected"], inc20, base20["benign_incidents_per_day"])
     res["vs_strongest_baseline"] = {"baseline": best_name, "beats": ok, "why": why, "paired_bootstrap": bb, "budget": first,
-                                    "promotion": "NOT eligible whatever the numbers: one Windows machine, no unseen-variant validation, no three-machine replication"}
+                                    "promotion": "NOT eligible whatever the numbers: one %s machine, no unseen-variant validation, no three-machine replication" % bh["platform"]}
     res["provenance"] = {"base_cache": {"file": os.path.basename(base_cache), "events_sha256": bh["events"]["sha256"], "capture_sha256": bh["capture"]["sha256"]},
                          "eval_cache": {"file": os.path.basename(eval_cache), "events_sha256": eh["events"]["sha256"], "capture_sha256": eh["capture"]["sha256"]},
                          "budgets": list(budgets), "baseline_split": split, "versions": RE._versions(), "peak_rss_mb": round(RE._rss_mb(), 1), "bootstrap_resamples": boot}
@@ -290,12 +306,37 @@ LIMITS = [
     "zero_rec removes recurrence but keeps the membrane leak between windows; reset_each is the control with no memory at all; shuffled changes the order inside each stretch of consecutive windows",
     "window-level AUROC is optimistic (windows of one run are correlated); the intervals resample whole runs",
     "the SNN input is the v5 vector including features with no source on the platform (constant zero); the standard deviation of such a column is 1e-6, which the clip at 6 contains",
-    "the earlier snn_eval used the same windows but a different code path; seed 7 here is the reproduction check, not a new result",
+    "on the Windows captures the earlier snn_eval used the same windows but a different code path; seed 7 there is the reproduction check, not a new result (no such check exists for other platforms)",
 ]
 
 
 def _f(x, nd=3):
     return "n/a" if x is None else ("%.*f" % (nd, x))
+
+
+def family_table(res):
+    """One table per budget: rows are attack families, columns the SNN variants (median over seeds, min-max) and the two conventional baselines on the same input."""
+    cols = list(VARIANTS) + list(BASELINES)
+    L = []
+    for n, row in res["per_family"].items():
+        fams = sorted({k for c in cols if c in row for k in row[c]})
+        L += ["", "Per attack family, budget %s alerts/day (runs detected; SNN variants: median over %d seeds (min-max); baselines: exact)" % (n, len(res["seeds"])),
+              "  %-18s" % "family" + "".join("%-22s" % c for c in cols)]
+        for f in fams:
+            cells = []
+            for c in cols:
+                d = row.get(c, {}).get(f)
+                cells.append("-" if d is None else ("%s/%d" % (_f(d["median"], 1).rstrip("0").rstrip("."), d["of"]) + (" (%d-%d)" % (d["min"], d["max"]) if d["min"] != d["max"] else "")))
+            L.append("  %-18s" % f + "".join("%-22s" % x for x in cells))
+        inc = []
+        for v in VARIANTS:
+            i_ = res["variants"][v]["benign_incidents_per_day"].get(n)
+            inc.append("%s %s" % (v, _f(i_["median"], 0) if i_ else "-"))
+        for b in BASELINES:
+            r_ = res["baselines"][b]["budgets"].get(n)
+            inc.append("%s %s" % (b, _f(r_["benign_incidents_per_day"], 0) if r_ else "-"))
+        L.append("  benign incidents/day (dev benign): " + "; ".join(inc))
+    return L
 
 
 def render(res):
@@ -305,7 +346,7 @@ def render(res):
         L.append("%-11s AUROC mean %s median %s min %s max %s | PR-AUC mean %s" % (v, _f(a["mean"]), _f(a["median"]), _f(a["min"]), _f(a["max"]), _f(d["pr_auc"]["mean"])))
         for n, r in d["runs_detected"].items():
             inc = d["benign_incidents_per_day"][n]
-            L.append("    budget %-6s runs detected min/median/max %s/%s/%s of 60; benign incidents/day min/median/max %s/%s/%s" % (n, r["min"], r["median"], r["max"], _f(inc["min"], 0), _f(inc["median"], 0), _f(inc["max"], 0)))
+            L.append("    budget %-6s runs detected min/median/max %s/%s/%s of %s; benign incidents/day min/median/max %s/%s/%s" % (n, r["min"], r["median"], r["max"], res["variants"][v]["per_seed"][0]["budgets"][n]["runs"], _f(inc["min"], 0), _f(inc["median"], 0), _f(inc["max"], 0)))
     L.append("")
     for b, d in res["baselines"].items():
         ci = d.get("ranking_ci") or {}
@@ -313,11 +354,9 @@ def render(res):
         for n, r in d["budgets"].items():
             if r:
                 L.append("    budget %-6s runs detected %s of %s; benign incidents/day %s; by behaviour %s" % (n, r["runs_detected"], r["runs"], _f(r["benign_incidents_per_day"], 0), r["by_behaviour"]))
-    L += ["", "Per attack family at the first budget (median over seeds):"]
-    for v, d in res["per_behaviour_20_per_day"].items():
-        L.append("  %-11s %s" % (v, d))
+    L += family_table(res)
     sd = res["variants"]["snn"]["per_seed"]
-    ref = next((p for p in sd if p["seed"] == res["earlier_snn_eval"]["seed"]), None)
+    ref = next((p for p in sd if res["earlier_snn_eval"] and p["seed"] == res["earlier_snn_eval"]["seed"]), None)
     if ref:
         got = {n: b["runs_detected"] for n, b in ref["budgets"].items() if b}
         L += ["", "Reproduction check (seed %s): this run %s; earlier snn_eval %s (%s)" % (ref["seed"], got, res["earlier_snn_eval"]["runs_detected"], res["earlier_snn_eval"]["note"])]

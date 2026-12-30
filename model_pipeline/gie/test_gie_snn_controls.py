@@ -114,11 +114,29 @@ class Controls(_Base):
         self.assertEqual(a, b)
         self.assertGreater(a["ci95"][0], 0)
 
+    def test_earlier_numbers_apply_to_the_windows_captures_only(self):
+        self.assertEqual(SC.earlier_for("windows")["seed"], 7)
+        self.assertIsNone(SC.earlier_for("linux"))
+        res = SC.run(self.bc, self.ec, budgets=(50.0,), seeds=(7, 11), boot=0)
+        fam = res["per_family"]["50.0"]
+        self.assertEqual(set(fam), set(SC.VARIANTS) | set(SC.BASELINES))
+        for c, d in fam.items():
+            for k, v in d.items():
+                self.assertLessEqual(v["min"], v["median"])
+                self.assertLessEqual(v["median"], v["max"])
+                self.assertLessEqual(v["max"], v["of"])
+        res2 = dict(res, platform="windows", earlier_snn_eval=SC.earlier_for("windows"))
+        self.assertIn("Reproduction check", SC.render(res2))
+
     def test_end_to_end_report_has_every_part_and_never_overwrites(self):
         res = SC.run(self.bc, self.ec, budgets=(50.0,), seeds=(7, 11), boot=30)
         text = SC.render(res)
-        for part in ("TEMPORAL MEMORY", "SNN vs strongest conventional baseline", "Reproduction check", "LIMITS", "NOT eligible"):
+        for part in ("TEMPORAL MEMORY", "SNN vs strongest conventional baseline", "Per attack family, budget", "LIMITS", "NOT eligible"):
             self.assertIn(part, text.replace("NOT eligible whatever", "NOT eligible"))
+        self.assertNotIn("Reproduction check", text)                 # these caches are not the Windows captures: nothing to reproduce
+        self.assertIsNone(res["earlier_snn_eval"])
+        self.assertIn("one linux machine", text)                    # the promotion line names the platform of the run, not a constant
+        self.assertNotIn("of 60;", text)
         self.assertEqual(set(res["variants"]), set(SC.VARIANTS))
         self.assertEqual(set(res["baselines"]), set(SC.BASELINES))
         j = os.path.join(self.d, "e3.json")
