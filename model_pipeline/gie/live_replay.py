@@ -160,6 +160,22 @@ class Hit:
         self.kind, self.rule, self.ts, self.comm, self.pid, self.tree, self.detail = kind, rule, ev["ts"], ev.get("comm", ""), ev.get("pid", 0), tree, detail
 
 
+class Light:
+    """What the report needs from a BehavioralAlert; the alert object itself (feature dicts, rationale text) is not kept."""
+    __slots__ = ("entity_id", "source", "invariant_name", "score")
+
+    def __init__(self, b):
+        self.entity_id, self.source, self.invariant_name, self.score = b.entity_id, b.source, b.invariant_name, b.score
+
+
+def rss_mb():
+    try:
+        with open("/proc/self/statm") as fh:
+            return int(fh.read().split()[1]) * os.sysconf("SC_PAGE_SIZE") // (1 << 20)
+    except Exception:
+        return 0
+
+
 class Layer:
     """The live per-event stack in the order of engine._analyze_event (rules, C14 chain, C14 cmdline, behaviour) plus the batched sequence rules."""
 
@@ -170,8 +186,23 @@ class Layer:
         self.cache = {}
         self.hits, self.beh = [], []
         self.stats = Counter()
+        self._sec, self._seen = None, set()
+        self.max_rss_mb = 0
+        self.rss_limit_mb = int(os.environ.get("GHOST_REPLAY_RSS_LIMIT_MB", "2000"))
         self._batch, self._batch_end = [], None
         self.rules._R014_SEEN.clear()
+
+    def _add_hit(self, h):
+        """The same behaviour is stored once per second (kind, rule, program, tree): raw counts stay in stats, memory stays bounded."""
+        self.stats["raw_hits"] += 1
+        sec = int(h.ts)
+        if sec != self._sec:
+            self._sec, self._seen = sec, set()
+        k = (h.kind, h.rule, h.comm, h.tree)
+        if k in self._seen:
+            return
+        self._seen.add(k)
+        self.hits.append(h)
 
     def _flush_batch(self):
         groups = defaultdict(list)
@@ -183,11 +214,16 @@ class Layer:
                 continue
             g.sort(key=lambda x: x[0]["ts"])
             for d in self.rules.check_sequence([x[0] for x in g]):
-                self.hits.append(Hit("seq", d.rule_id, g[-1][0], any(x[1] for x in g), d.title))
+                self._add_hit(Hit("seq", d.rule_id, g[-1][0], any(x[1] for x in g), d.title))
         self._batch = []
 
     def feed(self, e, tree):
         self.stats["events"] += 1
+        if self.stats["events"] % 500000 == 0:
+            self.max_rss_mb = max(self.max_rss_mb, rss_mb())
+            print("progress: %d events, rss %d MB, stored hits %d (raw %d), behaviour alerts %d" % (self.stats["events"], rss_mb(), len(self.hits), self.stats["raw_hits"], len(self.beh)), file=sys.stderr, flush=True)
+            if self.rss_limit_mb and rss_mb() > self.rss_limit_mb:
+                raise MemoryError("replay stopped by its own guard: rss %d MB above the limit %d MB (nothing is written)" % (rss_mb(), self.rss_limit_mb))
         Clock.t = e["ts"]
         if self._batch_end is None:
             self._batch_end = e["ts"] + BATCH_S
@@ -203,22 +239,22 @@ class Layer:
             self.cache[_scope(e) + (pid,)] = comm
         d = self.rules.check_event(e)
         if d:
-            self.hits.append(Hit("rule", d.rule_id, e, tree, d.title))
+            self._add_hit(Hit("rule", d.rule_id, e, tree, d.title))
         parent = self.cache.get(_scope(e) + (e.get("ppid", 0),), "")
         if parent and comm:
             a = self.lol.check_process_chain(parent, comm)
             if a:
-                self.hits.append(Hit("c14chain", "C14_CHAIN", e, tree, a.pattern))
+                self._add_hit(Hit("c14chain", "C14_CHAIN", e, tree, a.pattern))
             elif e.get("ppid"):
                 self.stats["chain_checked"] += 1
         elif e.get("ppid"):
             self.stats["chain_parent_unknown"] += 1       # UNSCORABLE: the parent never appeared in this capture
         a = self.lol.check_event(e)
         if a:
-            self.hits.append(Hit("c14cmd", "C14_LOLBIN", e, tree, a.technique))
+            self._add_hit(Hit("c14cmd", "C14_LOLBIN", e, tree, a.technique))
         b = self.eng.process_event(e)
         if b is not None:
-            self.beh.append((e["ts"], b, tree))
+            self.beh.append((e["ts"], Light(b), tree))
 
     def close(self):
         self._flush_batch()
@@ -406,7 +442,7 @@ def run(a):
     res["field_shapes"] = shapes.result()
     res["engine"] = {"stats": dict(layer.stats), "entities": len(layer.eng._windows), "forest_samples": len(layer.eng._iso_forest.training_data),
                      "forest_trained": layer.eng._iso_forest.model is not None, "stats_unlearned": layer.eng.stats_unlearned,
-                     "ml_alerts_total": sum(1 for _, b, _ in beh if b.source != "invariant")}
+                     "max_rss_mb": layer.max_rss_mb, "raw_hits": layer.stats["raw_hits"], "ml_alerts_total": sum(1 for _, b, _ in beh if b.source != "invariant")}
     res["meta"] = {"host": a.host, "platform": a.platform, "code_sha": _git_sha(), "base_events": _sha(a.base_events), "eval_events": _sha(a.eval_events),
                    "base_capture": _sha(a.base_capture), "eval_capture": _sha(a.eval_capture), "batch_s": BATCH_S, "thresholds": {"alert": ALERT, "critical": CRITICAL}}
     res["not_replayed"] = NOT_REPLAYED
