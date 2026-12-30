@@ -17,3 +17,16 @@ Offline and read-only. No live detector, threshold, model, Windows agent, SNN or
     python3 -m model_pipeline.gie.research_eval e0 --base-cache ~/ghostlab_cache/day.cache.jsonl --eval-cache ~/ghostlab_cache/dev.cache.jsonl --json ~/ghostlab_cache/e0.json
 
 Platforms are never pooled: a Linux pair is run separately.
+
+## PR 2 (budget-table warnings) and PR 3 (E1, E2, E0b)
+- `research_eval.py` now prints tie counts and warns when budgets share one threshold; adds run-level bootstrap intervals for AUROC and PR-AUC and an optional fixed-threshold row.
+  No score, threshold rule or earlier E0 number changes (same score digest).
+- `candidates.py`: E1 (Mahalanobis, robust covariance, EWMA-Mahalanobis on v5), E2 (Isolation Forest trained on this machine's fit windows, v5 and v1, five seeds),
+  E0b (the live blend replayed with the real EntityBaseline: EWMA 60 % + population 40 %, learn only below 0.65, 0.7/0.3 with the shipped forest). Every constant is fixed in the
+  module header before the first run. Nothing is saved or deployed; the live baseline class is loaded without importing the live engine, and its disk save/load are switched off.
+
+    python3 -m model_pipeline.gie.candidates e1  --base-cache day.cache.jsonl --eval-cache dev.cache.jsonl --json e1.json
+    python3 -m model_pipeline.gie.candidates e2  ...
+    python3 -m model_pipeline.gie.candidates e0b ...
+
+Not replayed in E0b: CADE drift, invariants, the other checkers, and the runtime-trained pickle the live engine loads (the shipped ONNX file is used instead).
