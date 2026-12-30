@@ -37,3 +37,13 @@ reset_each / shuffled, and plain and EWMA Mahalanobis on the same preprocessed i
 the module header before any run; promotion is never reported as possible from one machine.
 
     python3 -m model_pipeline.gie.snn_controls --base-cache day.cache.jsonl --eval-cache dev.cache.jsonl --json e3.json
+
+## PR 5 (E7/E8: failure analysis)
+`failure_analysis.py` explains why each attack behaviour is missed, per behaviour, from the caches only (no new capture, no live code). Fixed rules, written in the module
+header before any run, assign the primary cause in this order: TELEMETRY (signature features dark), REPRESENTATION (best held-out single feature under 0.70 and a supervised
+ceiling under 0.75), BASELINE (separable from all benign but not from its look-alikes, or 25 % or more of the look-alike windows beyond the baseline's 99th percentile),
+MODEL (ceiling at least 0.75 but 0.15 above the unsupervised scorer), else UNRESOLVED. The best feature is picked on one half of the runs and judged on the other; the
+supervised ceiling is leave-one-run-out and is a diagnostic only. Labels describe windows afterwards and never feed a candidate's score. The beacon table lists timer
+candidates (at least 8 connections in 600 s) and how many are new compared with the baseline.
+
+    python3 -m model_pipeline.gie.failure_analysis --base-cache day.cache.jsonl --eval-cache dev.cache.jsonl --json fa.json
