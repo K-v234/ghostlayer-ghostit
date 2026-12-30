@@ -107,6 +107,20 @@ class LiveReplay(unittest.TestCase):
         self.assertTrue(r["engine"]["forest_trained"])
         self.assertFalse(os.path.exists(os.path.join(os.path.expanduser("~"), ".ghostit", "model_hmac.key.replay")))
 
+    def test_older_second_capture_keeps_clock_forward(self):
+        """The evaluation capture can be older than the baseline: the replay clock must not run backwards (memory and window expiry depended on it)."""
+        L = R.Layer(self.tmp)
+        L.begin_stream()
+        for t in range(0, 600):
+            L.feed({"type": "file_write", "comm": "w", "args": "", "file": "/x", "path": "", "pid": 5, "ppid": 1, "uid": 0, "machine_id": "m", "ts": 2.0e9 + t, "coalesced": 1, "flags": 0}, False)
+        end = R.Clock.t
+        L.begin_stream()
+        for t in range(0, 600):
+            L.feed({"type": "file_write", "comm": "w", "args": "", "file": "/x", "path": "", "pid": 5, "ppid": 1, "uid": 0, "machine_id": "m", "ts": 1.9e9 + t, "coalesced": 1, "flags": 0}, False)
+        self.assertGreater(R.Clock.t, end)
+        self.assertLess(len(L._batch), 20)                         # the sequence batch kept flushing
+        self.assertLess(R.Clock.t - end, 4300)
+
     def test_nothing_written_outside_temp(self):
         home = tempfile.mkdtemp(prefix="lr_home_")
         old = os.environ.get("HOME")
