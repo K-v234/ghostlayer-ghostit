@@ -68,6 +68,8 @@ class Harness(unittest.TestCase):
         self.assertTrue(r14["original_equals_live_per_phase_class"])
         self.assertEqual(r14["raw_firings"], 3)
         self.assertEqual(r14["live_stored_total"], 3)
+        self.assertEqual(r14["live_stored_benign_context"] + r14["live_stored_attack_by_path"], r14["live_stored_total"])      # every stored hit is on exactly one side of the Step 0 partition
+        d = r14["diagnostics"]; self.assertTrue(d["exec_total"] >= d["exec_tmp_indexed"] >= 1)
         self.assertEqual(self.r["ORIGINAL"]["raw_firings_by_verdict"]["RETAIN"], {"attack": 2, "outside": 1})
         self.assertEqual(self.res["checks"]["r014_original_equals_live"]["status"], "PASS")
 
@@ -111,7 +113,7 @@ class Harness(unittest.TestCase):
         self.assertFalse(t["flags_observed"])
 
     def test_expectation_checks(self):
-        ok = P.run(A_(self.tmp, expect_r014_benign=0, expect_r014_total=3, expect_t1547_benign_ctx=2, expect_t1547_total=3))
+        ok = P.run(A_(self.tmp, expect_r014_benign=1, expect_r014_total=3, expect_t1547_benign_ctx=2, expect_t1547_total=3))
         self.assertEqual({k: v["status"] for k, v in ok["checks"].items() if k.startswith(("r014_b", "r014_t", "t1547"))}, {"r014_benign_stored": "PASS", "r014_total_stored": "PASS", "t1547_benign_context": "PASS", "t1547_total": "PASS"})
         bad = P.run(A_(self.tmp, expect_t1547_total=4))
         self.assertEqual(bad["checks"]["t1547_total"]["status"], "FAIL")

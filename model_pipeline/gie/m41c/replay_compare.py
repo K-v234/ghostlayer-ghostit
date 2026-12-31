@@ -66,6 +66,11 @@ class M41cReplay(A.ReplayA):
         self.t_min = defaultdict(set)
         self.t_paths = tuple(self.det.mg.T1547_PATHS)
         self.exec_without_file = 0
+        self.exec_total = self.exec_tmp_indexed = 0
+        self.live_stored_path = Counter()
+        self.breadth_hist = defaultdict(Counter)
+        self.breadth_max = Counter()
+        self.firings_no_pid = 0
         self._cur_ev, self._ev_live, self._in_flush = None, [], False
 
     def set_periods(self, per, phase):
@@ -104,6 +109,8 @@ class M41cReplay(A.ReplayA):
         if len(self.hits) > n0 and not self._in_flush and h.kind == "rule" and h.rule == "R014":
             cls, _ = self._label(h.ts, h.tree)
             self.live_stored[(self.rec.phase, cls)] += 1
+            fl = ((self._cur_ev or {}).get("file") or "")
+            self.live_stored_path[(self.rec.phase, cls, VICTIM_DIR in fl)] += 1
 
     def _flush_batch(self):
         self._in_flush = True
@@ -128,16 +135,22 @@ class M41cReplay(A.ReplayA):
         scope = R._scope(e)
         self.ctx.see(ph, ts)
         if et == "exec":
+            self.exec_total += 1
             if not file_:
                 self.exec_without_file += 1
             elif CD.is_tmp_path(file_):
                 self.ctx.add_exec(scope, file_, ts)
+                self.exec_tmp_indexed += 1
         breadth = 0
         if et in CD.R014_TYPES and comm in CD.SHELLS and CD.is_tmp_path(file_) and pid:
             breadth = self.ctx.breadth(scope, pid, file_, ts)
         if ("rule", "R014") in self._ev_live:
             cls, p = self._label(ts, tree)
             parent = self.cache.get(scope + (e.get("ppid", 0),), "") or None
+            self.breadth_hist[cls][_bucket(breadth)] += 1
+            self.breadth_max[cls] = max(self.breadth_max[cls], breadth)
+            if not pid:
+                self.firings_no_pid += 1
             if len(self.firings) < 2_000_000:
                 self.firings.append(CD.Firing(phase=ph, where=self._where(ts), cls=cls, ts=ts, comm=comm, pid=pid, ppid=e.get("ppid") or 0, type=et, file=file_, tree=bool(tree), scope=scope,
                                               parent=parent, breadth=breadth, run_id=(p or {}).get("run_id"), family=(p or {}).get("family")))
@@ -157,6 +170,16 @@ class M41cReplay(A.ReplayA):
 
 
 # ---------------------------------------------------------------------------------------- report
+VICTIM_DIR = "/tmp/ghostlab/victim"
+
+
+def _bucket(n):
+    for hi, lab in ((0, "0"), (1, "1"), (4, "2-4"), (9, "5-9"), (19, "10-19"), (49, "20-49")):
+        if n <= hi:
+            return lab
+    return "50+"
+
+
 def _fam(inst):
     fams = defaultdict(set)
     for p in inst.per_by_phase.get("eval", []):
@@ -212,8 +235,8 @@ def build_r014(inst):
         out[name] = {
             "raw_firings_by_verdict": {v.value: _cls_counts(fir, verd, v) for v in CD.Verdict},
             "stored_retained": _stored_view(kept), "stored_retained_or_unscorable": _stored_view(kept_or_un),
-            "benign_context_stored_retained": sum(n for (ph, cl), n in kept.items() if cl in ("baseline", "benign")),
-            "benign_context_stored_retained_or_unscorable": sum(n for (ph, cl), n in kept_or_un.items() if cl in ("baseline", "benign")),
+            "benign_context_stored_retained": sum(n for (ph, cl), n in kept.items() if cl in ("baseline", "benign", "outside")),
+            "benign_context_stored_retained_or_unscorable": sum(n for (ph, cl), n in kept_or_un.items() if cl in ("baseline", "benign", "outside")),
             "baseline_stored_per_day_retained": round(base_k / base_span * 86400.0, 1) if base_span else None,
             "attack_recall_by_family": attack,
             "reasons": {"%s|%s|%s" % k: n for k, n in sorted(reasons.items())},
@@ -221,11 +244,18 @@ def build_r014(inst):
         }
     live_total = {"%s|%s" % k: n for k, n in sorted(inst.live_stored.items())}
     ident = out["ORIGINAL"]["stored_retained"]
-    live_benign = sum(n for (ph, cl), n in inst.live_stored.items() if cl in ("baseline", "benign"))
+    live_benign_by_class = sum(n for (ph, cl), n in inst.live_stored.items() if cl in ("baseline", "benign"))
+    # Reconciliation with the Step 0 accounting, which assigned hits by path: benign context = baseline + benign runs + outside runs
+    # + hits inside an attack run period but outside the runner tree and not under the victim directory.
+    live_benign = sum(n for (ph, cl, vic), n in inst.live_stored_path.items() if cl in ("baseline", "benign", "outside") or (cl == "coincidental" and not vic))
+    live_attack_path = sum(n for (ph, cl, vic), n in inst.live_stored_path.items() if cl == "attack" or (cl == "coincidental" and vic))
     parents = defaultdict(Counter)
     for f in fir:
         parents[f.cls][f.parent or "(unknown)"] += 1
-    return {"candidates": out, "live_stored_by_phase_class": live_total, "live_stored_benign_context": live_benign, "live_stored_total": sum(inst.live_stored.values()),
+    return {"candidates": out, "live_stored_by_phase_class": live_total, "live_stored_benign_context": live_benign, "live_stored_benign_context_by_class_only": live_benign_by_class, "live_stored_attack_by_path": live_attack_path,
+            "live_stored_by_phase_class_victim": {"%s|%s|%s" % (ph, cl, "victim" if vic else "other"): n for (ph, cl, vic), n in sorted(inst.live_stored_path.items())},
+            "diagnostics": {"exec_total": inst.exec_total, "exec_without_file": inst.exec_without_file, "exec_tmp_indexed": inst.exec_tmp_indexed, "firings_without_pid": inst.firings_no_pid,
+                            "breadth_histogram_by_class": {k: dict(v) for k, v in sorted(inst.breadth_hist.items())}, "breadth_max_by_class": dict(inst.breadth_max)}, "live_stored_total": sum(inst.live_stored.values()),
             "original_equals_live_per_phase_class": ident == _stored_view(inst.live_stored), "raw_firings": len(fir), "parent_comm_by_class": {k: dict(v.most_common(15)) for k, v in sorted(parents.items())},
             "exec_events_without_file": inst.exec_without_file, "exec_index_full": ctx.exec_index_full}
 
@@ -278,6 +308,8 @@ def render(r):
     L = ["M4.1c replay comparison  %s  reference-%s  code %s  digest_e %s  m40_digest %s  digest_a %s" % (r["meta"]["host"], r["reference"], r["meta"]["code_sha"][:10], r["digest_e"], r["m40_digest"], r["digest_a"]),
          "checks: %s" % {k: v["status"] for k, v in r["checks"].items()}, "preregistered: %s" % c["preregistered"], "",
          "R014  live stored by phase|class %s  (benign context %d, total %d)  raw firings %d" % (c["r014"]["live_stored_by_phase_class"], c["r014"]["live_stored_benign_context"], c["r014"]["live_stored_total"], c["r014"]["raw_firings"])]
+    L.append("  by path (victim dir vs other): %s  | benign context by path %d, by class only %d, attack by path %d" % (c["r014"]["live_stored_by_phase_class_victim"], c["r014"]["live_stored_benign_context"], c["r014"]["live_stored_benign_context_by_class_only"], c["r014"]["live_stored_attack_by_path"]))
+    L.append("  diagnostics: %s" % c["r014"]["diagnostics"])
     for n, v in c["r014"]["candidates"].items():
         L.append("  %-12s raw %s  stored retained %s  benign-ctx retained %s (or unscorable %s)" % (n, v["raw_firings_by_verdict"], v["stored_retained"], v["benign_context_stored_retained"], v["benign_context_stored_retained_or_unscorable"]))
         for fam, a in v["attack_recall_by_family"].items():
