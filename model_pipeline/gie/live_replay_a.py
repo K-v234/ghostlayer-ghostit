@@ -182,6 +182,7 @@ class DetectorSet:
         self.dns, self.doh, self.flow, self.whitelist = dns.DNSAnalyzer(), doh.DoHBehavioralAnalyzer(), doh.NetworkFlow, doh.DOH_WHITELIST
         self.ema = self.ema_mod.RansomwareEMADetector()
         self.hits, self.executed, self.eligible, self.raw = [], Counter(), Counter(), Counter()
+        self.extra = []                                         # (type, args, file) per stored hit, same index as self.hits
         self.t1110 = {}
         self._sec, self._seen = None, set()
         self.telemetry = Counter()                        # presence of the event types some detectors need
@@ -203,6 +204,9 @@ class DetectorSet:
             return
         self._seen.add(k)
         self.hits.append(R.Hit("det", rule, e, tree, str(detail)[:120]))
+        self.extra.append((str(e.get("type", "")), str(e.get("args", ""))[:80], str(e.get("file", ""))[:80]))
+
+    EMA_TYPES = ("write", "file_write", "unlink", "file_delete", "file_rename")   # event types the EMA detector counts besides `open` with flags (ema_detector._update_counters)
 
     def _run(self, name, eligible, fn):
         self.executed[name] += 1
@@ -265,7 +269,7 @@ class DetectorSet:
         r = self._run("C15_EVT_RANSOMWARE", et in self.rw_w or et in self.rw_r, lambda: self.rw.check_event(e, now=now))
         if r:
             self._hit("C15_EVT_RANSOMWARE", e, tree, "%s files" % getattr(r, "files", "?"))
-        em = self._run("C15_EMA", et == "open" and bool(e.get("flags")), lambda: self.ema.process_event(e))
+        em = self._run("C15_EMA", (et == "open" and bool(e.get("flags"))) or et in self.EMA_TYPES, lambda: self.ema.process_event(e))
         if em:
             self._hit("C15_EMA", e, tree, getattr(em, "trigger", ""))
 
@@ -293,7 +297,18 @@ def detector_tables(per, hits, det, platform):
         inc = R._incidents([(h.rule + ":" + h.comm, h.ts) for h in fb])
         ex, el = det.executed.get(rule, 0), det.eligible.get(rule, 0)
         status = "RAN with eligible telemetry" if el else ("RAN, no event passed its input gate (NO TELEMETRY)" if ex else "NOT EXECUTED")
-        out[rule] = {"status": status, "executed_calls": ex, "eligible_events": el, "stored_hits": len(hs), "raw_hits": det.raw.get(rule, 0), "per_family": fam,
+        ex_by = {id(h): x for h, x in zip(det.hits, det.extra)}
+        grp = {}
+        for h in hs:
+            ap = next((p for p in attack if inside(h.ts, p)), None)
+            bp = None if ap else R._label_of(h.ts, benign)
+            where = ("attack:" + ap["family"]) if ap else (("benign:" + bp["scenario_id"]) if bp else "outside runs")
+            t, a, f = ex_by.get(id(h), ("", "", ""))
+            g = grp.setdefault((where, bool(h.tree), h.comm, t, str(h.detail)[:60]), [0, a, f])
+            g[0] += 1
+        top = sorted(grp.items(), key=lambda kv: (0 if kv[0][0].startswith("attack") and kv[0][1] else 1, -kv[1][0]))[:10]
+        matched = [{"where": k[0], "in_runner_tree": k[1], "comm": k[2], "type": k[3], "reason": k[4], "stored_hits": v[0], "example_args": v[1], "example_file": v[2]} for k, v in top]
+        out[rule] = {"status": status, "matched": matched, "executed_calls": ex, "eligible_events": el, "stored_hits": len(hs), "raw_hits": det.raw.get(rule, 0), "per_family": fam,
                      "benign_hits": len(fb), "benign_incidents": inc, "benign_incidents_per_day_extrapolated": round(inc * 86400.0 / span, 1) if span else None,
                      "benign_workloads": dict(Counter(R._label_of(h.ts, benign)["scenario_id"] for h in fb))}
     return out
@@ -387,6 +402,8 @@ def render(r):
                 L.append("      %-22s attack-attributed %d/%d %s  coincidental-only %d  median latency %ss" % (fm, f["attack_attributed_runs"], f["runs"], f["wilson95"], f["coincidental_only_runs"], f["median_latency_s"]))
         if d["benign_workloads"]:
             L.append("      benign workloads %s" % d["benign_workloads"])
+        for m in d.get("matched", []):
+            L.append("      matched %-26s tree=%-5s comm=%s type=%s x%d reason=%r args=%r file=%r" % (m["where"], m["in_runner_tree"], m["comm"], m["type"], m["stored_hits"], m["reason"], m["example_args"][:50], m["example_file"][:40]))
     L += ["", "baseline-pass detector hits (benign learning period): %s" % r["baseline_detector_hits"], "", "NOT RUN / BLOCKED / UNSCORABLE"]
     for k, v in r["static_status"].items():
         L.append("  %s: %s" % (k, v))
