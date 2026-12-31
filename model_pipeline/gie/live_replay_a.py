@@ -166,6 +166,10 @@ def score_tables(rec, tree_comms, per, platform):
 
 
 # ------------------------------------------------------------------ the omitted detectors, unchanged
+class DetHit(R.Hit):
+    __slots__ = ("etype", "args", "file")
+
+
 class DetectorSet:
     def __init__(self, tmp):
         R.load_live(tmp)
@@ -182,7 +186,6 @@ class DetectorSet:
         self.dns, self.doh, self.flow, self.whitelist = dns.DNSAnalyzer(), doh.DoHBehavioralAnalyzer(), doh.NetworkFlow, doh.DOH_WHITELIST
         self.ema = self.ema_mod.RansomwareEMADetector()
         self.hits, self.executed, self.eligible, self.raw = [], Counter(), Counter(), Counter()
-        self.extra = []                                         # (type, args, file) per stored hit, same index as self.hits
         self.t1110 = {}
         self._sec, self._seen = None, set()
         self.telemetry = Counter()                        # presence of the event types some detectors need
@@ -203,8 +206,9 @@ class DetectorSet:
         if k in self._seen:
             return
         self._seen.add(k)
-        self.hits.append(R.Hit("det", rule, e, tree, str(detail)[:120]))
-        self.extra.append((str(e.get("type", "")), str(e.get("args", ""))[:80], str(e.get("file", ""))[:80]))
+        h = DetHit("det", rule, e, tree, str(detail)[:120])
+        h.etype, h.args, h.file = str(e.get("type", "")), str(e.get("args", ""))[:80], str(e.get("file", ""))[:80]   # carried on the hit itself so a list reset cannot misalign it
+        self.hits.append(h)
 
     EMA_TYPES = ("write", "file_write", "unlink", "file_delete", "file_rename")   # event types the EMA detector counts besides `open` with flags (ema_detector._update_counters)
 
@@ -297,13 +301,12 @@ def detector_tables(per, hits, det, platform):
         inc = R._incidents([(h.rule + ":" + h.comm, h.ts) for h in fb])
         ex, el = det.executed.get(rule, 0), det.eligible.get(rule, 0)
         status = "RAN with eligible telemetry" if el else ("RAN, no event passed its input gate (NO TELEMETRY)" if ex else "NOT EXECUTED")
-        ex_by = {id(h): x for h, x in zip(det.hits, det.extra)}
         grp = {}
         for h in hs:
             ap = next((p for p in attack if inside(h.ts, p)), None)
             bp = None if ap else R._label_of(h.ts, benign)
             where = ("attack:" + ap["family"]) if ap else (("benign:" + bp["scenario_id"]) if bp else "outside runs")
-            t, a, f = ex_by.get(id(h), ("", "", ""))
+            t, a, f = h.etype, h.args, h.file
             g = grp.setdefault((where, bool(h.tree), h.comm, t, str(h.detail)[:60]), [0, a, f])
             g[0] += 1
         top = sorted(grp.items(), key=lambda kv: (0 if kv[0][0].startswith("attack") and kv[0][1] else 1, -kv[1][0]))[:10]

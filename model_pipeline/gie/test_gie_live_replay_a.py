@@ -138,6 +138,19 @@ class LiveReplayA(unittest.TestCase):
         self.assertTrue(m[0]["reason"])
         self.assertIn("matched attack:impact", A.render(r))
 
+    def test_hit_detail_belongs_to_its_own_hit_after_the_baseline_reset(self):
+        """A baseline-pass hit must not lend its event type/args/file to an evaluation hit (the stored hit list is reset between the passes)."""
+        rows = [json.loads(x) for x in open(os.path.join(self.tmp, "be.jsonl"))]
+        rows.append(_ev(99999, 900, comm="vssadmin", args="delete shadows /all /quiet BASEMARK", pid=51, ppid=1, type="exec"))
+        rows.sort(key=lambda r: r["ts"])
+        _write(os.path.join(self.tmp, "be.jsonl"), rows)
+        _eval(self.tmp, comm="vssadmin", args="delete shadows /all /quiet EVALMARK")
+        r = A.run(Args(self.tmp))
+        self.assertGreater(r["baseline_detector_hits"].get("MITRE_T1490", 0), 0)
+        m = r["detectors"]["MITRE_T1490"]["matched"]
+        self.assertIn("EVALMARK", m[0]["example_args"])
+        self.assertNotIn("BASEMARK", json.dumps(m))
+
     def test_ema_eligibility_counts_the_types_the_detector_reads(self):
         """Write/rename/unlink events are eligible for the EMA detector even though the export has no flags (old gate counted only open+flags)."""
         _eval(self.tmp)
