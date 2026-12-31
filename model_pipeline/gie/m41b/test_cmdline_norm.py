@@ -86,6 +86,19 @@ class Wrappers(unittest.TestCase):
     def test_wrapper_around_other_command(self):
         self.assertEqual(M("cmd.exe", "/c dir C:\\").outcome, O.NO_MATCH)
 
+    def test_unsupported_wrappers_are_unscorable_not_no_match(self):
+        for comm, a in (("powershell.exe", "-Command vssadmin delete shadows /all /quiet"), ("powershell.exe", "vssadmin.exe delete shadows /all"), ("conhost.exe", "vssadmin delete shadows /all"),
+                        ("echo.exe", "vssadmin delete shadows"), ("python.exe", "-c os.system('wbadmin delete catalog')"), ("powershell.exe", "-c wmic shadowcopy delete"),
+                        ("cmd.exe", "/c echo vssadmin delete shadows")):
+            r = M(comm, a)
+            self.assertEqual((r.outcome, r.rule), (O.UNSCORABLE, ""), (comm, a))
+            self.assertIn("unsupported_wrapper", r.ops)
+            self.assertIn("not judged", r.explanation)
+
+    def test_unrelated_programs_stay_no_match(self):
+        for comm, a in (("powershell.exe", "-Command Get-Date"), ("cmd.exe", "/c dir C:\\"), ("notepad.exe", "delete shadows /all")):
+            self.assertEqual(M(comm, a).outcome, O.NO_MATCH, (comm, a))
+
     def test_wrapper_with_flags_only_inner_is_unscorable(self):
         self.assertEqual(M("cmd.exe", "/c vssadmin.exe /all /quiet").outcome, O.UNSCORABLE)
 
@@ -130,7 +143,7 @@ class Truncation(unittest.TestCase):
 class NearMisses(unittest.TestCase):
     def test_false_positive_near_matches(self):
         for comm, args in (("vssadmin.exe", "delete shadowstorage /for=c:"), ("vssadmin.exe", "resize shadowstorage /for=c: /on=c: /maxsize=401MB"), ("vssadmin.exe", "list shadowstorage"),
-                           ("svssadmin.exe", "delete shadows /all"), ("notepad.exe", "delete shadows /all"), ("echo.exe", "vssadmin delete shadows"), ("wmic.exe", "os get caption"),
+                           ("svssadmin.exe", "delete shadows /all"), ("notepad.exe", "delete shadows /all"), ("wmic.exe", "os get caption"),
                            ("wmic.exe", "shadowcopy list brief"), ("wbadmin.exe", "start backup -backupTarget:E:"), ("wbadmin.exe", "get versions"), ("bcdedit.exe", "/enum"),
                            ("bcdedit.exe", "/set {current} nx OptIn")):
             self.assertEqual(M(comm, args).outcome, O.NO_MATCH, (comm, args))

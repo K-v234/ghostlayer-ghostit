@@ -278,12 +278,15 @@ class PairedReplay(A.ReplayA):
             self.cnt["c14_cand"][(k[1], cls)] += 1
 
     def _recovery(self, e, ce, tree, cls, p, n_det):
-        if ce.canonical_type != "exec" or (ce.comm_norm or "") not in CN.RECOVERY_TOOLS:
+        if ce.canonical_type != "exec":
             return
-        r = CN.match_recovery_inhibit(e.get("comm"), e.get("args"))
+        tool = ce.comm_norm if (ce.comm_norm or "") in CN.RECOVERY_TOOLS else ""
+        if not tool and not CN.mentions_recovery_tool(e.get("args")):
+            return                                                          # neither a recovery tool nor a line that names one
+        r = CN.match_recovery_inhibit(e.get("comm"), e.get("args"))         # a wrapper or host program that names a tool comes back UNSCORABLE, never NO_MATCH
         l018 = any(rr == "R018" for k, rr in self._ev_live if k == "rule")
         l1490 = any(h.rule == "MITRE_T1490" for h in self.det.hits[n_det:])
-        self.cnt["recovery"][(cls, ce.comm_norm, r.outcome.value, r.completeness.value, l018, l1490)] += 1
+        self.cnt["recovery"][(cls, tool or "wrapped:" + (ce.comm_norm or "?"), r.outcome.value, r.completeness.value, l018, l1490)] += 1
         if p is not None and cls == "attack":
             self.norm_runs[r.outcome.value].add(p["run_id"])
             self.norm_runs["EXEC"].add(p["run_id"])

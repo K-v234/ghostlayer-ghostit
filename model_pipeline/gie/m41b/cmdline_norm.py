@@ -6,6 +6,10 @@ Normalisation never discards the raw input and says which operations it applied.
   UNSCORABLE  the evidence cannot decide: no executable, no arguments, only flags, or the part that decides was cut off
 A fragment that merely resembles a malicious command (for example '/all /quiet' alone) is UNSCORABLE, never MATCH.
 Stored Windows command lines are cut at 55 bytes (M4.1a W10); a line that reaches the cap is treated as possibly truncated and its last token is not used as evidence.
+A command line whose program is not a recovery tool but whose text mentions one (powershell -Command "vssadmin ...", conhost, an interpreter, a script host) is UNSCORABLE: the wrapper is not supported
+and the line is not guessed to be harmful or harmless. Only 'cmd /c' and 'cmd /k' are unwrapped.
+MATCH means the command SHAPE matched a recovery-inhibiting form. It does not establish that the activity was malicious: scoped or routine administrative forms (for example 'delete shadows /for=C: /oldest')
+have the same shape, and the false-positive risk of that is not measured here.
 This module judges a command line. It does not say the command ran, succeeded or was malicious."""
 from __future__ import annotations
 
@@ -15,6 +19,12 @@ from typing import List, Optional, Tuple
 
 TRUNCATION_CAP = 55
 RECOVERY_TOOLS = ("vssadmin", "wmic", "wbadmin", "bcdedit")
+MENTION_TERMS = RECOVERY_TOOLS + ("shadowcopy",)
+
+
+def mentions_recovery_tool(args: Optional[str]) -> bool:
+    """True when the argument text names a recovery tool or the shadowcopy object. Used to find lines the normaliser cannot judge because another program wraps them."""
+    return isinstance(args, str) and any(t in args.lower() for t in MENTION_TERMS)
 
 
 class Outcome(str, enum.Enum):
@@ -148,6 +158,9 @@ def match_recovery_inhibit(comm: Optional[str], args: Optional[str], cap: int = 
     if not exe:
         return res(Outcome.UNSCORABLE, "", "executable not observed; arguments alone cannot be attributed to a tool")
     if exe not in RECOVERY_TOOLS:
+        if mentions_recovery_tool(args):
+            ops.append("unsupported_wrapper")
+            return res(Outcome.UNSCORABLE, "", "program %r is not a recovery tool but the command line names one: wrapper not supported, not judged" % exe)
         return res(Outcome.UNSCORABLE if cut else Outcome.NO_MATCH, "", "not a recovery tool" + ("; line possibly truncated" if cut else ""))
     low = [t.lower() for t in rel]
     if exe == "vssadmin":

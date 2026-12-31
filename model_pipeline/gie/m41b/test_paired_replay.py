@@ -112,6 +112,20 @@ class Windows(unittest.TestCase):
         self.assertEqual(sum(v["runs_with_match"] for v in fam.values()), 0)
         self.assertEqual(sum(v["runs_unscorable_only"] for v in fam.values()), 1)
 
+    def test_wrapped_recovery_command_reaches_the_normaliser_as_unscorable(self):
+        self._eval_win(args="-Command vssadmin delete shadows /all /quiet", comm="powershell.exe")
+        res = P.run(A_(self.tmp, "windows"))
+        rec = res["candidate"]["recovery_normaliser"]
+        fam = rec["per_family_runs"]
+        self.assertEqual(sum(v["runs_with_match"] for v in fam.values()), 0)
+        self.assertEqual(sum(v["runs_unscorable_only"] for v in fam.values()), 1)
+        self.assertEqual(sum(v["runs_no_match_only"] for v in fam.values()), 0)
+        self.assertTrue(any(k.startswith("attack|wrapped:powershell|UNSCORABLE") for k in rec["by_class_tool_outcome"]), rec["by_class_tool_outcome"])
+
+    def test_unrelated_exec_does_not_reach_the_normaliser(self):
+        self._eval_win(args="-Command Get-Date", comm="powershell.exe")
+        self.assertEqual(P.run(A_(self.tmp, "windows"))["candidate"]["recovery_normaliser"]["by_class_tool_outcome"], {})
+
     def test_unsupported_and_dport_unscorable_without_sidecar(self):
         res = P.run(A_(self.tmp, "windows"))
         self.assertTrue(res["candidate"]["rules"]["R003"]["eligibility_by_phase"]["eval"].get("UNSCORABLE", 0) >= 1)
