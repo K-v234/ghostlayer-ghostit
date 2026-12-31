@@ -214,6 +214,9 @@ def build_r014(inst):
         verd = [r[0] for r in res]
         kept = CD.dedup_stored(fir, verd, (CD.Verdict.RETAIN,))
         kept_or_un = CD.dedup_stored(fir, verd, (CD.Verdict.RETAIN, CD.Verdict.UNSCORABLE))
+        side = lambda f: "victim" if VICTIM_DIR in f.file else "other"
+        by_path = CD.dedup_stored(fir, verd, (CD.Verdict.RETAIN,), side)
+        by_path_un = CD.dedup_stored(fir, verd, (CD.Verdict.RETAIN, CD.Verdict.UNSCORABLE), side)
         reasons = Counter()
         samples = defaultdict(list)
         for f, (v, code, detail) in zip(fir, res):
@@ -235,8 +238,9 @@ def build_r014(inst):
         out[name] = {
             "raw_firings_by_verdict": {v.value: _cls_counts(fir, verd, v) for v in CD.Verdict},
             "stored_retained": _stored_view(kept), "stored_retained_or_unscorable": _stored_view(kept_or_un),
-            "benign_context_stored_retained": sum(n for (ph, cl), n in kept.items() if cl in ("baseline", "benign", "outside")),
-            "benign_context_stored_retained_or_unscorable": sum(n for (ph, cl), n in kept_or_un.items() if cl in ("baseline", "benign", "outside")),
+            "stored_retained_by_path": dict(sorted(by_path.items())), "stored_retained_or_unscorable_by_path": dict(sorted(by_path_un.items())),
+            "benign_context_stored_retained": by_path.get("other", 0),
+            "benign_context_stored_retained_or_unscorable": by_path_un.get("other", 0),
             "baseline_stored_per_day_retained": round(base_k / base_span * 86400.0, 1) if base_span else None,
             "attack_recall_by_family": attack,
             "reasons": {"%s|%s|%s" % k: n for k, n in sorted(reasons.items())},
@@ -245,10 +249,10 @@ def build_r014(inst):
     live_total = {"%s|%s" % k: n for k, n in sorted(inst.live_stored.items())}
     ident = out["ORIGINAL"]["stored_retained"]
     live_benign_by_class = sum(n for (ph, cl), n in inst.live_stored.items() if cl in ("baseline", "benign"))
-    # Reconciliation with the Step 0 accounting, which assigned hits by path: benign context = baseline + benign runs + outside runs
-    # + hits inside an attack run period but outside the runner tree and not under the victim directory.
-    live_benign = sum(n for (ph, cl, vic), n in inst.live_stored_path.items() if cl in ("baseline", "benign", "outside") or (cl == "coincidental" and not vic))
-    live_attack_path = sum(n for (ph, cl, vic), n in inst.live_stored_path.items() if cl == "attack" or (cl == "coincidental" and vic))
+    # Reconciliation with the Step 0 accounting, which partitioned stored hits by path alone: under the victim directory = attack side,
+    # everything else = benign context. (The tree-attributed class is a different, finer view and is reported separately.)
+    live_benign = sum(n for (ph, cl, vic), n in inst.live_stored_path.items() if not vic)
+    live_attack_path = sum(n for (ph, cl, vic), n in inst.live_stored_path.items() if vic)
     parents = defaultdict(Counter)
     for f in fir:
         parents[f.cls][f.parent or "(unknown)"] += 1
@@ -311,7 +315,7 @@ def render(r):
     L.append("  by path (victim dir vs other): %s  | benign context by path %d, by class only %d, attack by path %d" % (c["r014"]["live_stored_by_phase_class_victim"], c["r014"]["live_stored_benign_context"], c["r014"]["live_stored_benign_context_by_class_only"], c["r014"]["live_stored_attack_by_path"]))
     L.append("  diagnostics: %s" % c["r014"]["diagnostics"])
     for n, v in c["r014"]["candidates"].items():
-        L.append("  %-12s raw %s  stored retained %s  benign-ctx retained %s (or unscorable %s)" % (n, v["raw_firings_by_verdict"], v["stored_retained"], v["benign_context_stored_retained"], v["benign_context_stored_retained_or_unscorable"]))
+        L.append("  %-12s raw %s  stored retained %s  benign-ctx(non-victim path) retained %s (or unscorable %s)  by path %s" % (n, v["raw_firings_by_verdict"], v["stored_retained"], v["benign_context_stored_retained"], v["benign_context_stored_retained_or_unscorable"], v["stored_retained_by_path"]))
         for fam, a in v["attack_recall_by_family"].items():
             L.append("      attack %-22s %d/%d  wilson %s   if unscorable counted %d/%d" % (fam, a["detected_retained_only"], a["runs"], a["wilson95"], a["detected_if_unscorable_counted"], a["runs"]))
     L += ["", "T1547  matches %d  benign context %d" % (c["t1547"]["matches_total"], c["t1547"]["benign_context_total"])]

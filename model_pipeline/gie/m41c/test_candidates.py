@@ -119,6 +119,7 @@ class Stored(unittest.TestCase):
 
     def test_unscorable_only_counted_when_asked(self):
         fs = [fir(ts=10.1)]
+        self.assertEqual(CD.dedup_stored(fs, [Verdict.RETAIN] * len(fs), (Verdict.RETAIN,), lambda f: "all"), {"all": CD.dedup_stored(fs, [Verdict.RETAIN] * len(fs), (Verdict.RETAIN,))[("eval", "benign")]})
         self.assertEqual(CD.dedup_stored(fs, [Verdict.UNSCORABLE], (Verdict.RETAIN,)), {})
         self.assertEqual(CD.dedup_stored(fs, [Verdict.UNSCORABLE], (Verdict.RETAIN, Verdict.UNSCORABLE)), {("eval", "benign"): 1})
 

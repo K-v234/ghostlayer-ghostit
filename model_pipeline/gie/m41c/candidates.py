@@ -153,9 +153,10 @@ for _k in BREADTH_K:
 R14_CANDIDATES["R14-C"] = r14_c_parent
 
 
-def dedup_stored(firings: Sequence[Firing], verdicts: Sequence[Verdict], keep: Sequence[Verdict]) -> Dict[Tuple[str, str], int]:
-    """Stored hits the way the live layer stores them: once per second per (comm, tree). Only firings whose verdict is in keep are stored. -> {(phase, cls): n}"""
-    out: Dict[Tuple[str, str], int] = {}
+def dedup_stored(firings: Sequence[Firing], verdicts: Sequence[Verdict], keep: Sequence[Verdict], keyfn: Callable[[Firing], Any] = None) -> Dict[Any, int]:
+    """Stored hits the way the live layer stores them: once per second per (comm, tree). Only firings whose verdict is in keep are stored. -> {(phase, cls): n}, or keyed by keyfn(firing) when given"""
+    keyfn = keyfn or (lambda f: (f.phase, f.cls))
+    out: Dict[Any, int] = {}
     sec, seen = None, set()
     for f, v in zip(firings, verdicts):
         s = int(f.ts)
@@ -167,7 +168,8 @@ def dedup_stored(firings: Sequence[Firing], verdicts: Sequence[Verdict], keep: S
         if k in seen:
             continue
         seen.add(k)
-        out[(f.phase, f.cls)] = out.get((f.phase, f.cls), 0) + 1
+        key = keyfn(f)
+        out[key] = out.get(key, 0) + 1
     return out
 
 
