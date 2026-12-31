@@ -125,6 +125,26 @@ class LiveReplayA(unittest.TestCase):
             os.environ["HOME"] = old if old else ""
         self.assertEqual(os.listdir(home), [])
 
+    def test_hit_detail_names_program_type_and_reason(self):
+        """The saved report says which program, event type and reason produced each stored hit, and whether it was in the runner's tree."""
+        _eval(self.tmp, comm="vssadmin", args="delete shadows /all /quiet")
+        r = A.run(Args(self.tmp))
+        m = r["detectors"]["MITRE_T1490"]["matched"]
+        self.assertTrue(m)
+        self.assertEqual(m[0]["where"], "attack:impact")
+        self.assertTrue(m[0]["in_runner_tree"])
+        self.assertEqual(m[0]["comm"], "vssadmin")
+        self.assertIn("delete shadows", m[0]["example_args"])
+        self.assertTrue(m[0]["reason"])
+        self.assertIn("matched attack:impact", A.render(r))
+
+    def test_ema_eligibility_counts_the_types_the_detector_reads(self):
+        """Write/rename/unlink events are eligible for the EMA detector even though the export has no flags (old gate counted only open+flags)."""
+        _eval(self.tmp)
+        d = A.run(Args(self.tmp))["detectors"]["C15_EMA"]
+        self.assertGreater(d["eligible_events"], 0)
+        self.assertEqual(d["status"], "RAN with eligible telemetry")
+
     def test_render_has_sections(self):
         _eval(self.tmp)
         txt = A.render(A.run(Args(self.tmp)))
