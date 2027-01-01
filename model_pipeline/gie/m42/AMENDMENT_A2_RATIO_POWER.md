@@ -23,7 +23,7 @@ Unchanged: eligibility, calibration, thresholds, scorers, |rho| and DEPENDENT ru
 
 ## Original, A1 and A2 classifications of the seven Linux pairs
 
-Rule sets applied to the RECORDED rows of the first Linux run (`m42.study.v1`, host `vm-test`, run digest `f6076121d3b92136`) by the regression tests `RecordedLinuxRun1` and `RecordedLinuxRun1ThreeWay`. CODE-DERIVED: a replay of the amended code has not been run and has not been approved. `m42.study.v1-amend1` (A1 only, commit `047bb24`) was never replayed either.
+Rule sets applied to the RECORDED rows of the first Linux run (`m42.study.v1`, host `vm-test`, run digest `f6076121d3b92136`) by the regression tests `RecordedLinuxRun1` and `RecordedLinuxRun1ThreeWay`. The table is code-derived from the recorded rows. The A2 implementation (`m42.study.v1-amend2`, commit `51013005088e5af7c59bdf4e92d438ec56c216a9`) was then replayed twice on Windows and Linux using the approved existing caches. Both platforms produced reproducible, byte-identical outputs, and the replay reproduced these counts (Linux 7, 1 and 0 INDEPENDENT pairs for v1, A1 and A2). See the M4.2 closure report and PR #287 replay results. `m42.study.v1-amend1` (A1 only, commit `047bb24`) was never replayed by itself; its labels appear in the A2 replay as `label_a1`.
 
 | Pair | Original (v1) | A1 | A2 (current) | Why under A2 |
 |---|---|---|---|---|
@@ -51,7 +51,7 @@ The other 21 pairs keep their labels by construction: A2 only turns rows UNINFOR
 
 ## Limits
 
-- This is the second post-hoc change made after seeing results. Both amendments only make the study more conservative, and A2 follows from algebra and an existing constant rather than from tuning, but a reader should still treat the Linux independence result as provisional until the amended code is replayed and the result is reproducible.
+- This is the second post-hoc change made after seeing results. Both amendments only make the study more conservative, and A2 follows from algebra and an existing constant rather than from tuning, and the A2 implementation was replayed twice on Windows and Linux with reproducible, byte-identical outputs (see the M4.2 closure report and PR #287 replay results). The Linux independence result remains a conservative, post-hoc reading, not a pre-registered one, and the 27 historical scorer digests remain NOT VERIFIED.
 - Low-power rows can still be DEPENDENT by |rho|; the pair rule above keeps that.
 - The amendments change labelling, not the cause: several scorers do not hold their calibration budget on the evaluation capture (for example `e1_mahalanobis_v5` flags every benign window at a 20 per day budget). Why thresholds fail to transfer has not been investigated.
 - A pair DEPENDENT by |rho| can have every row UNINFORMATIVE (its pair label rests on the |rho| lower bound).
