@@ -1,6 +1,6 @@
 # M4.2 independence and combination study: specification and offline experiment design
 
-Status: SPECIFICATION ONLY. No code, no PR, no replay. Design approved in principle 1 Jan 2027 with decisions D-1 to D-5 recorded in section 13; implementation not yet authorised (D-3 open).
+Status: SPECIFICATION ONLY. No code, no PR, no replay. Design approved in principle 1 Jan 2027 with decisions D-1 to D-5 recorded in section 13; implementation not yet authorised (D-3 closed; a separate start instruction is needed).
 Evidence base: main `4c5b209`; M4.3 Capture5 replay (PR #286 at `c2a8f89`, run 1 Jan 2027); research results recorded in the project tracker (E0, E0b, E1, E2, E3, Phase 3, M4.1d). Labels: CODE-DERIVED, MEASURED, UNVERIFIED, PROPOSED.
 Scope: Windows and Linux are analysed separately and never pooled. Offline only, on existing caches. No new capture, no attack simulation, no live change.
 What this is not: a detection improvement, a promotion, a fusion rollout, or a claim that any scorer works. An answer of "no independent pair" or "no eligible pair" is an acceptable and expected-possible result and is recorded as a finding.
@@ -12,7 +12,7 @@ Known background (MEASURED, recorded in the tracker): no scorer meets its alert 
 
 ## 2. Inputs (existing files, read-only)
 - Windows: `~/ghostlab_cache/day.cache.jsonl` (8 h baseline, 1,920 windows) and `~/ghostlab_cache/dev.cache.jsonl` (427 windows: 229 benign, 198 attack, 60 runs). Schema `ghost.wincache.v1`.
-- Linux: the existing baseline and evaluation caches built for Linux E0 (file names to be confirmed by a read-only listing before implementation; not guessed here). Capture5 evaluation: 330 windows, 20 attack runs.
+- Linux (paths confirmed by the owner's read-only VM listing, 1 Jan 2027 11:09 IST): `~/ghostlab_cache/linux_base.cache.jsonl` (13,337,166 bytes, 30 Dec 13:38) and `~/ghostlab_cache/linux_eval.cache.jsonl` (9,114,890 bytes, 30 Dec 13:43). Capture5 evaluation: 330 windows, 20 attack runs. Windows caches confirmed in the same listing: `day.cache.jsonl` (9,353,215 bytes) and `dev.cache.jsonl` (2,120,725 bytes). Sha256 values are recorded by the run itself, not assumed here.
 - Loader: existing `research_cache.load(strict=True)`; header hashes are re-verified. A cache declaring any test-split scenario is refused (held-out Windows test scenarios are never read).
 - Scorer scores come from re-running the existing scorer classes on the cached windows (no scorer code edited), or from saved score vectors if the implementation PR shows they exist in the E0/E1/E2/E0b/E3 outputs with matching digests. Preference: re-run, then assert the published score digests are reproduced (E0 `19691d58ce0fc474` on Windows, and the E3 and E0b digests on record).
 
@@ -99,9 +99,9 @@ Given the recorded results, it is plausible that few or no scorer passes eligibi
 ## 13. Owner decisions (recorded 1 Jan 2027, 11:06 IST)
 - D-1 APPROVED: dependent |rho| 0.70; independent |rho| 0.30; dependent co-alert ratio 2; minimum AUROC gain +0.03; 1,000 resamples; budgets 20, 50, 100, 200 per day; D-C budgets page-grade at most 0.2 and review queue at most 2 incidents per endpoint-day. Required correction applied in section 4B (independent label tightened; zero or near-zero expected co-alert rates handled without a manufactured ratio).
 - D-2 APPROVED WITH CONDITION: option (a), a separate small follow-up PR adding a per-window dump to M4.3, only after PR #286 is decided. M4.3 is not modified as part of M4.2. Until then the Linux feature-level study 5B is deferred.
-- D-3 OPEN: no cache path is specified. A read-only VM listing is run first; cache paths are written into the implementation plan only from its actual output.
+- D-3 CLOSED 1 Jan 2027: cache paths taken only from the owner's actual listing output (section 2). The listing also shows earlier result files (`e0`, `linux_e0`, `linux_e0b`, `linux_e1`, `linux_e2`, `linux_e3`, `linux_e7`, `linux_c` and `*.flowseq.jsonl`); whether any holds per-window score vectors with matching provenance and digests is UNVERIFIED and is checked by the implementation under D-4; nothing is assumed or reconstructed.
 - D-4 APPROVED: flow and novelty scorers are excluded unless existing per-window score vectors can be verified with matching provenance and digests; scores are never reconstructed or invented.
 - D-5 APPROVED: one implementation PR based on main, not on PRs #283 to #286.
-- Implementation is NOT yet authorised: the study design is approved in principle; implementation waits for D-3 and a separate start instruction.
+- Implementation is NOT yet authorised: the study design is approved in principle; implementation waits for a separate start instruction.
 
 Labels used: CODE-DERIVED and MEASURED facts come from the tracker and reports named above; the constants and rules in this document are PROPOSED.
