@@ -247,8 +247,7 @@ class Fusion(unittest.TestCase):
         self.assertEqual(g["levels"]["review_queue"]["limit"], V.QUEUE_BUDGET)
         want = {"gain_at_least", "gain_interval_above_zero"}
         for lv in ("page_grade", "review_queue"):
-            want |= {"%s_combination_within_limit" % lv, "%s_recall_not_below_single_calibration_matched" % lv, "%s_recall_not_below_single_realized_matched" % lv,
-                     "%s_no_family_regression_calibration_matched" % lv, "%s_no_family_regression_realized_matched" % lv}
+            want |= {"%s_combination_within_limit" % lv, "%s_recall_not_below_single_calibration_matched" % lv, "%s_no_family_regression_calibration_matched" % lv}
         self.assertEqual(set(g["criteria"]), want)
 
     def test_gate_passes_when_all_criteria_hold_at_both_levels(self):
@@ -299,8 +298,67 @@ class Fusion(unittest.TestCase):
         self.assertEqual(lv["single"]["at_combination_realized_rate"]["runs_detected"], 0)
         self.assertLessEqual(lv["single"]["at_combination_realized_rate"]["incidents_per_day"], lv["combination"]["at_calibration_limit"]["incidents_per_day"])
         self.assertFalse(g["criteria"]["review_queue_recall_not_below_single_calibration_matched"])
-        self.assertTrue(g["criteria"]["review_queue_recall_not_below_single_realized_matched"])
-        self.assertFalse(g["passes"])                      # the calibration-matched comparison is also required
+        self.assertTrue(g["sensitivity_eval_matched"]["review_queue"]["recall_not_below"])      # descriptive only
+        self.assertFalse(g["passes"])                      # the calibration-matched comparison decides
+
+    def test_primary_gate_is_calibration_only_and_sensitivity_is_descriptive(self):
+        ev, data, cal, e = self.gate_inputs(single_attack=0.3, single_benign_spike=0.9, comb_families={"beh0"})
+        g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        with mock.patch.object(FU, "threshold_for_realized_rate", side_effect=AssertionError("evaluation-side matching used by the primary gate")):
+            with self.assertRaises(AssertionError):
+                FU.gate("S", "A", "B", data, cal, e, B=60)          # it is still computed, for the sensitivity block only
+        # the primary result is unchanged when the evaluation-side threshold is replaced by an arbitrary one
+        with mock.patch.object(FU, "threshold_for_realized_rate", return_value=-1.0):
+            g2 = FU.gate("S", "A", "B", data, cal, e, B=60)
+        self.assertEqual(g["criteria"], g2["criteria"])
+        self.assertEqual(g["passes"], g2["passes"])
+        for lv in ("page_grade", "review_queue"):
+            self.assertFalse(any("realized" in k for k in g["criteria"]))
+            self.assertIn("DESCRIPTIVE", g["sensitivity_eval_matched"][lv]["note"])
+        self.assertNotEqual(g["sensitivity_eval_matched"]["review_queue"]["single_at_combination_realized_rate"],
+                            g2["sensitivity_eval_matched"]["review_queue"]["single_at_combination_realized_rate"])
+
+    def test_a_failing_descriptive_sensitivity_does_not_fail_the_primary_gate(self):
+        ev, data, cal, e = self.gate_inputs(single_attack=5.0, comb_families={"beh0"})
+        cal["S"] = [10.0 if i % 3 == 0 else 0.0 for i in range(len(data.cal))]       # the single's calibration threshold ends above everything it scores
+        j, s = 0, [0.0] * len(ev)
+        for k, w in enumerate(ev):
+            if w["label"] == "malicious":
+                s[k] = 5.0 if j % 4 == 0 else 0.0
+                j += 1
+        e["S"] = s
+        g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        for lv in ("page_grade", "review_queue"):
+            self.assertFalse(g["sensitivity_eval_matched"][lv]["recall_not_below"])       # tuned on evaluation windows the single would detect more runs
+            self.assertFalse(g["sensitivity_eval_matched"][lv]["no_family_regression"])
+        self.assertTrue(all(g["criteria"].values()), g["criteria"])
+        self.assertTrue(g["passes"])                                                      # ... but the primary, calibration-only gate decides
+
+    def test_calibration_incidents_never_merge_across_runs(self):
+        # two runs whose flagged windows are 15 s apart in time: distinct runs, so two incidents; one run: one incident
+        ws = [0.0, 15.0, 30.0, 45.0]
+        two = mock.Mock(cal=[{"ws": w, "run_id": r} for w, r in zip(ws, ("r1", "r2", "r1", "r2"))], cal_span=600.0)
+        one = mock.Mock(cal=[{"ws": w, "run_id": "r1"} for w in ws], cal_span=600.0)
+        s = [1.0, 1.0, 1.0, 1.0]
+        self.assertAlmostEqual(FU._cal_rate(s, one, 0.5, 600.0), 1 * 86400.0 / 600.0)
+        self.assertAlmostEqual(FU._cal_rate(s, two, 0.5, 600.0), 2 * 86400.0 / 600.0)
+        self.assertEqual(FU.threshold_for_rate(s, two, 144.0)[0], 1.0)       # two incidents exceed one per span: nothing may alert
+        self.assertLess(FU.threshold_for_rate(s, one, 144.0)[0], 1.0)        # one run, one incident: within the limit, so everything may alert
+
+    def test_calibration_counting_matches_family_eval_incidents_on_real_structure(self):
+        _b, ev, data, sc = setup(n_base=1200, ben_blocks=60, attack_runs=30)
+        rng = np.random.default_rng(11)
+        s = list(rng.random(len(data.cal)))
+        for thr in (0.3, 0.7, 0.95):
+            got = FU._cal_rate(s, data, thr, data.cal_span)
+            want = F.incidents([(str(w.get("run_id")), w["ws"]) for w, x in zip(data.cal, s) if x > thr]) * 86400.0 / data.cal_span
+            self.assertAlmostEqual(got, want)
+
+    def test_a_calibration_window_cache_is_per_data_object(self):
+        d1 = mock.Mock(cal=[{"ws": 0.0, "run_id": "a"}], cal_span=600.0)
+        d2 = mock.Mock(cal=[{"ws": 0.0, "run_id": "a"}, {"ws": 10.0, "run_id": "b"}], cal_span=600.0)
+        self.assertAlmostEqual(FU._cal_rate([1.0], d1, 0.0, 600.0), 144.0)
+        self.assertAlmostEqual(FU._cal_rate([1.0, 1.0], d2, 0.0, 600.0), 288.0)
 
     def test_gate_single_without_threshold_counts_as_zero_runs(self):
         ev, data, cal, e = self.gate_inputs()

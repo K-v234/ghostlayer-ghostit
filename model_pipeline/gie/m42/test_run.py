@@ -243,8 +243,8 @@ class Refusals(unittest.TestCase):
         b, e = files(tmp)
         with quiet():
             r0 = R.build(b, e, HOST, None, factories=factories("AB"), B=B)
-            ok = R.build(b, e, HOST, None, expect=dict(r0["scorer_digests"]), factories=factories("AB"), B=B)
-            bad = R.build(b, e, HOST, None, expect={"A": "0000000000000000", "Z": "1"}, factories=factories("AB"), B=B)
+            ok = R.build(b, e, HOST, None, expect=X.expected_doc(r0["scorer_digests"], HOST), factories=factories("AB"), B=B)
+            bad = R.build(b, e, HOST, None, expect=X.expected_doc({"A": "0000000000000000", "Z": "1111111111111111"}, HOST), factories=factories("AB"), B=B)
         self.assertEqual(ok["expect"]["mismatch"], [])
         self.assertEqual(sorted(ok["expect"]["checked"]), ["A", "B"])
         self.assertEqual(len(bad["expect"]["mismatch"]), 2)
@@ -342,7 +342,7 @@ class Main(unittest.TestCase):
         with quiet(), mock.patch.object(R.SC, "default_factories", lambda m: factories("AB")), mock.patch.object(R.SC, "default_seed_families", lambda: []), mock.patch.object(R.V, "RESAMPLES", B), mock.patch("builtins.print"), mock.patch("sys.stderr"):
             self.assertEqual(R.main(bad), 6)
             ex = os.path.join(tmp, "exp.json")
-            json.dump({"A": "0" * 16}, open(ex, "w"))
+            json.dump(X.expected_doc({"A": "0" * 16}, HOST), open(ex, "w"))
             self.assertEqual(R.main(args + ["--expect", ex]), 5)
             self.assertTrue(os.path.exists(os.path.join(tmp, "run1.json")))        # the result is kept even when the expected digest differs
 

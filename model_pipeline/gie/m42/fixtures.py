@@ -107,3 +107,12 @@ def write_cache(path, role, host, platform, events_sha, windows):
         fh.write(json.dumps(header(role, host, platform, events_sha, windows), sort_keys=True) + "\n")
         for w in windows:
             fh.write(json.dumps(w, sort_keys=True) + "\n")
+
+
+def expected_doc(digests, host="syn-host", platform="linux", **over):
+    """SYNTHETIC expected-digest document in the schema expected_digests.py writes (placeholder provenance)."""
+    doc = {"schema": "ghost.m42.expected.v1", "host": host, "platform": platform, "digests": dict(digests),
+           "provenance": {k: {"source_file": "r.json", "source_sha256": "0" * 64, "json_path": "results[0].score_digest", "experiment": "e1", "host": host,
+                              "platform": platform, "baseline_split": "blocks"} for k in digests}, "not_comparable": []}
+    doc.update(over)
+    return doc

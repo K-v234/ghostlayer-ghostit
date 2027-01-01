@@ -26,5 +26,10 @@ Extraction (read-only on the reports, writes one new file; run on the VM once th
 
     python3 -m model_pipeline.gie.m42.expected_digests --out ~/m42_expected_windows.json --e1 <E1.json> --e2 <E2.json> --e0b <E0b.json> --e3 <E3.json>
 
-Each digest is stored with source file, source file sha256, JSON path, experiment, host, platform and baseline split. A report whose baseline split is not `blocks` is listed under
-`not_comparable` and not used. `run_m42 --expect` then reports per scorer VERIFIED or NOT VERIFIED, refuses an expected file for another host or platform, and exits 5 on any mismatch.
+Each digest is stored with source file, source file sha256, JSON path, experiment, host, platform and baseline split. A digest counts as comparable only when ALL of these hold; otherwise the scorer stays NOT VERIFIED and the entry is listed under `not_comparable` with the reason:
+
+- the report states a valid host and platform (non-empty text); a report without them is not used, and reports from different hosts or platforms are refused outright;
+- the report states its baseline split explicitly and it is `blocks` (E1/E2/E0b: the result's own `baseline_split`, else `provenance.baseline_split`; E3: `provenance.baseline_split`); a missing split is never assumed;
+- the recorded digest is 16 hex characters.
+
+`run_m42 --expect` accepts only the document `expected_digests` writes (schema `ghost.m42.expected.v1`) and refuses, before any scorer runs and with exit 6, a document that is malformed, unreadable, not JSON, for another host or platform, lacks provenance for any digest, or whose provenance does not say `blocks`. A bare mapping of digests is refused. Each scorer is then reported VERIFIED or NOT VERIFIED; a mismatch exits 5.

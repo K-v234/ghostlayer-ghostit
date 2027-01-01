@@ -24,6 +24,7 @@ from . import frozen as FZ
 from . import fusion as FU
 from . import pairs as P
 from . import scorers as SC
+from . import expected_digests as ED
 from . import vocab as V
 
 LIMITS = [
@@ -144,6 +145,36 @@ def _stability(pair, members, scores, cal, ev, data, B):
     return {"members": labels, "counts": counts, "stable": V.DEPENDENT not in counts}
 
 
+def validate_expected(doc, bh):
+    """An expected-digest document must be the one expected_digests.py writes, for THIS host and platform, with provenance for every digest and an explicit 'blocks' split.
+    Anything else (including a bare mapping) is refused, never half-used."""
+    def bad(why):
+        raise Refused("malformed expected-digest document: %s" % why)
+    if not isinstance(doc, dict) or doc.get("schema") != ED.SCHEMA:
+        bad("schema is not %s" % ED.SCHEMA)
+    for k in ("host", "platform"):
+        if not ED.valid_meta(doc.get(k)):
+            bad("%s is missing or invalid" % k)
+        if doc[k] != bh[k]:
+            raise Refused("expected-digest file is for %s %r, the caches are %r" % (k, doc[k], bh[k]))
+    dg, pv = doc.get("digests"), doc.get("provenance")
+    if not isinstance(dg, dict) or not isinstance(pv, dict) or not isinstance(doc.get("not_comparable"), list):
+        bad("digests, provenance and not_comparable are required")
+    if set(dg) != set(pv):
+        bad("digests and provenance name different scorers")
+    for n, d in dg.items():
+        p = pv[n]
+        if not isinstance(n, str) or not ED.valid_digest(d):
+            bad("%r has no valid 16-hex digest" % (n,))
+        if not isinstance(p, dict) or p.get("baseline_split") != V.SPLIT:
+            bad("%s: baseline split is not explicitly %r" % (n, V.SPLIT))
+        if p.get("host") != doc["host"] or p.get("platform") != doc["platform"]:
+            bad("%s: provenance host or platform differs from the document" % n)
+        if p.get("experiment") not in ("e0b", "e1", "e2", "e3") or not ED.valid_meta(p.get("source_file")) or not ED.valid_meta(p.get("json_path")) \
+                or not (isinstance(p.get("source_sha256"), str) and len(p["source_sha256"]) == 64):
+            bad("%s: provenance is incomplete" % n)
+
+
 def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, seed_families=None):
     """-> result dict (no I/O). bh/eh: cache headers, bw/ew: windows. factories: list of (label, constructor); seed_families: list of (family, [(seed, label, constructor)]).
     Both default to the real scorers only when `factories` is None (tests pass their own)."""
@@ -151,6 +182,8 @@ def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, see
         RE._check_pair(bh, eh)
     except RC.CacheError as e:
         raise Refused(str(e))
+    if expect is not None:
+        validate_expected(expect, bh)                       # before any scorer runs
     if factories is None:
         factories = SC.default_factories(model)
         seed_families = SC.default_seed_families() if seed_families is None else seed_families
@@ -167,11 +200,8 @@ def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, see
     res["constants"]["BUDGETS"] = list(V.BUDGETS)
     res["constants"]["FOREST_SEEDS"], res["constants"]["SNN_SEEDS"] = list(V.FOREST_SEEDS), list(V.SNN_SEEDS)
     prov = None
-    if isinstance(expect, dict) and expect.get("schema") == "ghost.m42.expected.v1":          # document made by expected_digests.py
-        for k in ("host", "platform"):
-            if expect.get(k) is not None and expect.get(k) != bh[k]:
-                raise Refused("expected-digest file is for %s %r, the caches are %r" % (k, expect.get(k), bh[k]))
-        prov, expect = expect.get("provenance"), expect.get("digests", {})
+    if expect is not None:
+        prov, expect = expect["provenance"], expect["digests"]
     exp = {"provided": expect is not None, "mismatch": [], "checked": [], "provenance": prov}
     if expect is not None:
         for n, want in expect.items():
@@ -275,7 +305,7 @@ def render(res):
                                                                       c["auroc_diff"]["ci"], c["passes"]))
         for lname, lv in c["levels"].items():
             cb, sg = lv["combination"], lv["single"]
-            L.append("    %s limit %s/endpoint-day: combination %s | single (same calibration rule) %s | single matched to the combination's realized rate %s" % (
+            L.append("    %s limit %s/endpoint-day: combination %s | single (same calibration rule) %s | DESCRIPTIVE sensitivity (single tuned on evaluation benign windows; not used by the gate) %s" % (
                 lname, lv["limit"], _pt(cb["at_calibration_limit"]), _pt(sg["at_calibration_limit"]), _pt(sg.get("at_combination_realized_rate"))))
         L.append("    failed criteria: %s" % [k for k, v in c["criteria"].items() if not v])
     f = res["features"]
@@ -360,8 +390,12 @@ def main(argv=None):
         return 3
     expect = None
     if a.expect:
-        with open(a.expect, encoding="utf-8") as fh:
-            expect = json.load(fh)
+        try:
+            with open(a.expect, encoding="utf-8") as fh:
+                expect = json.load(fh)
+        except (OSError, ValueError) as e:
+            print("refused: expected-digest file unreadable or not JSON: %s" % e, file=sys.stderr)
+            return 6
     try:
         res = build(a.base_cache, a.eval_cache, a.host, a.model, expect)
     except (Refused, RC.CacheError) as e:

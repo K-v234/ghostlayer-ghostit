@@ -38,6 +38,6 @@ DEFINITIONS = {
     "co_alert": "both scorers strictly above their own calibration threshold in the same window",
     "ratio": "observed co-alert windows / (alerts_A * alerts_B / scored benign windows)",
     "seed_ensemble": "per-window mean over ALL seeds of a seeded scorer (NaN if any seed is NaN for that window); built only if every seed ran",
-    "matched_levels": "the combination and the strongest single scorer are compared at the two D-C limits (page-grade and review queue) with the same threshold rule at each",
+    "matched_levels": "the combination and the strongest single scorer are compared at the two D-C limits (page-grade and review queue) with the same calibration-only threshold rule at each; the evaluation-side matched single is a descriptive sensitivity only",
     "combination_score": "min over scorers of the calibration-ECDF of the window's neighbourhood maximum (same, previous or next consecutive window); no score is summed",
 }

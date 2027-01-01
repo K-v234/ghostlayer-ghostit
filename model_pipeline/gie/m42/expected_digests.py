@@ -24,12 +24,31 @@ def _load(path):
         return json.load(fh)
 
 
+HEX16 = set("0123456789abcdef")
+
+
+def valid_meta(x):
+    return isinstance(x, str) and bool(x.strip())
+
+
+def valid_digest(x):
+    return isinstance(x, str) and len(x) == 16 and set(x) <= HEX16
+
+
+def _split_of(doc, row_split):
+    """The split the recorded run used: the result's own `baseline_split`, else the report's provenance. None when the report does not say."""
+    if row_split is not None:
+        return row_split
+    prov = doc.get("provenance")
+    return prov.get("baseline_split") if isinstance(prov, dict) else None
+
+
 def _e_results(doc, expect_exp):
     """E1 / E2 / E0b report: results[i].candidate.name and results[i].score_digest (and baseline_split)."""
     if doc.get("experiment") != expect_exp:
         raise ValueError("experiment is %r, not %r" % (doc.get("experiment"), expect_exp))
     for i, r in enumerate(doc.get("results", [])):
-        yield r["candidate"]["name"], r["score_digest"], r.get("baseline_split"), "results[%d].score_digest" % i
+        yield r["candidate"]["name"], r["score_digest"], _split_of(doc, r.get("baseline_split")), "results[%d].score_digest" % i
 
 
 def _e3(doc):
@@ -39,9 +58,9 @@ def _e3(doc):
         if v != "snn":
             continue                                   # the memory ablations are not m42 scorers
         for j, ps in enumerate(body["per_seed"]):
-            yield "e3_snn_seed%d" % ps["seed"], ps["digest"], None, "variants.snn.per_seed[%d].digest" % j
+            yield "e3_snn_seed%d" % ps["seed"], ps["digest"], _split_of(doc, None), "variants.snn.per_seed[%d].digest" % j
     for b, body in doc.get("baselines", {}).items():
-        yield "e3_" + b, body["digest"], None, "baselines.%s.digest" % b
+        yield "e3_" + b, body["digest"], _split_of(doc, None), "baselines.%s.digest" % b
 
 
 def extract(paths):
@@ -52,15 +71,23 @@ def extract(paths):
         if not path:
             continue
         doc = _load(path)
-        hosts.add(doc.get("host"))
-        platforms.add(doc.get("platform"))
+        meta_ok = valid_meta(doc.get("host")) and valid_meta(doc.get("platform"))
+        if meta_ok:
+            hosts.add(doc["host"])
+            platforms.add(doc["platform"])
         rows = _e3(doc) if exp == "e3" else _e_results(doc, exp)
         sha = RC.file_sha256(path)
         for label, digest, split, where in rows:
             rec = {"source_file": os.path.basename(path), "source_sha256": sha, "json_path": where, "experiment": exp, "host": doc.get("host"), "platform": doc.get("platform"),
                    "baseline_split": split}
-            if split is not None and split != V.SPLIT:
-                not_comparable.append({"scorer": label, **rec, "reason": "baseline split %r is not %r" % (split, V.SPLIT)})
+            if not meta_ok:
+                not_comparable.append({"scorer": label, **rec, "reason": "host or platform missing or invalid in the report: NOT VERIFIED"})
+                continue
+            if split != V.SPLIT:
+                not_comparable.append({"scorer": label, **rec, "reason": "baseline split is %r, not the explicitly recorded %r: NOT VERIFIED" % (split, V.SPLIT)})
+                continue
+            if not valid_digest(digest):
+                not_comparable.append({"scorer": label, **rec, "reason": "recorded digest is not 16 hex characters: NOT VERIFIED"})
                 continue
             if label in digests and digests[label] != digest:
                 raise ValueError("two recorded reports give different digests for %s" % label)

@@ -26,8 +26,8 @@ def e_doc(exp, names, split="blocks", host=HOST, platform="linux", digest="%016x
             "results": [{"candidate": {"name": n}, "score_digest": digest % (i + 1), "baseline_split": split} for i, n in enumerate(names)]}
 
 
-def e3_doc(host=HOST, platform="linux"):
-    return {"experiment": "e3", "host": host, "platform": platform,
+def e3_doc(host=HOST, platform="linux", split="blocks"):
+    return {"experiment": "e3", "host": host, "platform": platform, "provenance": ({"baseline_split": split} if split else {}),
             "variants": {"snn": {"per_seed": [{"seed": 7, "digest": "a" * 16}, {"seed": 11, "digest": "b" * 16}]}, "zero_rec": {"per_seed": [{"seed": 7, "digest": "c" * 16}]}},
             "baselines": {"mahalanobis": {"digest": "d" * 16}, "ewma_mahalanobis": {"digest": "e" * 16}}}
 
@@ -62,6 +62,50 @@ class Extract(unittest.TestCase):
         self.assertEqual(d["digests"], {})
         self.assertEqual(d["not_comparable"][0]["scorer"], "e2_isolation_forest_v5_seed42")
         self.assertIn("halves", d["not_comparable"][0]["reason"])
+
+    def test_missing_or_invalid_host_or_platform_is_not_verified(self):
+        for k, v in (("host", None), ("host", ""), ("platform", None), ("platform", 7)):
+            doc = e_doc("e1", ["x"])
+            doc[k] = v
+            p = report(self.tmp, "m_%s_%s.json" % (k, v), doc)
+            d = ED.extract({"e1": p})
+            self.assertEqual(d["digests"], {}, (k, v))
+            self.assertIn("NOT VERIFIED", d["not_comparable"][0]["reason"])
+        doc = e_doc("e1", ["x"])
+        del doc["host"]
+        d = ED.extract({"e1": report(self.tmp, "nohost.json", doc)})
+        self.assertEqual(d["digests"], {})
+        self.assertIsNone(d["host"])
+
+    def test_a_missing_or_unstated_split_is_not_verified(self):
+        doc = e_doc("e1", ["x"])
+        del doc["results"][0]["baseline_split"]
+        d = ED.extract({"e1": report(self.tmp, "nosplit.json", doc)})          # no split anywhere in the report
+        self.assertEqual(d["digests"], {})
+        self.assertIn("NOT VERIFIED", d["not_comparable"][0]["reason"])
+        doc["provenance"] = {"baseline_split": "blocks"}                       # the report's provenance states it: accepted
+        d = ED.extract({"e1": report(self.tmp, "provsplit.json", doc)})
+        self.assertEqual(list(d["digests"]), ["x"])
+        self.assertEqual(d["provenance"]["x"]["baseline_split"], "blocks")
+
+    def test_the_e3_split_is_read_from_the_report_not_assumed(self):
+        d = ED.extract({"e3": report(self.tmp, "e3ok.json", e3_doc())})
+        self.assertEqual(len(d["digests"]), 4)
+        self.assertTrue(all(p["baseline_split"] == "blocks" for p in d["provenance"].values()))
+        d = ED.extract({"e3": report(self.tmp, "e3h.json", e3_doc(split="halves"))})
+        self.assertEqual(d["digests"], {})
+        self.assertEqual(len(d["not_comparable"]), 4)
+        self.assertIn("halves", d["not_comparable"][0]["reason"])
+        d = ED.extract({"e3": report(self.tmp, "e3n.json", e3_doc(split=None))})   # report does not state its split
+        self.assertEqual(d["digests"], {})
+        self.assertEqual(len(d["not_comparable"]), 4)
+
+    def test_an_invalid_recorded_digest_is_not_verified(self):
+        doc = e_doc("e1", ["x"])
+        doc["results"][0]["score_digest"] = "12345"
+        d = ED.extract({"e1": report(self.tmp, "baddigest.json", doc)})
+        self.assertEqual(d["digests"], {})
+        self.assertIn("16 hex", d["not_comparable"][0]["reason"])
 
     def test_wrong_experiment_mixed_host_or_conflicting_digest_is_refused(self):
         p1 = report(self.tmp, "a.json", e_doc("e1", ["x"]))
@@ -118,7 +162,9 @@ class UseInRun(unittest.TestCase):
             return R.build(self.b, self.e, HOST, None, expect=expect, factories=f, B=30)
 
     def doc(self, digests, **kw):
-        return dict({"schema": ED.SCHEMA, "host": HOST, "platform": "linux", "digests": digests, "provenance": {k: {"source_file": "r.json"} for k in digests}, "not_comparable": []}, **kw)
+        d = X.expected_doc(digests, HOST, "linux")
+        d.update(kw)
+        return d
 
     def test_partial_expectation_reports_verified_and_not_verified_separately(self):
         r0 = self.build(None)
@@ -142,11 +188,71 @@ class UseInRun(unittest.TestCase):
         with self.assertRaises(R.Refused):
             self.build(self.doc({"A": "0" * 16}, host="other"))
 
-    def test_plain_mapping_is_still_accepted(self):
+    def test_a_self_consistent_document_for_another_host_or_platform_is_refused(self):
         r0 = self.build(None)
-        r = self.build(dict(r0["scorer_digests"]))
-        self.assertEqual(sorted(r["expect"]["checked"]), ["A", "B"])
-        self.assertEqual(r["expect"]["not_verified"], [])
+        for host, platform in (("other-host", "linux"), (HOST, "windows")):
+            d = X.expected_doc({"A": r0["scorer_digests"]["A"]}, host, platform)      # provenance agrees with the document, but not with the caches
+            with self.assertRaises(R.Refused) as cm:
+                self.build(d)
+            self.assertIn("caches", str(cm.exception))
+
+    def test_a_bare_mapping_or_wrong_schema_is_refused(self):
+        r0 = self.build(None)
+        for bad in (dict(r0["scorer_digests"]), self.doc({"A": "0" * 16}, schema="other"), [], "x"):
+            with self.assertRaises(R.Refused):
+                self.build(bad)
+
+    def test_missing_or_invalid_host_or_platform_is_refused(self):
+        for k in ("host", "platform"):
+            for v in (None, "", 5):
+                with self.assertRaises(R.Refused):
+                    self.build(self.doc({"A": "0" * 16}, **{k: v}))
+            d = self.doc({"A": "0" * 16})
+            del d[k]
+            with self.assertRaises(R.Refused):
+                self.build(d)
+
+    def test_malformed_digests_or_provenance_are_refused(self):
+        base = lambda: self.doc({"A": "0" * 16})                              # noqa: E731
+        cases = []
+        d = base(); d["digests"]["A"] = "xyz"; cases.append(d)                 # not 16 hex
+        d = base(); d["digests"]["A"] = "0" * 15; cases.append(d)
+        d = base(); d["digests"]["A"] = "G" * 16; cases.append(d)
+        d = base(); d["provenance"] = {}; cases.append(d)                      # digest without provenance
+        d = base(); d["provenance"]["Z"] = dict(d["provenance"]["A"]); cases.append(d)   # provenance without digest
+        d = base(); d["provenance"]["A"]["baseline_split"] = "halves"; cases.append(d)
+        d = base(); del d["provenance"]["A"]["baseline_split"]; cases.append(d)
+        d = base(); d["provenance"]["A"]["host"] = "other"; cases.append(d)
+        d = base(); d["provenance"]["A"]["platform"] = "windows"; cases.append(d)
+        d = base(); d["provenance"]["A"]["experiment"] = "e9"; cases.append(d)
+        d = base(); d["provenance"]["A"]["source_sha256"] = "abc"; cases.append(d)
+        d = base(); del d["provenance"]["A"]["source_file"]; cases.append(d)
+        d = base(); del d["provenance"]["A"]["json_path"]; cases.append(d)
+        d = base(); d["provenance"]["A"] = "text"; cases.append(d)
+        d = base(); del d["not_comparable"]; cases.append(d)
+        d = base(); d["digests"] = []; cases.append(d)
+        for i, c in enumerate(cases):
+            with self.subTest(i=i), self.assertRaises(R.Refused):
+                self.build(c)
+
+    def test_a_malformed_document_is_refused_before_any_scorer_runs(self):
+        called = []
+        f = [("A", lambda: called.append(1) or X.SynScorer("A", "A"))]
+        with mock.patch("sys.stderr"), self.assertRaises(R.Refused):
+            R.build(self.b, self.e, HOST, None, expect=self.doc({"A": "nope"}), factories=f, B=30)
+        self.assertEqual(called, [])
+
+    def test_cli_refuses_a_non_json_or_malformed_expect_file_with_exit_6(self):
+        bad = os.path.join(self.tmp, "bad.json")
+        open(bad, "w").write("not json")
+        mal = os.path.join(self.tmp, "mal.json")
+        json.dump({"A": "0" * 16}, open(mal, "w"))
+        for i, ex in enumerate((bad, mal, os.path.join(self.tmp, "none.json"))):
+            args = ["--host", HOST, "--base-cache", self.b, "--eval-cache", self.e, "--out", os.path.join(self.tmp, "o%d" % i), "--expect", ex]
+            with mock.patch.object(R.SC, "default_factories", lambda m: [(k, (lambda k=k: X.SynScorer(k, k))) for k in "AB"]), \
+                    mock.patch.object(R.SC, "default_seed_families", lambda: []), mock.patch.object(R.V, "RESAMPLES", 30), mock.patch("builtins.print"), mock.patch("sys.stderr"):
+                self.assertEqual(R.main(args), 6, ex)
+            self.assertFalse(os.path.exists(os.path.join(self.tmp, "o%d.json" % i)))
 
 
 if __name__ == "__main__":

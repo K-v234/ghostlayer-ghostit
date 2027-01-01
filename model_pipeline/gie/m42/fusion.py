@@ -74,26 +74,38 @@ def _starts(flagged_ws, flagged_run=None):
     return 1 + int(brk.sum())
 
 
-def _cal_rate(scores, ws_sorted_idx, ws, thr, span):
-    s = np.asarray(scores, dtype=float)[ws_sorted_idx]
-    w = ws[ws_sorted_idx]
+def _cal_index(data):
+    """Calibration windows sorted by (run, start), cached on the data object: -> (order, run codes, starts). Incidents never merge across distinct runs
+    (same rule as family_eval.incidents and the evaluation-side counting)."""
+    c = vars(data).get("_cal_cache")
+    if c is None:
+        rid = [str(w.get("run_id")) for w in data.cal]
+        code = {r: i for i, r in enumerate(sorted(set(rid)))}
+        runs = np.array([code[r] for r in rid], dtype=np.int64)
+        ws = np.array([w["ws"] for w in data.cal], dtype=float)
+        order = np.lexsort((ws, runs))
+        c = data._cal_cache = (order, runs[order], ws[order])
+    return c
+
+
+def _cal_rate(scores, data, thr, span):
+    order, runs, ws = _cal_index(data)
+    s = np.asarray(scores, dtype=float)[order]
     fl = np.isfinite(s) & (s > thr)
-    return _starts(w[fl]) * DAY_S / span if span else None
+    return _starts(ws[fl], runs[fl]) * DAY_S / span if span else None
 
 
 def threshold_for_rate(cal_s, data, limit):
     """Matching rule, step 1 (no evaluation label is used): the MOST PERMISSIVE threshold (alert strictly above it) whose benign CALIBRATION incidents per day are at most
     `limit`. -> (threshold, calibration incidents/day, resolvable). Not resolvable means `limit` is below one incident per calibration span: the threshold then raises no
     calibration incident at all and the matching is only nominal."""
-    ws = np.array([w["ws"] for w in data.cal], dtype=float)
-    order = np.argsort(ws, kind="stable")
     cs = np.asarray(cal_s, dtype=float)
     vals = sorted({float(x) for x in cs if np.isfinite(x)})
     if not vals or not data.cal_span:
         return None, None, False
     resolvable = limit >= DAY_S / data.cal_span
     for t in [vals[0] - 1.0] + vals:                      # ascending: the first acceptable threshold is the most permissive
-        r = _cal_rate(cs, order, ws, t, data.cal_span)
+        r = _cal_rate(cs, data, t, data.cal_span)
         if r <= limit + 1e-12:
             return t, r, resolvable
     return None, None, resolvable
@@ -152,37 +164,46 @@ def matched(cal_s, ev_s, data, limit, comb_rate=None):
     return out
 
 
+def _no_regression(cp, ref):
+    if cp is None:
+        return False
+    ok = True
+    if ref is not None:
+        for fam, k in ref["by_behaviour_detected"].items():
+            ok &= cp["by_behaviour_detected"].get(fam, 0) >= k
+    return bool(ok)
+
+
 def gate(single_name, a, b, data, cal_scores, ev_scores, B=V.RESAMPLES, seed=V.SEED):
-    """Combination of scorers a and b against the strongest eligible single scorer, compared at MATCHED false-incident levels. The levels are the two owner-approved D-C
-    limits: page-grade (V.PAGE_BUDGET) and review queue (V.QUEUE_BUDGET) incidents per endpoint-day. At EACH level both the combination and the single scorer get a threshold
-    by the same rule (threshold_for_rate, calibration only); the combination must keep its realized benign evaluation incidents/day within the level's limit; and the
-    single scorer is also re-evaluated at the threshold that matches the combination's realized rate (threshold_for_realized_rate) so recall is compared at equal false-incident
-    rate. Pass needs ALL of: AUROC gain >= V.MIN_GAIN with the paired interval above 0, and for both levels: within the limit, run recall not below the calibration-matched
-    single, recall not below the realized-rate-matched single, and no attack family detecting fewer runs than the single at either match. A single with no usable threshold
-    counts as 0 runs. Nothing is relaxed; failure of any criterion is a failure of the gate."""
+    """Combination of scorers a and b against the strongest eligible single scorer at the two owner-approved D-C limits: page-grade (V.PAGE_BUDGET) and review queue
+    (V.QUEUE_BUDGET) incidents per endpoint-day. PRIMARY gate: at EACH level both the combination and the single scorer get a threshold by the same calibration-only rule
+    (threshold_for_rate); no evaluation window selects any threshold. Pass needs ALL of: AUROC gain >= V.MIN_GAIN with the paired interval above 0, and for both levels:
+    the combination's realized benign evaluation incidents/day within the limit, run recall not below the calibration-matched single, and no attack family detecting fewer runs.
+    A single with no usable threshold counts as 0 runs. SENSITIVITY (descriptive, not in `criteria`/`passes`): the single scorer re-evaluated at the threshold that matches
+    the combination's realized rate, which uses evaluation benign windows and can only favour the single scorer."""
     ws_ev = [w["ws"] for w in data.ev]
     ws_cal = [w["ws"] for w in data.cal]
     c_cal, c_ev = combined(cal_scores[a], cal_scores[b], ev_scores[a], ev_scores[b], ws_ev, ws_cal)
     diff = S.paired_auroc_diff(c_ev, ev_scores[single_name], data.y, data.groups, B, seed)
     crit = {"gain_at_least": bool(diff["point"] is not None and diff["point"] >= V.MIN_GAIN),
             "gain_interval_above_zero": bool(diff["ci"] is not None and diff["ci"][0] > 0)}
-    lv = {}
+    lv, sens = {}, {}
     for lname, limit in levels():
         comb = matched(c_cal, c_ev, data, limit)
         cp = comb["at_calibration_limit"]
         sing = matched(cal_scores[single_name], ev_scores[single_name], data, limit, None if cp is None else cp["incidents_per_day"])
         sc, sr = sing["at_calibration_limit"], sing.get("at_combination_realized_rate")
         crit["%s_combination_within_limit" % lname] = bool(cp is not None and cp["incidents_per_day"] is not None and cp["incidents_per_day"] <= limit)
-        for tag, ref in (("calibration_matched", sc), ("realized_matched", sr)):
-            base = ref["runs_detected"] if ref else 0
-            crit["%s_recall_not_below_single_%s" % (lname, tag)] = bool(cp is not None and cp["runs_detected"] >= base)
-            fam_ok = cp is not None
-            if cp is not None and ref is not None:
-                for fam, k in ref["by_behaviour_detected"].items():
-                    fam_ok &= cp["by_behaviour_detected"].get(fam, 0) >= k
-            crit["%s_no_family_regression_%s" % (lname, tag)] = bool(fam_ok)
+        base = sc["runs_detected"] if sc else 0
+        crit["%s_recall_not_below_single_calibration_matched" % lname] = bool(cp is not None and cp["runs_detected"] >= base)
+        crit["%s_no_family_regression_calibration_matched" % lname] = _no_regression(cp, sc)
+        # DESCRIPTIVE sensitivity (uses evaluation benign windows to choose the single scorer's threshold): reported, never part of `criteria` or `passes`
+        brs = sr["runs_detected"] if sr else 0
+        sens[lname] = {"single_at_combination_realized_rate": sr,
+                       "recall_not_below": bool(cp is not None and cp["runs_detected"] >= brs), "no_family_regression": _no_regression(cp, sr),
+                       "note": "DESCRIPTIVE SENSITIVITY ONLY: the single scorer's threshold is tuned on evaluation benign windows; not used for the primary gate"}
         lv[lname] = {"limit": limit, "combination": comb, "single": sing}
     return {"pair": [a, b], "single": single_name, "auroc_diff": diff, "levels": lv, "combined_budgets": budget_row(c_cal, c_ev, data),
             "single_budgets": budget_row(cal_scores[single_name], ev_scores[single_name], data),
-            "criteria": crit, "passes": all(crit.values()),
+            "criteria": crit, "passes": all(crit.values()), "sensitivity_eval_matched": sens,
             "note": "dev windows: benign incidents/day are extrapolated from heavy back-to-back workloads and overstate a real day; a pass is a gate to further study, not a promotion"}
