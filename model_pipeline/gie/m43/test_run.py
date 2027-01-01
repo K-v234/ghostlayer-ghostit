@@ -57,7 +57,7 @@ class Run(unittest.TestCase):
     def test_two_runs_reproduce(self):
         a, b = R.run(HOST, self.ev), R.run(HOST, self.ev)
         self.assertEqual(R.compare(a, b), {"same_input": True, "same_digest": True, "same_states": True, "same_code_sha": True, "same_mapping_version": True,
-                                           "both_worktrees_clean": True, "reproducible": True})
+                                           "both_worktrees_clean": True, "same_host": True, "reproducible": True})
 
     def test_two_different_input_files_with_identical_results_are_not_a_reproduction(self):
         twin = os.path.join(self.d, "twin.jsonl")
@@ -142,6 +142,36 @@ class Run(unittest.TestCase):
         with mock.patch.object(V, "MAPPING_VERSION", ""):
             e1, e2 = R.run(HOST, self.ev), R.run(HOST, self.ev)
         self.assertFalse(R.compare(e1, e2)["reproducible"])
+
+    def test_a_different_host_is_not_a_reproduction(self):
+        a = R.run(HOST, self.ev)
+        b = dict(a, host="other-host")
+        c = R.compare(a, b)
+        self.assertTrue(c["same_input"] and c["same_digest"] and c["same_states"] and c["same_code_sha"] and c["same_mapping_version"] and c["both_worktrees_clean"])
+        self.assertFalse(c["same_host"])
+        self.assertFalse(c["reproducible"])
+        self.assertTrue(R.compare(a, dict(a))["same_host"])
+
+    def test_a_missing_empty_or_non_string_host_is_not_a_reproduction(self):
+        a = R.run(HOST, self.ev)
+        for bad in ("", None, 0, ["vm-test"]):
+            x, y = dict(a, host=bad), dict(a, host=bad)
+            c = R.compare(x, y)
+            self.assertFalse(c["same_host"], repr(bad))
+            self.assertFalse(c["reproducible"], repr(bad))
+        z = dict(a)
+        del z["host"]
+        self.assertFalse(R.compare(z, dict(z))["same_host"])
+        self.assertFalse(R.compare(a, z)["reproducible"])
+        self.assertFalse(R.compare(z, a)["reproducible"])
+
+    def test_a_different_host_through_the_cli_exits_4(self):
+        other = os.path.join(self.d, "h.jsonl")
+        write_events(other, corpus() + [dict(e, host="other-host", machine_id="other-host") for e in FX.stream_basic()])
+        with mock.patch("sys.stdout"):
+            R.main(["--host", HOST, "--events", other, "--out", os.path.join(self.d, "h1")])
+            R.main(["--host", "other-host", "--events", other, "--out", os.path.join(self.d, "h2")])
+            self.assertEqual(R.main(["--compare", os.path.join(self.d, "h1.json"), os.path.join(self.d, "h2.json")]), 4)
 
     def test_a_different_digest_or_states_is_not_a_reproduction(self):
         a = R.run(HOST, self.ev)

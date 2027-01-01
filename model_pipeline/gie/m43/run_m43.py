@@ -181,7 +181,7 @@ def render(r):
 
 def compare(a, b):
     """Reproducibility needs ALL of: the same input SHA-256, the same result digest, the same candidate states, the same code SHA (recorded and non-empty), the same non-empty
-    mapping version, and a clean git working tree in BOTH runs (a commit SHA says nothing about uncommitted edits). Identical computed results from two different input files, or from two different code states, are NOT a reproduction."""
+    mapping version, a clean git working tree in BOTH runs (a commit SHA says nothing about uncommitted edits), and the same non-empty host selector (a different host is a different event stream). Identical computed results from two different input files, or from two different code states, are NOT a reproduction."""
     sa = {n: c["state"] for n, c in a["candidates"].items()}
     sb = {n: c["state"] for n, c in b["candidates"].items()}
     same_in = a["input"].get("sha256") is not None and a["input"].get("sha256") == b["input"].get("sha256")
@@ -190,8 +190,10 @@ def compare(a, b):
     same_code = bool(a.get("code_sha")) and a.get("code_sha") == b.get("code_sha")
     same_map = bool(a.get("mapping_version")) and a.get("mapping_version") == b.get("mapping_version")
     clean = a.get("clean_worktree") is True and b.get("clean_worktree") is True
+    same_host = isinstance(a.get("host"), str) and bool(a.get("host")) and a.get("host") == b.get("host")
     return {"same_input": same_in, "same_digest": same_digest, "same_states": same_states, "same_code_sha": same_code, "same_mapping_version": same_map,
-            "both_worktrees_clean": clean, "reproducible": same_in and same_digest and same_states and same_code and same_map and clean}
+            "both_worktrees_clean": clean, "same_host": same_host,
+            "reproducible": same_in and same_digest and same_states and same_code and same_map and clean and same_host}
 
 
 def main(argv=None):
