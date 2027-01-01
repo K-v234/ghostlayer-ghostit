@@ -116,7 +116,8 @@ class Isolation(unittest.TestCase):
     def test_no_live_module_imports_telemetry(self):
         hits = []
         for dp, dn, fs in os.walk(ROOT):
-            dn[:] = [d for d in dn if d not in (".git", "node_modules", "telemetry", "target", "vendor")]
+            # evidence/ is the only other offline package allowed to import telemetry (its own test proves nothing live imports it)
+            dn[:] = [d for d in dn if d not in (".git", "node_modules", "telemetry", "evidence", "target", "vendor")]
             for f in fs:
                 if f.endswith(".py"):
                     p = os.path.join(dp, f)
