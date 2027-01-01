@@ -171,6 +171,23 @@ MUTANTS = [
     ("fusion.py", "ws_ev, ws_cal, run_ev, run_cal)", "ws_ev, ws_cal, None, None)", "the gate does not pass run ids"),
     ("fusion.py", "ws_ev, ws_cal, run_ev, run_cal)", "ws_ev, ws_cal, run_cal, run_ev)", "the gate swaps calibration and evaluation run ids"),
     ("fusion.py", "    if len(runs) != len(ws) or len(u) != len(ws):", "    if False:", "length mismatch accepted"),
+    # post-hoc saturation amendment M4.2-A1
+    ("stats.py", "return max(a, b) >= Fraction(str(V.SATURATION_SHARE)) * n", "return max(a, b) > Fraction(str(V.SATURATION_SHARE)) * n", "saturation boundary made strict"),
+    ("stats.py", "return max(a, b) >= Fraction(str(V.SATURATION_SHARE)) * n", "return min(a, b) >= Fraction(str(V.SATURATION_SHARE)) * n", "saturation needs both scorers instead of either"),
+    ("stats.py", "return max(a, b) >= Fraction(str(V.SATURATION_SHARE)) * n", "return max(a, b) >= Fraction(str(V.SATURATION_SHARE)) * (n + 1)", "saturation denominator off by one"),
+    ("stats.py", "    if not n or a is None or b is None:\n        return False\n    return max(a, b)", "    if a is None or b is None:\n        return False\n    return max(a, b)", "an empty sample counts as saturated"),
+    ("stats.py", "    if amended and is_saturated(co):\n        return V.UNINFORMATIVE", "    if is_saturated(co):\n        return V.UNINFORMATIVE", "the original label is no longer reproducible"),
+    ("stats.py", "    if amended and is_saturated(co):\n        return V.UNINFORMATIVE", "    if amended and is_saturated(co):\n        return V.INCONCLUSIVE", "a saturated row is INCONCLUSIVE instead of UNINFORMATIVE"),
+    ("stats.py", "    if amended and is_saturated(co):\n        return V.UNINFORMATIVE", "    if False:\n        return V.UNINFORMATIVE", "the saturation rule is switched off"),
+    ("stats.py", " and co[\"ci\"] is not None and l != V.UNINFORMATIVE]", " and co[\"ci\"] is not None]", "uninformative rows count toward independence"),
+    ("pairs.py", "per_orig[str(n)] = (co, S.label_budget(rho, co, amended=False))", "per_orig[str(n)] = (co, S.label_budget(rho, co))", "the original label is computed with the amendment"),
+    ("pairs.py", "\"label_changed_by_amendment\": label != label_original", "\"label_changed_by_amendment\": True", "every pair is reported as changed"),
+    ("pairs.py", "f = flags(fl, th[n][\"threshold\"])[ben]", "f = flags(fl, th[n][\"threshold\"])", "attack windows enter the flagged table"),
+    ("pairs.py", "\"saturated\": S.is_saturated({\"n\": tot, \"alerts_a\": k, \"alerts_b\": 0})", "\"saturated\": False", "the flagged table never marks saturation"),
+    ("pairs.py", "\"saturated\": S.is_saturated(c),", "\"saturated\": False,", "a pair row never marks saturation"),
+    ("run_m42.py", "res[\"flagged_benign\"] = P.flagged_table(names, data, cal, ev)", "res[\"flagged_benign\"] = P.flagged_table(eligible, data, cal, ev)", "the flagged table omits ineligible scorers"),
+    ("run_m42.py", "for p in res[\"pairs\"] if p[\"label_changed_by_amendment\"]]", "for p in res[\"pairs\"] if True]", "unchanged pairs listed as changed by the amendment"),
+    ("vocab.py", "SATURATION_SHARE = 0.95 ", "SATURATION_SHARE = 0.99 ", "saturation share changed"),
 ]
 
 

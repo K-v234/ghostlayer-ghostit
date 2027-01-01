@@ -651,5 +651,152 @@ class Features(unittest.TestCase):
         self.assertGreater(flagged[(names[0], names[4])]["windows_excluded_missing"], 0) if (names[0], names[4]) in flagged else None
 
 
+class Mute(list):
+    """Marks a calibration score list whose threshold at chosen budgets is removed (the scorer then flags nothing there)."""
+
+
+class Sat(list):
+    """Marks a calibration score list whose thresholds the test below replaces (so the scorer flags every window at chosen budgets)."""
+
+
+class SaturationAmendment(unittest.TestCase):
+    """Post-hoc amendment M4.2-A1 on SYNTHETIC data: the row labels, the pair label, the original label beside it and the flagged table."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base, cls.ev, cls.data, sc = setup(n_base=3000, ben_blocks=120, ben_len=50, attack_runs=40)
+        cls.cal = {k: sc(k)["cal"] for k in "ABC"}
+        cls.evs = {k: sc(k)["ev"] for k in "ABC"}
+        cls.real_thresholds = staticmethod(P.thresholds)
+
+    def run_pair(self, saturate_at, mute_a_at=()):
+        """Pair A x S where S carries B's scores but flags every window at the budgets in saturate_at; A flags nothing at the budgets in mute_a_at."""
+        cal = {"A": Mute(self.cal["A"]), "S": Sat(self.cal["B"])}
+        evs = {"A": self.evs["A"], "S": self.evs["B"]}
+        real = self.real_thresholds
+
+        def fake(c, data, budgets=V.BUDGETS):
+            out = real(c, data, budgets)
+            if isinstance(c, Sat):
+                for n in saturate_at:
+                    out[n]["threshold"] = -1e18
+            if isinstance(c, Mute):
+                for n in mute_a_at:
+                    out[n]["threshold"] = None
+            return out
+
+        with mock.patch.object(P, "thresholds", fake):
+            return P.pair_analysis("A", "S", self.data, cal, evs, B=100), P.flagged_table(["A", "S"], self.data, cal, evs)
+
+    def test_no_saturation_changes_nothing(self):
+        p = P.pair_analysis("A", "B", self.data, self.cal, self.evs, B=100)
+        self.assertEqual(p["label"], p["label_original"])
+        self.assertFalse(p["label_changed_by_amendment"])
+        for c in p["co_alert"].values():
+            self.assertFalse(c["saturated"])
+            self.assertEqual(c["label"], c["label_original"])
+            self.assertNotEqual(c["label"], V.UNINFORMATIVE)
+        self.assertEqual(p["label"], V.INDEPENDENT)
+
+    def test_fully_saturated_scorer_cannot_make_a_pair_independent(self):
+        p, _t = self.run_pair(V.BUDGETS)
+        for c in p["co_alert"].values():
+            self.assertTrue(c["saturated"])
+            self.assertEqual(c["label"], V.UNINFORMATIVE)
+            self.assertEqual(c["alerts_b"], c["n"])
+        self.assertEqual(p["co_alert"]["200.0"]["ratio"], 1.0)                     # ratio 1 by construction
+        self.assertEqual(p["co_alert"]["200.0"]["label_original"], V.INDEPENDENT)  # what v1 called it
+        self.assertEqual(p["label_original"], V.INDEPENDENT)
+        self.assertEqual(p["label"], V.INCONCLUSIVE)
+        self.assertTrue(p["label_changed_by_amendment"])
+
+    def test_mixed_saturated_and_informative_rows_keep_independence_from_the_informative_row(self):
+        p, _t = self.run_pair((20.0, 50.0, 100.0))
+        rows = p["co_alert"]
+        self.assertTrue(all(rows[k]["saturated"] for k in ("20.0", "50.0", "100.0")))
+        self.assertFalse(rows["200.0"]["saturated"])
+        self.assertEqual(rows["200.0"]["label"], V.INDEPENDENT)
+        self.assertEqual(rows["100.0"]["label"], V.UNINFORMATIVE)
+        self.assertEqual(p["label"], V.INDEPENDENT)
+        self.assertFalse(p["label_changed_by_amendment"])
+
+    def test_saturation_only_where_the_row_is_saturated(self):
+        p, _t = self.run_pair((200.0,))
+        self.assertTrue(p["co_alert"]["200.0"]["saturated"])
+        for k in ("20.0", "50.0", "100.0"):
+            self.assertFalse(p["co_alert"][k]["saturated"])
+            self.assertNotEqual(p["co_alert"][k]["label"], V.UNINFORMATIVE)
+        self.assertEqual(p["label"], V.INCONCLUSIVE)          # the only defined row was the saturated one
+
+    def test_undefined_rows_stay_undefined_and_are_not_called_saturated(self):
+        p = P.pair_analysis("A", "B", self.data, self.cal, self.evs, B=100)
+        c = p["co_alert"]["20.0"]
+        self.assertEqual(c["status"], "UNDEFINED_LOW_EXPECTED")
+        self.assertFalse(c["saturated"])
+        self.assertIsNone(c["ratio"])
+
+    def test_saturated_and_undefined_row_is_uninformative(self):
+        p, _t = self.run_pair((20.0,), mute_a_at=(20.0,))
+        self.assertEqual(p["co_alert"]["20.0"]["alerts_a"], 0)
+        self.assertEqual(p["co_alert"]["20.0"]["status"], "UNDEFINED_LOW_EXPECTED")   # undefined ratio (low expected) AND saturated
+        self.assertTrue(p["co_alert"]["20.0"]["saturated"])
+        self.assertEqual(p["co_alert"]["20.0"]["label"], V.UNINFORMATIVE)
+
+    def test_dependent_pair_stays_dependent_when_saturated(self):
+        cal = {"A": self.cal["A"], "S": Sat(self.cal["C"])}
+        evs = {"A": self.evs["A"], "S": self.evs["C"]}
+        real = self.real_thresholds
+
+        def fake(c, data, budgets=V.BUDGETS):
+            out = real(c, data, budgets)
+            if isinstance(c, Sat):
+                for n in budgets:
+                    out[n]["threshold"] = -1e18
+            return out
+
+        with mock.patch.object(P, "thresholds", fake):
+            p = P.pair_analysis("A", "S", self.data, cal, evs, B=100)
+        self.assertEqual(p["label_original"], V.DEPENDENT)
+        self.assertEqual(p["label"], V.DEPENDENT)
+        self.assertFalse(p["label_changed_by_amendment"])
+
+    def test_row_records_flagged_fractions(self):
+        p, _t = self.run_pair((200.0,))
+        c = p["co_alert"]["200.0"]
+        self.assertEqual(c["fraction_b"], 1.0)
+        self.assertAlmostEqual(c["fraction_a"], c["alerts_a"] / c["n"])
+        self.assertEqual(c["n"], len(self.data.benign))
+
+    def test_flagged_table_counts_match_an_independent_recount(self):
+        _p, t = self.run_pair((100.0,))
+        self.assertEqual(set(t), {"A", "S"})
+        th = self.real_thresholds(self.cal["A"], self.data)
+        for n in V.BUDGETS:
+            want = int(P.flags(self.evs["A"], th[n]["threshold"])[self.data.benign].sum())
+            got = t["A"][str(n)]
+            self.assertEqual(got["flagged"], want)
+            self.assertEqual(got["benign_windows"], len(self.data.benign))
+            self.assertAlmostEqual(got["fraction"], want / len(self.data.benign))
+            self.assertFalse(got["saturated"])
+        self.assertTrue(t["S"]["100.0"]["saturated"])
+        self.assertEqual(t["S"]["100.0"]["flagged"], len(self.data.benign))
+        self.assertFalse(t["S"]["50.0"]["saturated"])
+
+    def test_flagged_table_counts_benign_windows_only(self):
+        _p, t = self.run_pair((100.0,))
+        n_all = len(self.data.ev)
+        self.assertLess(len(self.data.benign), n_all)
+        self.assertEqual(t["S"]["100.0"]["benign_windows"], len(self.data.benign))       # attack windows are not in the denominator
+        self.assertEqual(t["S"]["100.0"]["flagged"], len(self.data.benign))
+
+    def test_flagged_table_handles_a_scorer_with_no_threshold(self):
+        cal = {"K": [0.0] * len(self.cal["A"])}
+        with mock.patch.object(P, "thresholds", lambda c, d, budgets=V.BUDGETS: {n: {"threshold": None, "calibration_alerts_per_day": 0.0} for n in budgets}):
+            t = P.flagged_table(["K"], self.data, cal, {"K": [0.0] * len(self.data.ev)})
+        for c in t["K"].values():
+            self.assertEqual(c["flagged"], 0)
+            self.assertFalse(c["saturated"])
+
+
 if __name__ == "__main__":
     unittest.main()

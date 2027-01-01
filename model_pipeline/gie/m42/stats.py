@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from fractions import Fraction
 
 import numpy as np
 
@@ -143,8 +144,20 @@ def boot_coalert(fa, fb, groups, B=V.RESAMPLES, seed=V.SEED):
     return out
 
 
-def label_budget(rho, co):
-    """Per-budget label from the |rho| result and the co-alert result. An undefined |rho| can only give INCONCLUSIVE."""
+def is_saturated(co):
+    """Post-hoc amendment M4.2-A1: either scorer flags at least V.SATURATION_SHARE of the scored benign windows. Exact rational comparison (no float boundary error).
+    A record without counts is never called saturated."""
+    n, a, b = co.get("n"), co.get("alerts_a"), co.get("alerts_b")
+    if not n or a is None or b is None:
+        return False
+    return max(a, b) >= Fraction(str(V.SATURATION_SHARE)) * n
+
+
+def label_budget(rho, co, amended=True):
+    """Per-budget label from the |rho| result and the co-alert result. An undefined |rho| can only give INCONCLUSIVE. With amended=True (default) a saturated row is
+    UNINFORMATIVE; amended=False gives the label of the original study version m42.study.v1 (reported as label_original)."""
+    if amended and is_saturated(co):
+        return V.UNINFORMATIVE
     if rho["status"] != "OK" or rho["ci"] is None:
         return V.INCONCLUSIVE
     lo, hi = rho["ci"]
@@ -158,7 +171,7 @@ def label_budget(rho, co):
 
 def label_pair(rho, per_budget):
     """Overall: any DEPENDENT budget makes the pair DEPENDENT. INDEPENDENT needs at least one budget with a defined ratio and every such budget INDEPENDENT
-    (budgets whose ratio is undefined are INCONCLUSIVE by label_budget and are ignored here). An undefined |rho| gives INCONCLUSIVE."""
+    (budgets whose ratio is undefined are INCONCLUSIVE by label_budget and are ignored here; UNINFORMATIVE rows, amendment M4.2-A1, are ignored too). An undefined |rho| gives INCONCLUSIVE."""
     if rho["status"] != "OK" or rho["ci"] is None:
         return V.INCONCLUSIVE
     labs = {n: c for n, c in per_budget.items()}
@@ -166,7 +179,7 @@ def label_pair(rho, per_budget):
         return V.DEPENDENT
     if rho["ci"][0] >= V.RHO_DEPENDENT:
         return V.DEPENDENT
-    defined = [l for co, l in labs.values() if co["ratio"] is not None and co["ci"] is not None]
+    defined = [l for co, l in labs.values() if co["ratio"] is not None and co["ci"] is not None and l != V.UNINFORMATIVE]
     if defined and all(l == V.INDEPENDENT for l in defined):
         return V.INDEPENDENT
     return V.INCONCLUSIVE
