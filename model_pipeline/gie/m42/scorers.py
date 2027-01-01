@@ -7,6 +7,8 @@ import hashlib
 import json
 import math
 
+import numpy as np
+
 from .. import family_eval as F
 from . import vocab as V
 
@@ -24,58 +26,45 @@ def run_protocol(cand, base, ev, split=V.SPLIT):
     return {"name": cand.name, "describe": cand.describe(), "cal": cal_s, "fit": fit_s, "ev": ev_s, "digest": score_digest(cal_s, fit_s, ev_s)}, fit, cal
 
 
+def _mk(module, cls_name, *a):
+    def f():
+        import importlib
+        mod = importlib.import_module("model_pipeline.gie." + module)
+        return getattr(mod, cls_name)(*a)
+    return f
+
+
 def default_factories(model_path):
-    """-> list of (label, zero-argument constructor). Imports happen inside the constructors so a missing optional dependency only affects that scorer."""
-    def mk(cls_name, *a):
-        def f():
-            from .. import candidates as C
-            return getattr(C, cls_name)(*a)
-        return f
+    """Scorers without a seed: list of (label, zero-argument constructor). Labels are the scorers' own recorded names (the E0b/E1/E3 reports), so digests can be compared directly."""
+    return [("e1_mahalanobis_v5", _mk("candidates", "MahalanobisV5")), ("e1_robust_covariance_v5", _mk("candidates", "RobustCovV5")),
+            ("e1_ewma_mahalanobis_v5", _mk("candidates", "EwmaMahalanobisV5")),
+            ("e0b_live_replay_blend", _mk("candidates", "LiveReplay", model_path, "blend")), ("e0b_live_replay_ewma", _mk("candidates", "LiveReplay", model_path, "ewma")),
+            ("e3_mahalanobis", _mk("snn_controls", "SnnBaseline", "mahalanobis")), ("e3_ewma_mahalanobis", _mk("snn_controls", "SnnBaseline", "ewma_mahalanobis"))]
 
-    def live(mode):
-        def f():
-            from .. import candidates as C
-            return C.LiveReplay(model_path, mode)
-        return f
 
-    def snn(v, s):
-        def f():
-            from .. import snn_controls as SC
-            return SC.SnnVariant(v, s)
-        return f
+def default_seed_families():
+    """Seeded scorers: list of (family label, [(seed, member label, constructor)]). ALL seeds of the recorded runs; the member labels are the recorded candidate names.
+    'SNN control' is read as the E3 SNN (variant snn); its temporal-memory ablations (zero_rec, reset_each, shuffled) are not entered: they test memory, not detection, and would add
+    three near-copies of one model to the pair count."""
+    return [("e2_isolation_forest_v5", [(s, "e2_isolation_forest_v5_seed%d" % s, _mk("candidates", "IsolationForestV5", s)) for s in V.FOREST_SEEDS]),
+            ("e2_isolation_forest_v1", [(s, "e2_isolation_forest_v1_seed%d" % s, _mk("candidates", "IsolationForestV1", s)) for s in V.FOREST_SEEDS]),
+            ("e3_snn", [(s, "e3_snn_seed%d" % s, _mk("snn_controls", "SnnVariant", "snn", s)) for s in V.SNN_SEEDS])]
 
-    def snnb(kind):
-        def f():
-            from .. import snn_controls as SC
-            return SC.SnnBaseline(kind)
-        return f
-    return [("e1_mahalanobis_v5", mk("MahalanobisV5")), ("e1_robust_cov_v5", mk("RobustCovV5")), ("e1_ewma_mahalanobis_v5", mk("EwmaMahalanobisV5")),
-            ("e2_forest_v5_s%d" % V.FOREST_SEED, mk("IsolationForestV5", V.FOREST_SEED)), ("e2_forest_v1_s%d" % V.FOREST_SEED, mk("IsolationForestV1", V.FOREST_SEED)),
-            ("e0b_live_ewma", live("ewma")), ("e0b_live_blend", live("blend")),
-            ("e3_snn_s%d" % V.SNN_SEED, snn("snn", V.SNN_SEED)), ("e3_mahalanobis", snnb("mahalanobis")), ("e3_ewma_mahalanobis", snnb("ewma_mahalanobis"))]
+
+def ensemble_label(family, n):
+    return "%s_mean_of_%d_seeds" % (family, n)
+
+
+def mean_scores(members):
+    """members: list of run_protocol results (same windows) -> one result whose cal/fit/ev lists are the per-window means (NaN if any member is NaN)."""
+    out = {}
+    for k in ("cal", "fit", "ev"):
+        arr = np.array([m[k] for m in members], dtype=float)
+        out[k] = [float(x) for x in arr.mean(axis=0)]
+    out["digest"] = score_digest(out["cal"], out["fit"], out["ev"])
+    out["describe"] = {"ensemble_of": [m["name"] for m in members], "rule": V.DEFINITIONS["seed_ensemble"]}
+    return out
 
 
 EXCLUDED = [{"name": "flow", "reason": "no verified per-window score vector with matching provenance and digest (owner decision D-4); scores are never reconstructed"},
             {"name": "novelty", "reason": "no verified per-window score vector with matching provenance and digest (owner decision D-4); scores are never reconstructed"}]
-
-
-def sensitivity_factories():
-    """Seed-sensitivity only (AUROC and eligibility per seed; no extra pairs)."""
-    def forest(kind, s):
-        def f():
-            from .. import candidates as C
-            return getattr(C, "IsolationForestV5" if kind == 5 else "IsolationForestV1")(s)
-        return f
-
-    def snn(s):
-        def f():
-            from .. import snn_controls as SC
-            return SC.SnnVariant("snn", s)
-        return f
-    out = []
-    for s in (1, 2, 3, 4):
-        out += [("e2_forest_v5_s%d" % s, forest(5, s)), ("e2_forest_v1_s%d" % s, forest(1, s))]
-    for s in V.SNN_SEEDS_SENSITIVITY:
-        if s != V.SNN_SEED:
-            out.append(("e3_snn_s%d" % s, snn(s)))
-    return out

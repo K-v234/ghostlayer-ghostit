@@ -1,5 +1,6 @@
 """End-to-end runs on SYNTHETIC caches with fake scorers, digest reproduction against research_eval.evaluate, compare rules, refusals, frozen files, isolation."""
 import ast
+import re
 import json
 import os
 import subprocess
@@ -260,7 +261,7 @@ class Main(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         b, e, args = self.run_main(tmp)
         before = (RC.file_sha256(b), RC.file_sha256(e))
-        with quiet(), mock.patch.object(R.SC, "default_factories", lambda m: factories("AB")), mock.patch.object(R.V, "RESAMPLES", B), mock.patch("builtins.print"):
+        with quiet(), mock.patch.object(R.SC, "default_factories", lambda m: factories("AB")), mock.patch.object(R.SC, "default_seed_families", lambda: []), mock.patch.object(R.V, "RESAMPLES", B), mock.patch("builtins.print"):
             self.assertEqual(R.main(args), 0)
             self.assertTrue(os.path.exists(os.path.join(tmp, "run1.json")))
             self.assertTrue(os.path.exists(os.path.join(tmp, "run1.txt")))
@@ -338,7 +339,7 @@ class Main(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         b, e, args = self.run_main(tmp)
         bad = args[:1] + ["wrong"] + args[2:]
-        with quiet(), mock.patch.object(R.SC, "default_factories", lambda m: factories("AB")), mock.patch.object(R.V, "RESAMPLES", B), mock.patch("builtins.print"), mock.patch("sys.stderr"):
+        with quiet(), mock.patch.object(R.SC, "default_factories", lambda m: factories("AB")), mock.patch.object(R.SC, "default_seed_families", lambda: []), mock.patch.object(R.V, "RESAMPLES", B), mock.patch("builtins.print"), mock.patch("sys.stderr"):
             self.assertEqual(R.main(bad), 6)
             ex = os.path.join(tmp, "exp.json")
             json.dump({"A": "0" * 16}, open(ex, "w"))
@@ -410,6 +411,138 @@ class Frozen(unittest.TestCase):
             self.assertEqual(FZ.check(), ["detection/rules.py"])
 
 
+class SeedProtocol(unittest.TestCase):
+    """Seeded scorers: every seed is evaluated, seeds enter pairs as an all-seed mean, each seed is substituted as a stability check. SYNTHETIC data."""
+    SEEDS = (1, 2, 3, 4)
+
+    @classmethod
+    def fam(cls, key="A", name="fam", fail=()):
+        def mk(s):
+            def f():
+                if s in fail:
+                    raise RuntimeError("seed %d broken" % s)
+                return X.SeedScorer("%s_seed%d" % (name, s), key, s)
+            return f
+        return (name, [(s, "%s_seed%d" % (name, s), mk(s)) for s in cls.SEEDS])
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.b, self.e = files(self.tmp)
+
+    def build(self, fams, plain="B", **kw):
+        with quiet():
+            return R.build(self.b, self.e, HOST, None, factories=factories(plain), seed_families=fams, B=B, **kw)
+
+    def test_every_seed_is_evaluated_and_reported(self):
+        r = self.build([self.fam()])
+        tab = r["seed_table"]["fam"]
+        self.assertEqual(sorted(e["seed"] for e in tab.values()), list(self.SEEDS))
+        for lab in tab:
+            self.assertIn(lab, r["scorer_digests"])          # published-comparable digests are per member
+        self.assertIn("fam_mean_of_4_seeds", r["ensemble_digests"])
+        self.assertNotIn("fam_mean_of_4_seeds", r["scorer_digests"])
+        self.assertIn("fam_mean_of_4_seeds", r["eligibility"])
+        for lab in tab:
+            self.assertNotIn(lab, r["eligibility"])           # members are in the seed table, not separate pair candidates
+
+    def test_ensemble_is_the_mean_over_all_seeds_and_propagates_nan(self):
+        m = [{"name": "a", "cal": [1.0, 2.0], "fit": [3.0], "ev": [4.0, float("nan")]}, {"name": "b", "cal": [3.0, 4.0], "fit": [5.0], "ev": [6.0, 1.0]}]
+        e = SC.mean_scores(m)
+        self.assertEqual(e["cal"], [2.0, 3.0])
+        self.assertEqual(e["fit"], [4.0])
+        self.assertEqual(e["ev"][0], 5.0)
+        self.assertTrue(e["ev"][1] != e["ev"][1])            # NaN stays NaN: missing is not zero
+        self.assertEqual(e["digest"], SC.score_digest(e["cal"], e["fit"], e["ev"]))
+        self.assertEqual(SC.ensemble_label("f", 10), "f_mean_of_10_seeds")
+
+    def test_ensemble_is_a_mean_not_a_median(self):
+        m = [{"name": n, "cal": [v], "fit": [v], "ev": [v]} for n, v in (("a", 0.0), ("b", 0.0), ("c", 9.0))]
+        e = SC.mean_scores(m)
+        self.assertEqual(e["ev"], [3.0])
+
+    def test_stability_substitutes_each_seed_member_not_the_ensemble(self):
+        seen = []
+
+        def fake(a, b, data, cal, ev, B):
+            seen.append((a, b, ev[a] is members["fam"][a]["ev"] if a in members["fam"] else None))
+            return {"label": V.INDEPENDENT}
+        members = {"fam": {"fam_seed%d" % s: {"seed": s, "ev": [float(s)], "cal": [float(s)]} for s in (1, 2, 3)}}
+        scores = {"ens": {"family": "fam"}, "other": {}}
+        pair = {"a": "ens", "b": "other"}
+        with mock.patch.object(PP, "pair_analysis", fake):
+            out = R._stability(pair, members, scores, {"ens": [0.0], "other": [0.0]}, {"ens": [0.0], "other": [0.0]}, None, 5)
+        self.assertEqual(sorted(x[0] for x in seen), ["fam_seed1", "fam_seed2", "fam_seed3"])
+        self.assertTrue(all(x[1] == "other" and x[2] for x in seen))
+        self.assertTrue(out["stable"])
+
+    def test_a_failed_seed_blocks_the_ensemble_and_is_reported(self):
+        r = self.build([self.fam(fail=(3,))])
+        self.assertNotIn("fam_mean_of_4_seeds", r["eligibility"])
+        names = [n["name"] for n in r["not_run"]]
+        self.assertIn("fam_seed3", names)
+        self.assertIn("fam_mean_of_4_seeds", names)
+        self.assertEqual(len(r["seed_table"]["fam"]), 3)     # the other seeds are still reported
+        self.assertNotIn("fam_seed3", r["scorer_digests"])
+
+    def test_seed_stability_is_computed_for_independent_pairs_and_gate_runs_when_stable(self):
+        r = self.build([self.fam("A")], plain="B")
+        p = next(x for x in r["pairs"] if "fam_mean_of_4_seeds" in (x["a"], x["b"]))
+        if p["label"] == V.INDEPENDENT:
+            self.assertEqual(len(p["seed_stability"]["members"]), len(self.SEEDS))
+            self.assertEqual(sorted(m["seed"] for m in p["seed_stability"]["members"]), list(self.SEEDS))
+            self.assertTrue(all("label" in m for m in p["seed_stability"]["members"]))
+        self.assertEqual(sum(1 for x in r["pairs"] if "seed_stability" in x), sum(1 for x in r["pairs"] if x["label"] == V.INDEPENDENT))
+
+    def test_seed_unstable_pair_is_not_gated(self):
+        real = PP.pair_analysis
+        calls = {"gate": 0}
+
+        def fake(a, b, *args, **kw):
+            p = real(a, b, *args, **kw)
+            if "_seed" in a:                                  # a substituted seed member
+                p = dict(p, label=V.DEPENDENT)
+            return p
+        with mock.patch.object(PP, "pair_analysis", fake), mock.patch.object(R.FU, "gate", side_effect=lambda *a, **k: calls.__setitem__("gate", calls["gate"] + 1)), \
+                mock.patch.object(R.S if hasattr(R, "S") else PP.S, "label_pair", return_value=V.INDEPENDENT):
+            r = self.build([self.fam("A")], plain="B")
+        unstable = [c for c in r["combination"] if c.get("seed_stable") is False]
+        self.assertTrue(unstable)
+        for c in unstable:
+            self.assertFalse(c["passes"])
+            self.assertIn("not seed-robust", c["note"])
+        self.assertEqual(calls["gate"], 0)
+        self.assertEqual(r["combination_outcome"].split(":")[0], "no combination supported")
+
+    def test_protocol_constants_match_the_recorded_runs(self):
+        from model_pipeline.gie import candidates as C
+        from model_pipeline.gie import snn_controls as SN
+        self.assertEqual(V.FOREST_SEEDS, tuple(C.IF_SEEDS))
+        self.assertEqual(V.SNN_SEEDS, tuple(SN.SEEDS))
+        self.assertEqual(len(V.SNN_SEEDS), 10)
+
+    def test_default_seed_families_cover_all_seeds_with_recorded_names(self):
+        fams = dict(SC.default_seed_families())
+        self.assertEqual(set(fams), {"e2_isolation_forest_v5", "e2_isolation_forest_v1", "e3_snn"})
+        self.assertEqual([s for s, _l, _m in fams["e2_isolation_forest_v5"]], list(V.FOREST_SEEDS))
+        self.assertEqual([s for s, _l, _m in fams["e3_snn"]], list(V.SNN_SEEDS))
+        self.assertEqual(fams["e2_isolation_forest_v1"][0][1], "e2_isolation_forest_v1_seed42")
+        self.assertEqual(fams["e3_snn"][1][1], "e3_snn_seed11")
+        names = [n for n, _m in SC.default_factories("m")]
+        self.assertEqual(names, ["e1_mahalanobis_v5", "e1_robust_covariance_v5", "e1_ewma_mahalanobis_v5", "e0b_live_replay_blend", "e0b_live_replay_ewma", "e3_mahalanobis", "e3_ewma_mahalanobis"])
+
+    def test_no_seed_is_selected_the_pair_uses_the_ensemble_only(self):
+        r = self.build([self.fam("A")], plain="B")
+        for p in r["pairs"]:
+            for side in (p["a"], p["b"]):
+                self.assertIsNone(re.search(r"_seed\d+$", side))
+
+    def test_compare_requires_equal_ensemble_digests(self):
+        r = self.build([self.fam("A")], plain="B")
+        other = json.loads(json.dumps(r, default=str))
+        other["ensemble_digests"]["fam_mean_of_4_seeds"] = "0" * 16
+        self.assertFalse(R.compare(r, other)["same_scorer_digests"])
+
+
 class Isolation(unittest.TestCase):
     def pkg_files(self):
         return [os.path.join(PKG, n) for n in sorted(os.listdir(PKG)) if n.endswith(".py")]
@@ -423,7 +556,7 @@ class Isolation(unittest.TestCase):
 
     def test_imports_are_standard_library_numpy_and_frozen_research_modules(self):
         allowed_abs = {"__future__", "argparse", "ast", "bisect", "collections", "hashlib", "importlib", "json", "math", "os", "subprocess", "sys", "tempfile", "unittest", "numpy",
-                       "model_pipeline", "random", "sklearn"}
+                       "model_pipeline", "random", "sklearn", "re"}
         research = {"family_eval", "research_cache", "research_eval", "candidates", "snn_controls"}
         for p in self.pkg_files():
             is_test = os.path.basename(p).startswith("test_") or os.path.basename(p) == "mutation_check.py"
@@ -468,7 +601,7 @@ class Isolation(unittest.TestCase):
                 if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "open" and len(n.args) > 1 and isinstance(n.args[1], ast.Constant) and "w" in str(n.args[1].value):
                     self.fail((base, "opens a file for writing"))
                 if isinstance(n, ast.Call) and getattr(getattr(n.func, "value", None), "id", "") == "os" and getattr(n.func, "attr", "") == "open":
-                    self.assertEqual(base, "run_m42.py")
+                    self.assertIn(base, ("run_m42.py", "expected_digests.py"))
 
     def test_no_network_or_live_store_access(self):
         for p in self.pkg_files():

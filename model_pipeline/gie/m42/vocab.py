@@ -24,10 +24,11 @@ PAGE_BUDGET = 0.2           # D-C page-grade false incidents per endpoint-day (r
 QUEUE_BUDGET = 2.0          # D-C review-queue incidents per endpoint-day (gate)
 WINDOW_S = 15.0
 
-# Scorers with a seed enter the pair study with ONE pre-registered seed; the other seeds are reported only in a seed-sensitivity table (no extra pairs).
-FOREST_SEED = 42
-SNN_SEED = 7
-SNN_SEEDS_SENSITIVITY = (7, 11, 13)
+# Seeded scorers: EVERY seed of the recorded runs is evaluated (forest seeds as in E2, SNN seeds as in E3); nothing is selected. A seeded scorer enters the pair study as ONE
+# member: the per-window mean over all its seeds (a pre-registered ensemble, as M4.1d used for the SNN control). Each seed is reported in a table and each seed is
+# substituted into every INDEPENDENT pair as a stability check.
+FOREST_SEEDS = (42, 1, 2, 3, 4)
+SNN_SEEDS = (7, 11, 13, 17, 19, 23, 29, 31, 37, 41)
 
 INDEPENDENT, DEPENDENT, INCONCLUSIVE = "INDEPENDENT", "DEPENDENT", "INCONCLUSIVE"
 
@@ -36,5 +37,7 @@ DEFINITIONS = {
     "rho_scope": "benign evaluation windows only",
     "co_alert": "both scorers strictly above their own calibration threshold in the same window",
     "ratio": "observed co-alert windows / (alerts_A * alerts_B / scored benign windows)",
+    "seed_ensemble": "per-window mean over ALL seeds of a seeded scorer (NaN if any seed is NaN for that window); built only if every seed ran",
+    "matched_levels": "the combination and the strongest single scorer are compared at the two D-C limits (page-grade and review queue) with the same threshold rule at each",
     "combination_score": "min over scorers of the calibration-ECDF of the window's neighbourhood maximum (same, previous or next consecutive window); no score is summed",
 }

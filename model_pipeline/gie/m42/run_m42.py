@@ -1,7 +1,7 @@
 """M4.2 runner. Offline and read-only: reads two existing research caches per platform (baseline and evaluation), writes ONE new JSON and ONE new text file.
 
   python3 -m model_pipeline.gie.m42.run_m42 --host H --base-cache BASE.cache.jsonl --eval-cache EVAL.cache.jsonl --model data/models/isolation_forest.onnx --out PREFIX \
-      [--expect SCORE_DIGESTS.json] [--sensitivity]
+      [--expect EXPECTED_DIGESTS.json  (made by expected_digests.py from the recorded reports)]
   python3 -m model_pipeline.gie.m42.run_m42 --compare A.json B.json
 
 Exit codes: 0 ok; 2 an output file already exists (never overwritten); 3 a frozen file changed; 4 compare says NOT reproducible; 5 a score digest differs from the expected
@@ -31,7 +31,7 @@ LIMITS = [
     "windows of one run or benign period are correlated: every interval resamples whole blocks, and few blocks mean wide intervals and INCONCLUSIVE labels (expected, not forced)",
     "a percentile bootstrap over few blocks can under-cover: a noise scorer can occasionally clear the eligibility bound by chance (about 4 of 40 synthetic noise scorers in testing), so eligibility is a screen, not proof of signal",
     "independence of two scorers does not make either detect attacks; a scorer must first pass eligibility (run-bootstrap AUROC lower bound above 0.5)",
-    "seeded scorers enter the pair study with ONE pre-registered seed; other seeds appear only in the seed-sensitivity table when requested",
+    "seeded scorers are evaluated with ALL recorded seeds (forest 42,1,2,3,4; SNN 7..41); they enter pairs as the all-seed mean (an ensemble, a different scorer from any one seed) and each seed is substituted into every INDEPENDENT pair as a stability check; 'SNN control' is read as the E3 SNN, its memory ablations are not entered",
     "dev benign windows are back-to-back heavy workloads, so incidents per day overstate a real day; a combination that passes the gate is a reason for further study, not a promotion",
     "flow and novelty scorers are excluded (owner decision D-4); no score is reconstructed",
 ]
@@ -80,35 +80,99 @@ class Refused(Exception):
     pass
 
 
-def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, sensitivity_factories=None):
-    """-> result dict (no I/O). bh/eh: cache headers, bw/ew: windows. factories: list of (label, constructor)."""
-    try:
-        RE._check_pair(bh, eh)
-    except RC.CacheError as e:
-        raise Refused(str(e))
-    factories = SC.default_factories(model) if factories is None else factories
-    scores, not_run, digests = {}, [], {}
-    data = None
+def _run_all(factories, seed_families, bw, ew):
+    """-> scores (plain scorers and seed ensembles), members (family -> {member label: result}), digests (plain + members), ensemble digests, not_run, data."""
+    scores, members, digests, ens_digests, not_run, data = {}, {}, {}, {}, [], None
     for label, make in factories:
         try:
-            cand = make()
-            s, fit, cal = SC.run_protocol(cand, bw, ew)
+            s, fit, cal = SC.run_protocol(make(), bw, ew)
         except Exception as e:  # a scorer that cannot run is reported, never replaced by invented scores
             not_run.append({"name": label, "reason": "%s: %s" % (type(e).__name__, e)})
             continue
         scores[label] = s
         digests[label] = s["digest"]
-        if data is None:
-            data = P.Data(ew, cal, fit)
+        data = data or P.Data(ew, cal, fit)
+    for family, seeds in seed_families:
+        got, failed = {}, []
+        for seed, label, make in seeds:
+            try:
+                s, fit, cal = SC.run_protocol(make(), bw, ew)
+            except Exception as e:
+                failed.append({"name": label, "seed": seed, "reason": "%s: %s" % (type(e).__name__, e)})
+                continue
+            got[label] = dict(s, seed=seed)
+            digests[label] = s["digest"]
+            data = data or P.Data(ew, cal, fit)
+        not_run += failed
+        members[family] = got
+        if failed:          # an ensemble over fewer seeds than the protocol would be a silent narrowing: it is not built
+            not_run.append({"name": SC.ensemble_label(family, len(seeds)), "reason": "%d of %d seeds did not run; the ensemble is not built" % (len(failed), len(seeds))})
+            continue
+        ens = SC.mean_scores(list(got.values()))
+        lab = SC.ensemble_label(family, len(seeds))
+        ens["name"], ens["family"] = lab, family
+        scores[lab] = ens
+        ens_digests[lab] = ens["digest"]
+    return scores, members, digests, ens_digests, not_run, data
+
+
+def _seed_tables(members, data, B):
+    out = {}
+    for family, got in members.items():
+        if not got:
+            continue
+        el = P.eligibility({l: m["ev"] for l, m in got.items()}, data, B)
+        out[family] = {l: {"seed": got[l]["seed"], "digest": got[l]["digest"], **el[l]} for l in got}
+    return out
+
+
+def _stability(pair, members, scores, cal, ev, data, B):
+    """Substitute each seed of each ensemble in the pair, one at a time, and re-label. The pair is seed-stable only if no substituted version is DEPENDENT."""
+    labels = []
+    for side, other in ((pair["a"], pair["b"]), (pair["b"], pair["a"])):
+        fam = scores[side].get("family") if side in scores else None
+        if not fam or fam not in members:
+            continue
+        for lab, m in members[fam].items():
+            ev2, cal2 = dict(ev), dict(cal)
+            ev2[lab], cal2[lab] = m["ev"], m["cal"]
+            p = P.pair_analysis(lab, other, data, cal2, ev2, B)
+            labels.append({"member": lab, "seed": m["seed"], "other": other, "label": p["label"]})
+    counts = {}
+    for x in labels:
+        counts[x["label"]] = counts.get(x["label"], 0) + 1
+    return {"members": labels, "counts": counts, "stable": V.DEPENDENT not in counts}
+
+
+def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, seed_families=None):
+    """-> result dict (no I/O). bh/eh: cache headers, bw/ew: windows. factories: list of (label, constructor); seed_families: list of (family, [(seed, label, constructor)]).
+    Both default to the real scorers only when `factories` is None (tests pass their own)."""
+    try:
+        RE._check_pair(bh, eh)
+    except RC.CacheError as e:
+        raise Refused(str(e))
+    if factories is None:
+        factories = SC.default_factories(model)
+        seed_families = SC.default_seed_families() if seed_families is None else seed_families
+    seed_families = seed_families or []
+    scores, members, digests, ens_digests, not_run, data = _run_all(factories, seed_families, bw, ew)
     names = list(scores)
     res = {"schema": V.SCHEMA, "study_version": V.STUDY_VERSION, "host": bh["host"], "platform": bh["platform"],
            "windows": {"eval": len(ew), "eval_benign": sum(1 for w in ew if w["label"] == "benign"), "eval_attack": sum(1 for w in ew if w["label"] == "malicious"),
                        "baseline": len(bw)},
            "constants": {k: getattr(V, k) for k in ("SEED", "RESAMPLES", "BUDGETS", "SPLIT", "RHO_DEPENDENT", "RHO_INDEPENDENT", "RATIO_DEPENDENT", "RATIO_INDEPENDENT_UPPER", "MIN_EXPECTED",
-                                                       "MAX_UNDEFINED_SHARE", "MIN_GAIN", "SUSPICIOUS_AUROC", "PAGE_BUDGET", "QUEUE_BUDGET", "AUROC_ELIGIBLE_LOWER", "FOREST_SEED", "SNN_SEED")},
-           "definitions": V.DEFINITIONS, "scorer_digests": digests, "scorers": {n: {"describe": scores[n]["describe"]} for n in names}, "not_run": not_run, "excluded": SC.EXCLUDED, "limits": LIMITS}
+                                                       "MAX_UNDEFINED_SHARE", "MIN_GAIN", "SUSPICIOUS_AUROC", "PAGE_BUDGET", "QUEUE_BUDGET", "AUROC_ELIGIBLE_LOWER", "FOREST_SEEDS", "SNN_SEEDS")},
+           "definitions": V.DEFINITIONS, "scorer_digests": digests, "ensemble_digests": ens_digests,
+           "scorers": {n: {"describe": scores[n]["describe"]} for n in names}, "not_run": not_run, "excluded": SC.EXCLUDED, "limits": LIMITS}
     res["constants"]["BUDGETS"] = list(V.BUDGETS)
-    exp = {"provided": expect is not None, "mismatch": [], "checked": []}
+    res["constants"]["FOREST_SEEDS"], res["constants"]["SNN_SEEDS"] = list(V.FOREST_SEEDS), list(V.SNN_SEEDS)
+    prov = None
+    if isinstance(expect, dict) and expect.get("schema") == "ghost.m42.expected.v1":          # document made by expected_digests.py
+        for k in ("host", "platform"):
+            if expect.get(k) is not None and expect.get(k) != bh[k]:
+                raise Refused("expected-digest file is for %s %r, the caches are %r" % (k, expect.get(k), bh[k]))
+        prov, expect = expect.get("provenance"), expect.get("digests", {})
+    exp = {"provided": expect is not None, "mismatch": [], "checked": [], "provenance": prov}
     if expect is not None:
         for n, want in expect.items():
             if n in digests:
@@ -117,9 +181,10 @@ def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, sen
                     exp["mismatch"].append({"scorer": n, "expected": want, "got": digests[n]})
             else:
                 exp["mismatch"].append({"scorer": n, "expected": want, "got": None})
+    exp["not_verified"] = sorted(n for n in digests if n not in exp["checked"])
     res["expect"] = exp
     if data is None:
-        res.update({"eligibility": {}, "duplicates": {}, "eligible": [], "pairs": [], "combination": [], "strongest_single": None})
+        res.update({"eligibility": {}, "duplicates": {}, "eligible": [], "pairs": [], "combination": [], "strongest_single": None, "seed_table": {}})
     else:
         ev = {n: scores[n]["ev"] for n in names}
         cal = {n: scores[n]["cal"] for n in names}
@@ -127,34 +192,41 @@ def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, sen
         dup = P.duplicates(ev, names)
         eligible = [n for n in names if elig[n]["eligible"] and n not in dup]
         res["eligibility"], res["duplicates"], res["eligible"] = elig, dup, eligible
-        res["eligibility_all_pairs_note"] = "pairs are computed only among eligible, non-duplicate scorers; the number of pairs tested is %d" % (len(eligible) * (len(eligible) - 1) // 2)
+        res["seed_table"] = _seed_tables(members, data, B)
+        res["eligibility_all_pairs_note"] = "pairs are computed only among eligible, non-duplicate scorers (seeded scorers as their all-seed ensemble); the number of pairs tested is %d" % (len(eligible) * (len(eligible) - 1) // 2)
         res["pairs"] = P.all_pairs(eligible, data, cal, ev, B)
         strongest = max(eligible, key=lambda n: elig[n]["auroc"]) if eligible else None
         res["strongest_single"] = strongest
         combos = []
         for p in res["pairs"]:
-            if p["label"] == V.INDEPENDENT and strongest:
-                combos.append(FU.gate(strongest, p["a"], p["b"], data, cal, ev, B=B))
+            if p["label"] != V.INDEPENDENT:
+                continue
+            p["seed_stability"] = _stability(p, members, scores, cal, ev, data, B)
+            if not strongest:
+                continue
+            if p["seed_stability"]["stable"]:
+                g = FU.gate(strongest, p["a"], p["b"], data, cal, ev, B=B)
+                g["seed_stable"] = True
+                combos.append(g)
+            else:
+                combos.append({"pair": [p["a"], p["b"]], "single": strongest, "passes": False, "seed_stable": False,
+                               "note": "not gated: a seed substitution makes this pair DEPENDENT (%s); independence is not seed-robust" % p["seed_stability"]["counts"]})
         res["combination"] = combos
+        passed = [c["pair"] for c in combos if c["passes"]]
         res["combination_outcome"] = ("no combination supported: no eligible INDEPENDENT pair" if not combos else
-                                     ("gate passed for: %s" % [c["pair"] for c in combos if c["passes"]] if any(c["passes"] for c in combos) else "no combination supported: the gate failed for every independent pair"))
-    res["features"] = FS.study(ew, bh["v1_names"], B)
-    if sensitivity_factories:
-        sens = {}
-        for label, make in sensitivity_factories:
-            try:
-                cand = make()
-                s, _f, _c = SC.run_protocol(cand, bw, ew)
-                sens[label] = P.eligibility({label: s["ev"]}, data, B)[label] if data is not None else None
-                sens[label]["digest"] = s["digest"]
-            except Exception as e:
-                sens[label] = {"not_run": "%s: %s" % (type(e).__name__, e)}
-        res["seed_sensitivity"] = sens
+                                     ("gate passed for: %s" % passed if passed else "no combination supported: the gate failed or was not run (seed-unstable) for every independent pair"))
+    res["features"] = FS.study(ew, bh["v1_names"], B, v5_names=bh.get("v5_names"))
     return res
 
 
 def evidence(base_cache, eval_cache, host):
     return {"base_cache": file_info(base_cache), "eval_cache": file_info(eval_cache), "host_selector": host}
+
+
+def _pt(p):
+    if not p:
+        return "none"
+    return "runs %d/%d, benign incidents/day %s" % (p["runs_detected"], p["runs"], None if p["incidents_per_day"] is None else round(p["incidents_per_day"], 2))
 
 
 def render(res):
@@ -164,7 +236,10 @@ def render(res):
          "code %s, clean working tree: %s | frozen files checked %d, changed %s" % ((res["code_sha"] or "?")[:12], res["clean_worktree"], len(FZ.FROZEN), res["frozen_changed"]),
          "windows: %s" % res["windows"], ""]
     L.append("SCORER DIGESTS (compare with the recorded E0b/E1/E2/E3 runs): %s" % json.dumps(res["scorer_digests"], sort_keys=True))
-    L.append("expected-digest check: %s" % ("NOT CHECKED (no --expect file)" if not res["expect"]["provided"] else ("MISMATCH %s" % res["expect"]["mismatch"] if res["expect"]["mismatch"] else "all %d match" % len(res["expect"]["checked"]))))
+    ex = res["expect"]
+    L.append("expected-digest check: %s" % ("NOT CHECKED (no --expect file)" if not ex["provided"] else ("MISMATCH %s" % ex["mismatch"] if ex["mismatch"] else "%d recorded digest(s) match" % len(ex["checked"]))))
+    L.append("  VERIFIED against a recorded report: %s" % ex["checked"])
+    L.append("  NOT VERIFIED (no recorded digest supplied): %s" % ex["not_verified"])
     for n in res["not_run"]:
         L.append("NOT RUN: %s (%s)" % (n["name"], n["reason"]))
     for n in res["excluded"]:
@@ -182,34 +257,58 @@ def render(res):
         for n, c in p["co_alert"].items():
             L.append("      budget %s/day: %s | co-alert %d, expected %.2f, ratio %s CI %s (%s)" % (n, c["label"], c["observed"], c["expected"], None if c["ratio"] is None else round(c["ratio"], 2),
                                                                                            None if not c["ci"] else [round(x, 2) for x in c["ci"]], c["status"]))
+    if res.get("seed_table"):
+        L += ["", "SEEDS (every recorded seed is evaluated; none is selected):"]
+        for fam, tab in res["seed_table"].items():
+            for lab, e in tab.items():
+                L.append("  %-34s seed %-3s digest %s AUROC %s CI %s %s" % (lab, e["seed"], e["digest"], None if e["auroc"] is None else round(e["auroc"], 3),
+                                                                           None if not e["ci95"] else [round(x, 3) for x in e["ci95"]], "eligible" if e["eligible"] else "not eligible"))
     L += ["", "COMBINATION: %s" % res.get("combination_outcome", "n/a")]
+    for p in res.get("pairs", []):
+        if "seed_stability" in p:
+            L.append("  seed stability of %s x %s: %s (stable: %s)" % (p["a"], p["b"], p["seed_stability"]["counts"], p["seed_stability"]["stable"]))
     for c in res.get("combination", []):
-        L.append("  pair %s vs single %s: gain %s CI %s; criteria %s; passes %s" % (c["pair"], c["single"], None if c["auroc_diff"]["point"] is None else round(c["auroc_diff"]["point"], 4),
-                                                                                     c["auroc_diff"]["ci"], c["criteria"], c["passes"]))
+        if "auroc_diff" not in c:
+            L.append("  pair %s: %s" % (c["pair"], c["note"]))
+            continue
+        L.append("  pair %s vs single %s: gain %s CI %s; passes %s" % (c["pair"], c["single"], None if c["auroc_diff"]["point"] is None else round(c["auroc_diff"]["point"], 4),
+                                                                      c["auroc_diff"]["ci"], c["passes"]))
+        for lname, lv in c["levels"].items():
+            cb, sg = lv["combination"], lv["single"]
+            L.append("    %s limit %s/endpoint-day: combination %s | single (same calibration rule) %s | single matched to the combination's realized rate %s" % (
+                lname, lv["limit"], _pt(cb["at_calibration_limit"]), _pt(sg["at_calibration_limit"]), _pt(sg.get("at_combination_realized_rate"))))
+        L.append("    failed criteria: %s" % [k for k, v in c["criteria"].items() if not v])
     f = res["features"]
-    L += ["", "FEATURES (descriptive): benign entity-windows %d, attack %d; exact multiples %s" % (f["benign"]["entity_windows"], f["attack"]["entity_windows"], f["exact_multiples"]),
-          "  benign pairs flagged dependent %d of %d; attack %d of %d; constant features benign %s" % (len(f["benign"]["pairs_flagged_dependent"]), f["benign"]["pairs_tested"],
-                                                                                                     len(f["attack"]["pairs_flagged_dependent"]), f["attack"]["pairs_tested"], f["benign"]["constant_features"])]
+    L += ["", "FEATURES (descriptive; a missing value is never read as zero; v1 has no observed marker so a v1 zero is NOT shown to be genuine):"]
+    for src in ("v1_entity", "v5_host"):
+        for tag in ("benign", "attack"):
+            x = f.get(src, {}).get(tag)
+            if not x:
+                continue
+            L.append("  %s %s: rows %d (with any missing %s); unavailable %s; partially observed %s; constant zero %s; pairs flagged dependent %d of %d (skipped low support %d, interval undefined %d)" % (
+                src, tag, x["rows"], x.get("rows_with_any_missing"), x.get("unavailable_features"), x.get("partially_observed_features"), x.get("constant_zero_features"),
+                len(x["pairs_flagged_dependent"]), x["pairs_tested"], x["pairs_skipped_low_support"], x["pairs_interval_undefined"]))
+            for r_ in x["relations"]:
+                L.append("      relation %s = %s x %s: exact %s, holds in %.4f of %d supporting windows (%d blocks), CI %s, violating windows %d" % (
+                    r_["b"], r_["b_equals_a_times"], r_["a"], r_["exact"], r_["holds_share"], r_["support_windows"], r_["support_blocks"], r_["holds_share_ci95"], r_["violating_windows"]))
     L += ["", "LIMITS (always printed):"] + ["  - " + x for x in res["limits"]]
     L.append("NOTE: labels describe statistical dependence between scores. They are not detection results.")
     return "\n".join(L)
 
 
-def build(base_cache, eval_cache, host, model, expect=None, factories=None, B=V.RESAMPLES, sensitivity=False, sens_factories=None):
+def build(base_cache, eval_cache, host, model, expect=None, factories=None, B=V.RESAMPLES, seed_families=None):
     bh, bw = RC.load(base_cache)
     eh, ew = RC.load(eval_cache)
     if bh["host"] != host or eh["host"] != host:
         raise Refused("host selector %r does not match the caches (%r, %r)" % (host, bh["host"], eh["host"]))
-    if sensitivity and sens_factories is None:
-        sens_factories = SC.sensitivity_factories()
-    res = study(bh, bw, eh, ew, model, factories, expect, B, sens_factories if sensitivity else None)
+    res = study(bh, bw, eh, ew, model, factories, expect, B, seed_families)
     res["input"] = evidence(base_cache, eval_cache, host)
     res["input"]["events_sha256"] = {"baseline": bh["events"]["sha256"], "evaluation": eh["events"]["sha256"]}
     res["host"] = bh["host"]
     res["code_sha"] = git_sha()
     res["clean_worktree"] = git_clean()
     res["frozen_changed"] = FZ.check()
-    core = {k: res.get(k) for k in ("scorer_digests", "eligibility", "duplicates", "eligible", "pairs", "combination", "features", "strongest_single")}
+    core = {k: res.get(k) for k in ("scorer_digests", "ensemble_digests", "seed_table", "eligibility", "duplicates", "eligible", "pairs", "combination", "features", "strongest_single")}
     res["digest"] = result_digest(core)
     return res
 
@@ -218,7 +317,7 @@ def compare(a, b):
     same_in = (a["input"]["base_cache"].get("sha256") is not None and a["input"]["base_cache"].get("sha256") == b["input"]["base_cache"].get("sha256")
                and a["input"]["eval_cache"].get("sha256") is not None and a["input"]["eval_cache"].get("sha256") == b["input"]["eval_cache"].get("sha256"))
     same_digest = a.get("digest") == b.get("digest")
-    same_scorers = a.get("scorer_digests") == b.get("scorer_digests")
+    same_scorers = a.get("scorer_digests") == b.get("scorer_digests") and a.get("ensemble_digests") == b.get("ensemble_digests")
     same_const = a.get("constants") == b.get("constants")
     same_code = isinstance(a.get("code_sha"), str) and bool(a.get("code_sha")) and a.get("code_sha") == b.get("code_sha")
     same_ver = isinstance(a.get("study_version"), str) and bool(a.get("study_version")) and a.get("study_version") == b.get("study_version")
@@ -243,7 +342,6 @@ def main(argv=None):
     ap.add_argument("--model", default=RE.DEFAULT_MODEL)
     ap.add_argument("--out")
     ap.add_argument("--expect")
-    ap.add_argument("--sensitivity", action="store_true")
     ap.add_argument("--compare", nargs=2)
     a = ap.parse_args(argv)
     if a.compare:
@@ -265,7 +363,7 @@ def main(argv=None):
         with open(a.expect, encoding="utf-8") as fh:
             expect = json.load(fh)
     try:
-        res = build(a.base_cache, a.eval_cache, a.host, a.model, expect, sensitivity=a.sensitivity)
+        res = build(a.base_cache, a.eval_cache, a.host, a.model, expect)
     except (Refused, RC.CacheError) as e:
         print("refused: %s" % e, file=sys.stderr)
         return 6

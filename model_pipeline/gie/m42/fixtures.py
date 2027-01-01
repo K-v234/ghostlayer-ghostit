@@ -26,6 +26,21 @@ class SynScorer:
         return {}
 
 
+class SeedScorer(SynScorer):
+    """SYNTHETIC seeded scorer: the signal plus a small deterministic per-seed perturbation (so seeds differ but every seed carries the same information)."""
+
+    def __init__(self, name, key, seed, noise=0.05):
+        super().__init__(name, key)
+        self.seed, self.noise = seed, noise
+
+    def score_windows(self, windows):
+        out = []
+        for w in windows:
+            r = np.random.default_rng([self.seed, int(w["ws"]) % 1000003]).normal()
+            out.append(w["_syn"][self.key] + self.noise * r)
+        return out
+
+
 class FitScorer(SynScorer):
     fitted = None
 

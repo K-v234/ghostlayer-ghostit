@@ -155,93 +155,209 @@ class Fusion(unittest.TestCase):
         self.assertEqual(c_ev[0], 0.0)     # one scorer low -> combination low
         self.assertEqual(c_ev[1], 0.75)
 
-    def test_operating_point(self):
-        rows = {"20.0": {"incidents_per_day": 5.0, "runs_detected": 9}, "50.0": {"incidents_per_day": 1.0, "runs_detected": 3}, "100.0": {"incidents_per_day": 2.0, "runs_detected": 4},
-                "200.0": None}
-        self.assertEqual(FU.operating_point(rows)[0], "100.0")
-        self.assertIsNone(FU.operating_point({"20.0": {"incidents_per_day": 3.0, "runs_detected": 1}}))
+    @staticmethod
+    def fake_data(cal_scores_n=40):
+        ws = [300.0 * i for i in range(cal_scores_n)]                # far apart: no two flagged windows merge into one incident
+        return mock.Mock(cal=[{"ws": w} for w in ws], cal_span=600.0)     # nominal span: one incident = 144 per day
 
-    def test_gate_reports_all_criteria_and_fails_without_operating_point(self):
+    def test_threshold_for_rate_is_most_permissive_within_the_limit(self):
+        d = self.fake_data(40)
+        cal = [0.0] * 40
+        cal[5], cal[20] = 0.9, 0.5                   # two separate incidents when both exceed the threshold
+        thr, rate, ok = FU.threshold_for_rate(cal, d, 150.0)
+        self.assertEqual(thr, 0.5)                   # only the 0.9 window alerts: one incident = 144/day <= 150
+        self.assertAlmostEqual(rate, 144.0)
+        self.assertTrue(ok)
+        thr, rate, ok = FU.threshold_for_rate(cal, d, 300.0)
+        self.assertEqual(thr, 0.0)                   # both incidents fit: more permissive
+        self.assertAlmostEqual(rate, 288.0)
+
+    def test_threshold_for_rate_unresolvable_limit_raises_no_calibration_incident(self):
+        d = self.fake_data(40)
+        cal = [float(i) for i in range(40)]
+        thr, rate, ok = FU.threshold_for_rate(cal, d, 2.0)     # below one incident per calibration span (144/day)
+        self.assertFalse(ok)
+        self.assertEqual(rate, 0.0)
+        self.assertEqual(thr, 39.0)                  # nothing is strictly above the maximum
+
+    def test_a_limit_exactly_reached_is_allowed_and_resolvable(self):
+        d = self.fake_data(40)
+        cal = [0.0] * 40
+        cal[5], cal[20] = 0.9, 0.5
+        thr, rate, ok = FU.threshold_for_rate(cal, d, 144.0)      # exactly one incident per calibration span
+        self.assertEqual((thr, rate, ok), (0.5, 144.0, True))
+        thr, rate, ok = FU.threshold_for_rate(cal, d, 143.9)      # just below one incident: not resolvable, and the 0.9 window may not alert
+        self.assertFalse(ok)
+        self.assertEqual((thr, rate), (0.9, 0.0))
+
+    def test_threshold_for_rate_boundary_and_ties(self):
+        d = self.fake_data(40)
+        cal = [1.0] * 40
+        thr, rate, _ = FU.threshold_for_rate(cal, d, 1e9)
+        self.assertLess(thr, 1.0)                    # everything may alert
+        thr, rate, _ = FU.threshold_for_rate(cal, d, 144.0)
+        self.assertEqual(thr, 1.0)                   # all windows tie: they all alert together or none does; 40 incidents exceed the limit, so none
+        self.assertEqual(rate, 0.0)
+        self.assertEqual(FU.threshold_for_rate([], d, 1.0)[0], None)
+
+    def test_realized_rate_threshold_is_eval_side_and_most_permissive(self):
         _b, ev, data, sc = setup(n_base=1200, ben_blocks=60, attack_runs=30)
-        cal = {k: sc(k)["cal"] for k in "AB"}
-        e = {k: sc(k)["ev"] for k in "AB"}
-        g = FU.gate("A", "A", "B", data, cal, e, B=60)
-        self.assertEqual(set(g["criteria"]), {"gain_at_least", "gain_interval_above_zero", "combination_has_operating_point_within_queue_budget", "recall_not_below_single",
-                                              "no_family_regression"})
-        self.assertFalse(g["passes"])      # dev benign incidents/day far above the review-queue budget: no operating point
-        self.assertFalse(g["criteria"]["combination_has_operating_point_within_queue_budget"])
+        s = [0.0] * len(ev)
+        ben = [i for i, w in enumerate(ev) if w["label"] == "benign"]
+        s[ben[5]] = 0.9
+        s[ben[400]] = 0.5
+        for i, w in enumerate(ev):
+            if w["label"] == "malicious":
+                s[i] = 0.3
+        one = 86400.0 / data.ben_span
+        self.assertEqual(FU.threshold_for_realized_rate(s, data, one), 0.5)          # one incident allowed
+        self.assertEqual(FU.threshold_for_realized_rate(s, data, 2 * one), 0.0)      # two allowed: the lowest benign score is the most permissive candidate
+        self.assertEqual(FU.threshold_for_realized_rate(s, data, 0.0), 0.9)
+        self.assertEqual(FU.threshold_for_realized_rate(s, data, 1e9), -1.0)         # everything may alert
 
-    def test_gate_passes_when_all_criteria_hold(self):
-        # constructed: a single scorer with no D-C operating point, a combination that separates perfectly and has an operating point
-        _b, ev, data, sc = setup(n_base=1200, ben_blocks=60, attack_runs=30)
-        cal = {"A": sc("A")["cal"], "B": sc("B")["cal"], "S": sc("S")["cal"]}
-        e = {"A": sc("A")["ev"], "B": sc("B")["ev"], "S": sc("S")["ev"]}
-        ws = [w["ws"] for w in ev]
-        calc = [2 * i / len(cal["A"]) for i in range(len(cal["A"]))]       # a calibration ECDF that exactly covers [0, 2]
-        # hand-made combination inputs: attack windows score far above every benign window, benign never above the calibration maximum
-        hi = [100.0 if w["label"] == "malicious" else 0.0 for w in ev]
-        e["A"], e["B"] = hi, hi
-        cal["A"] = cal["B"] = [0.0] * len(cal["A"])
-        g = FU.gate("S", "A", "B", data, cal, e, B=60)
-        self.assertTrue(g["criteria"]["combination_has_operating_point_within_queue_budget"])
-        self.assertTrue(g["criteria"]["recall_not_below_single"])
-        self.assertTrue(g["criteria"]["gain_at_least"])
-        self.assertTrue(g["criteria"]["gain_interval_above_zero"])
-        self.assertTrue(g["passes"])
-
-    def test_gate_equal_recall_and_equal_families_pass_the_recall_and_family_criteria(self):
+    def gate_inputs(self, single_attack=100.0, single_benign_spike=None, comb_benign_spike=False, comb_families=None):
         _b, ev, data, sc = setup(n_base=1200, ben_blocks=60, attack_runs=30)
         cal = {"A": [0.0] * len(data.cal), "B": [0.0] * len(data.cal), "S": [0.0] * len(data.cal)}
-        hi = [100.0 if w["label"] == "malicious" else 0.0 for w in ev]
-        g = FU.gate("S", "A", "B", data, cal, {"A": hi, "B": hi, "S": hi}, B=60)
-        self.assertEqual(g["single_operating_point"]["runs_detected"], g["combined_operating_point"]["runs_detected"])
-        self.assertTrue(g["criteria"]["recall_not_below_single"])       # equal is enough
-        self.assertTrue(g["criteria"]["no_family_regression"])          # equal per family is enough
+        hi = [100.0 if (w["label"] == "malicious" and (comb_families is None or w["behaviour"] in comb_families)) else 0.0 for w in ev]
+        if comb_benign_spike:
+            i = next(k for k, w in enumerate(ev) if w["label"] == "benign")
+            hi[i] = 100.0
+        s = [(single_attack if (w["label"] == "malicious" and k % 2 == 0) else 0.0) for k, w in enumerate(ev)]      # every second attack window is missed: AUROC below the combination's
+        if single_benign_spike is not None:
+            ben = [k for k, w in enumerate(ev) if w["label"] == "benign"]
+            for k in ben[::300]:
+                s[k] = single_benign_spike
+        return ev, data, cal, {"A": hi, "B": hi, "S": s}
+
+    def test_fast_incident_count_equals_family_eval_incidents(self):
+        _b, ev, data, sc = setup(n_base=1200, ben_blocks=60, attack_runs=30)
+        rng = np.random.default_rng(5)
+        s = list(rng.random(len(ev)))
+        for thr in (0.5, 0.8, 0.95, -1.0):
+            got = FU.point(s, thr, data)["incidents_per_day"]
+            fl = [x > thr for x in s]
+            want = F.incidents([(ev[i]["run_id"], ev[i]["ws"]) for i in data.benign if fl[i]]) * 86400.0 / data.ben_span
+            self.assertAlmostEqual(got, want)
+
+    def test_gate_reports_matched_levels_and_all_criteria(self):
+        ev, data, cal, e = self.gate_inputs()
+        g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        self.assertEqual(set(g["levels"]), {"page_grade", "review_queue"})
+        self.assertEqual(g["levels"]["page_grade"]["limit"], V.PAGE_BUDGET)
+        self.assertEqual(g["levels"]["review_queue"]["limit"], V.QUEUE_BUDGET)
+        want = {"gain_at_least", "gain_interval_above_zero"}
+        for lv in ("page_grade", "review_queue"):
+            want |= {"%s_combination_within_limit" % lv, "%s_recall_not_below_single_calibration_matched" % lv, "%s_recall_not_below_single_realized_matched" % lv,
+                     "%s_no_family_regression_calibration_matched" % lv, "%s_no_family_regression_realized_matched" % lv}
+        self.assertEqual(set(g["criteria"]), want)
+
+    def test_gate_passes_when_all_criteria_hold_at_both_levels(self):
+        ev, data, cal, e = self.gate_inputs()
+        g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        self.assertTrue(all(g["criteria"].values()), g["criteria"])
+        self.assertTrue(g["passes"])
+
+    def test_gate_page_grade_limit_is_enforced(self):
+        ev, data, cal, e = self.gate_inputs(comb_benign_spike=True)
+        one = 86400.0 / data.ben_span
+        with mock.patch.object(V, "PAGE_BUDGET", one / 2), mock.patch.object(V, "QUEUE_BUDGET", one * 2):
+            g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        self.assertFalse(g["criteria"]["page_grade_combination_within_limit"])
+        self.assertTrue(g["criteria"]["review_queue_combination_within_limit"])
+        self.assertFalse(g["passes"])                      # one benign incident: inside the queue limit, outside the page-grade limit: the gate still fails
+
+    def test_gate_accepts_a_combination_exactly_at_the_limit(self):
+        ev, data, cal, e = self.gate_inputs(comb_benign_spike=True)
+        one = 86400.0 / data.ben_span
+        with mock.patch.object(V, "PAGE_BUDGET", one * 10), mock.patch.object(V, "QUEUE_BUDGET", one * 20):
+            g0 = FU.gate("S", "A", "B", data, cal, e, B=60)
+        got = g0["levels"]["page_grade"]["combination"]["at_calibration_limit"]["incidents_per_day"]
+        self.assertAlmostEqual(got, one)
+        with mock.patch.object(V, "PAGE_BUDGET", got), mock.patch.object(V, "QUEUE_BUDGET", got * 2):
+            g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        self.assertTrue(g["criteria"]["page_grade_combination_within_limit"])         # exactly at the limit is within it
+        with mock.patch.object(V, "PAGE_BUDGET", got * 0.99), mock.patch.object(V, "QUEUE_BUDGET", got * 2):
+            g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        self.assertFalse(g["criteria"]["page_grade_combination_within_limit"])
+
+    def test_gate_queue_limit_is_enforced(self):
+        ev, data, cal, e = self.gate_inputs(comb_benign_spike=True)
+        one = 86400.0 / data.ben_span
+        with mock.patch.object(V, "PAGE_BUDGET", one / 4), mock.patch.object(V, "QUEUE_BUDGET", one / 2):
+            g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        self.assertFalse(g["criteria"]["review_queue_combination_within_limit"])
+        self.assertFalse(g["passes"])
+
+    def test_gate_matching_differs_when_operating_points_differ(self):
+        # the single scorer ranks benign spikes above its attack windows: at the calibration threshold it catches every run but raises benign incidents;
+        # matched to the combination's zero benign incidents it catches none. The combination (20 of 30 runs... one family) must beat the matched one only.
+        ev, data, cal, e = self.gate_inputs(single_attack=0.3, single_benign_spike=0.9, comb_families={"beh0"})
+        g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        lv = g["levels"]["review_queue"]
+        self.assertEqual(lv["single"]["at_calibration_limit"]["runs_detected"], len(data.runs))
+        self.assertGreater(lv["single"]["at_calibration_limit"]["incidents_per_day"], 0.0)
+        self.assertEqual(lv["single"]["at_combination_realized_rate"]["runs_detected"], 0)
+        self.assertLessEqual(lv["single"]["at_combination_realized_rate"]["incidents_per_day"], lv["combination"]["at_calibration_limit"]["incidents_per_day"])
+        self.assertFalse(g["criteria"]["review_queue_recall_not_below_single_calibration_matched"])
+        self.assertTrue(g["criteria"]["review_queue_recall_not_below_single_realized_matched"])
+        self.assertFalse(g["passes"])                      # the calibration-matched comparison is also required
+
+    def test_gate_single_without_threshold_counts_as_zero_runs(self):
+        ev, data, cal, e = self.gate_inputs()
+        with mock.patch.object(FU, "threshold_for_rate", side_effect=lambda c, d, l, _r=FU.threshold_for_rate: (None, None, True) if c is cal["S"] else _r(c, d, l)):
+            g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        self.assertTrue(g["criteria"]["review_queue_recall_not_below_single_calibration_matched"])
+
+    def test_gate_equal_recall_and_equal_families_pass(self):
+        ev, data, cal, e = self.gate_inputs()
+        g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        lv = g["levels"]["review_queue"]
+        self.assertEqual(lv["single"]["at_calibration_limit"]["runs_detected"], lv["combination"]["at_calibration_limit"]["runs_detected"])
+        self.assertTrue(g["criteria"]["review_queue_recall_not_below_single_calibration_matched"])
+        self.assertTrue(g["criteria"]["review_queue_no_family_regression_calibration_matched"])
 
     def test_gate_minimum_gain_constant_is_used(self):
-        _b, ev, data, sc = setup(n_base=1200, ben_blocks=60, attack_runs=30)
-        cal = {"A": [0.0] * len(data.cal), "B": [0.0] * len(data.cal), "S": sc("S")["cal"]}
-        hi = [100.0 if w["label"] == "malicious" else 0.0 for w in ev]
+        ev, data, cal, e = self.gate_inputs()
         with mock.patch.object(V, "MIN_GAIN", 2.0):
-            g = FU.gate("S", "A", "B", data, cal, {"A": hi, "B": hi, "S": sc("S")["ev"]}, B=60)
+            g = FU.gate("S", "A", "B", data, cal, e, B=60)
         self.assertFalse(g["criteria"]["gain_at_least"])
         self.assertFalse(g["passes"])
 
     def test_gate_needs_the_interval_above_zero(self):
-        _b, ev, data, sc = setup(n_base=1200, ben_blocks=60, attack_runs=30)
-        cal = {"A": [0.0] * len(data.cal), "B": [0.0] * len(data.cal), "S": sc("S")["cal"]}
-        hi = [100.0 if w["label"] == "malicious" else 0.0 for w in ev]
+        ev, data, cal, e = self.gate_inputs()
         fake = {"point": 0.5, "ci": [-0.1, 0.9], "a1": 1.0, "a2": 0.5, "usable": 60}
         with mock.patch.object(FU.S, "paired_auroc_diff", return_value=fake):
-            g = FU.gate("S", "A", "B", data, cal, {"A": hi, "B": hi, "S": sc("S")["ev"]}, B=60)
+            g = FU.gate("S", "A", "B", data, cal, e, B=60)
         self.assertTrue(g["criteria"]["gain_at_least"])
         self.assertFalse(g["criteria"]["gain_interval_above_zero"])
         self.assertFalse(g["passes"])
 
     def test_gate_family_regression_fails(self):
-        _b, ev, data, sc = setup(n_base=1200, ben_blocks=60, attack_runs=30)
-        cal = {"A": [0.0] * len(data.cal), "B": [0.0] * len(data.cal), "S": sc("S")["cal"]}
-        hi = [100.0 if (w["label"] == "malicious" and w["behaviour"] == "beh0") else 0.0 for w in ev]      # combination misses family beh1 entirely
-        s = [100.0 if (w["label"] == "malicious") else 0.0 for w in ev]                                    # the single scorer detects both families, with zero benign alerts
-        cal["S"] = [0.0] * len(data.cal)
-        g = FU.gate("S", "A", "B", data, cal, {"A": hi, "B": hi, "S": s}, B=60)
-        self.assertFalse(g["criteria"]["no_family_regression"])
+        ev, data, cal, e = self.gate_inputs(comb_families={"beh0"})
+        g = FU.gate("S", "A", "B", data, cal, e, B=60)
+        self.assertFalse(g["criteria"]["review_queue_no_family_regression_calibration_matched"])
+        self.assertFalse(g["criteria"]["review_queue_recall_not_below_single_calibration_matched"])
         self.assertFalse(g["passes"])
 
 
 class Features(unittest.TestCase):
-    def test_study(self):
+    def test_study_v1(self):
         _b, ev, data, sc = setup(n_base=600, ben_blocks=30, ben_len=30, attack_runs=20)
         from model_pipeline.gie import research_cache as RC
         names = list(RC._v1_module().BEHAVIORAL_FEATURES)
         r = FS.study(ev, names, B=60)
-        rel = {(x["a"], x["b"]): x["b_equals_a_times"] for x in r["exact_multiples"]}
-        self.assertAlmostEqual(rel[(names[0], names[1])], 3.0)
-        self.assertIn(names[3], r["benign"]["constant_features"])
-        flagged = {(x["a"], x["b"]) for x in r["benign"]["pairs_flagged_dependent"]}
+        b = r["v1_entity"]["benign"]
+        rel = {(x["a"], x["b"]): x for x in b["relations"]}
+        self.assertAlmostEqual(rel[(names[0], names[1])]["b_equals_a_times"], 3.0)
+        self.assertTrue(rel[(names[0], names[1])]["exact"])
+        self.assertIn(names[3], b["constant_features"])
+        self.assertEqual(b["features"][names[3]]["class"], FS.CONST_ZERO)
+        self.assertIn("UNKNOWN", b["features"][names[3]]["zero_is_genuine"])       # v1 has no observed marker
+        flagged = {(x["a"], x["b"]) for x in b["pairs_flagged_dependent"]}
         self.assertIn((names[0], names[1]), flagged)
         self.assertNotIn((names[0], names[2]), flagged)
-        self.assertEqual(r["benign"]["entity_windows"], 30 * 30)
+        self.assertEqual(b["rows"], 30 * 30)
+        self.assertEqual(r["benign"], b)
 
     def test_constant_features_never_correlated(self):
         _b, ev, data, sc = setup()
@@ -252,19 +368,161 @@ class Features(unittest.TestCase):
             self.assertNotEqual(x["a"], names[3])
             self.assertNotEqual(x["b"], names[3])
 
+    @staticmethod
+    def v5_windows(n=240, blocks=24):
+        """SYNTHETIC v5 host vectors with masks: f0 variable, f1 = 2*f0 exactly, f2 never observed (value 0), f3 observed in half the windows (equals f0 there), f4 observed and
+        zero everywhere (genuine zero), f5 observed constant 7, f6 independent noise."""
+        rng = np.random.default_rng(3)
+        out = []
+        for i in range(n):
+            f0 = float(rng.integers(1, 50))
+            obs3 = (i % 2 == 0)
+            x = [f0, 2 * f0, 0.0, f0 if obs3 else 0.0, 0.0, 7.0, float(rng.normal())]
+            m = [True, True, False, obs3, True, True, True]
+            out.append({"label": "benign", "run_id": "b", "p_start": float(i // (n // blocks)), "v1": {"e": [0.0] * 17}, "v5_host": {"x": x, "m": m}})
+        return out
 
-class GateRecall(unittest.TestCase):
-    def test_lower_recall_fails_the_gate_even_when_everything_else_passes(self):
-        _b, ev, data, sc = setup(n_base=1200, ben_blocks=60, attack_runs=30)
-        cal = {"A": sc("A")["cal"], "B": sc("B")["cal"], "S": sc("S")["cal"]}
-        evs = {"A": sc("A")["ev"], "B": sc("B")["ev"], "S": sc("S")["ev"]}
-        ok_gain = {"point": 0.5, "ci": [0.2, 0.8], "a1": 1.0, "a2": 0.5, "usable": 60}
-        row = lambda k: {"threshold": 0.0, "runs_detected": k, "runs": 30, "incidents_per_day": 0.1, "by_behaviour_detected": {}}
-        seq = iter([{"20": row(3)}, {"20": row(9)}])       # combination first, then single
-        with mock.patch.object(FU.S, "paired_auroc_diff", return_value=ok_gain), mock.patch.object(FU, "budget_row", side_effect=lambda *a, **k: next(seq)):
-            g = FU.gate("S", "A", "B", data, cal, evs, B=20)
-        self.assertFalse(g["criteria"]["recall_not_below_single"])
-        self.assertFalse(g["passes"])
+    def test_v5_distinguishes_unavailable_partial_constant_and_genuine_zero(self):
+        ev = self.v5_windows()
+        names = ["f%d" % i for i in range(7)]
+        r = FS.study(ev, ["v%d" % i for i in range(17)], B=60, v5_names=names)["v5_host"]["benign"]
+        f = r["features"]
+        self.assertEqual(f["f2"]["class"], FS.UNAVAILABLE)
+        self.assertEqual(f["f2"]["observed"], 0)
+        self.assertEqual(f["f3"]["class"], FS.PARTIAL)
+        self.assertAlmostEqual(f["f3"]["observed_share"], 0.5)
+        self.assertEqual(f["f4"]["class"], FS.CONST_ZERO)
+        self.assertIn("observed", f["f4"]["zero_is_genuine"])
+        self.assertEqual(f["f5"]["class"], FS.CONST_NONZERO)
+        self.assertEqual(f["f0"]["class"], FS.VARIABLE)
+        self.assertEqual(r["unavailable_features"], ["f2"])
+        self.assertEqual(r["partially_observed_features"], ["f3"])
+        self.assertEqual(r["rows_with_any_missing"], 240)          # f2 is missing in every window
+
+    def test_unobserved_is_never_read_as_zero_and_excluded_windows_are_counted(self):
+        ev = self.v5_windows()
+        names = ["f%d" % i for i in range(7)]
+        r = FS.study(ev, ["v%d" % i for i in range(17)], B=60, v5_names=names)["v5_host"]["benign"]
+        flagged = {(x["a"], x["b"]): x for x in r["pairs_flagged_dependent"]}
+        self.assertIn(("f0", "f3"), flagged)                        # equal wherever observed; treating the unobserved half as 0 would break this
+        self.assertEqual(flagged[("f0", "f3")]["n_complete"], 120)
+        self.assertEqual(flagged[("f0", "f3")]["windows_excluded_missing"], 120)
+        self.assertAlmostEqual(flagged[("f0", "f3")]["rho"], 1.0, places=6)
+        self.assertNotIn(("f0", "f6"), flagged)
+        for x in r["pairs_flagged_dependent"]:
+            self.assertNotIn("f2", (x["a"], x["b"]))                # unavailable never correlated
+            self.assertNotIn("f4", (x["a"], x["b"]))                # constant never correlated
+            self.assertNotIn("f5", (x["a"], x["b"]))
+
+    def test_missing_treated_as_zero_would_differ(self):
+        ev = self.v5_windows()
+        X, g = FS.matrix_v5(ev, 0)
+        self.assertTrue(np.isnan(X[1, 3]) and X[0, 3] == X[0, 0])   # unobserved cell is NaN
+        zero_filled = np.nan_to_num(X)
+        from model_pipeline.gie.m42 import stats as S
+        self.assertLess(S.spearman(zero_filled[:, 0], zero_filled[:, 3]), 0.999)   # what a silent zero fill would have produced
+
+    def test_low_support_pairs_are_counted_not_silently_dropped(self):
+        ev = self.v5_windows(n=240)
+        for w in ev:
+            w["v5_host"]["m"][3] = (w["p_start"] == 0.0)            # observed in only a few windows
+        r = FS.study(ev, ["v%d" % i for i in range(17)], B=40, v5_names=["f%d" % i for i in range(7)])["v5_host"]["benign"]
+        self.assertGreater(r["pairs_skipped_low_support"], 0)
+
+    def test_genuinely_zero_feature_is_not_unavailable(self):
+        ev = self.v5_windows()
+        r = FS.study(ev, ["v%d" % i for i in range(17)], B=30, v5_names=["f%d" % i for i in range(7)])["v5_host"]["benign"]
+        self.assertNotIn("f4", r["unavailable_features"])
+        self.assertIn("f4", r["constant_zero_features"])
+
+    def test_relation_evidence_exact_with_blocks_and_interval(self):
+        rng = np.random.default_rng(1)
+        a = rng.integers(0, 5, 400).astype(float)
+        g = [(("r", i // 20)) for i in range(400)]
+        ev = FS.relation_evidence(a, 3 * a, g, B=200)
+        self.assertTrue(ev["exact"])
+        self.assertAlmostEqual(ev["b_equals_a_times"], 3.0)
+        self.assertEqual(ev["violating_windows"], 0)
+        self.assertEqual(ev["holds_share_ci95"], [1.0, 1.0])
+        self.assertEqual(ev["support_blocks"], 20)
+        self.assertAlmostEqual(ev["violation_per_block_upper95"], 1 - 0.025 ** (1 / 20))
+
+    def test_relation_evidence_near_exact_is_reported_not_exact(self):
+        rng = np.random.default_rng(2)
+        a = rng.integers(1, 6, 400).astype(float)
+        b = 3 * a
+        b[7] = 1.0                                                 # one violating window
+        g = [(("r", i // 20)) for i in range(400)]
+        ev = FS.relation_evidence(a, b, g, B=300)
+        self.assertFalse(ev["exact"])
+        self.assertEqual(ev["violating_windows"], 1)
+        self.assertEqual(ev["violating_blocks"], 1)
+        self.assertLess(ev["holds_share"], 1.0)
+        self.assertLess(ev["holds_share_ci95"][0], 1.0)
+        self.assertIsNone(ev["violation_per_block_upper95"])
+
+    def test_relation_support_includes_windows_where_only_one_feature_is_non_zero(self):
+        rng = np.random.default_rng(6)
+        a = rng.integers(1, 6, 400).astype(float)
+        b = 3 * a
+        b[3] = 0.0                                                 # a is non-zero, b is zero: a violation that must count in the support
+        b[9] = 0.0
+        g = [(("r", i // 20)) for i in range(400)]
+        ev = FS.relation_evidence(a, b, g, B=100)
+        self.assertEqual(ev["support_windows"], 400)
+        self.assertEqual(ev["violating_windows"], 2)
+        self.assertFalse(ev["exact"])
+
+    def test_relation_tolerance_is_tight(self):
+        a = np.arange(1, 401, dtype=float)
+        b = 2 * a * (1 + 0.01 * (np.arange(400) % 2))               # 1% apart: not a constant multiple
+        g = [(("r", i // 20)) for i in range(400)]
+        self.assertIsNone(FS.relation_evidence(a, b, g, B=50))
+
+    def test_relation_evidence_weak_or_unsupported_is_none(self):
+        rng = np.random.default_rng(4)
+        a = rng.integers(1, 6, 400).astype(float)
+        g = [(("r", i // 20)) for i in range(400)]
+        self.assertIsNone(FS.relation_evidence(a, rng.integers(1, 6, 400).astype(float), g, B=30))       # independent: not a relation
+        self.assertIsNone(FS.relation_evidence(a[:10], a[:10] * 2, g[:10], B=30))                          # below the support limit
+        self.assertIsNone(FS.relation_evidence(np.zeros(400), np.zeros(400), g, B=30))                    # no support at all (genuine zeros)
+
+    def test_relation_evidence_ignores_unobserved_windows(self):
+        a = np.arange(1, 101, dtype=float)
+        b = 2 * a
+        b[::2] = np.nan
+        g = [(("r", i // 10)) for i in range(100)]
+        ev = FS.relation_evidence(a, b, g, B=50)
+        self.assertEqual(ev["support_windows"], 50)
+        self.assertTrue(ev["exact"])
+
+    def test_no_windows_of_one_label_gives_empty_record(self):
+        r = FS.study(self.v5_windows(), ["v%d" % i for i in range(17)], B=20, v5_names=["f%d" % i for i in range(7)])
+        self.assertEqual(r["v5_host"]["attack"]["rows"], 0)
+        self.assertEqual(r["v1_entity"]["attack"]["pairs_tested"], 0)
+
+    def test_profile_classes(self):
+        self.assertEqual(FS.profile([np.nan, np.nan], "x")["class"], FS.UNAVAILABLE)
+        self.assertEqual(FS.profile([0.0, np.nan], "x")["class"], FS.PARTIAL)
+        self.assertTrue(FS.profile([0.0, np.nan], "x")["constant_on_observed"])
+        self.assertEqual(FS.profile([0.0, 0.0], "x")["class"], FS.CONST_ZERO)
+        self.assertEqual(FS.profile([2.0, 2.0], "x")["class"], FS.CONST_NONZERO)
+        self.assertEqual(FS.profile([0.0, 1.0], "x")["class"], FS.VARIABLE)
+
+    def test_v1_missing_values_use_the_pairwise_path_and_are_counted(self):
+        _b, ev, data, sc = setup(n_base=600, ben_blocks=30, ben_len=30, attack_runs=20)
+        from model_pipeline.gie import research_cache as RC
+        names = list(RC._v1_module().BEHAVIORAL_FEATURES)
+        for k, w in enumerate(ev):
+            if k % 4 == 0:
+                for v in w["v1"].values():
+                    v[4] = None                                       # feature 4 unobserved in a quarter of the windows
+        b = FS.study(ev, names, B=40)["v1_entity"]["benign"]
+        self.assertEqual(b["features"][names[4]]["class"], FS.PARTIAL)
+        self.assertGreater(b["rows_with_any_missing"], 0)
+        flagged = {(x["a"], x["b"]): x for x in b["pairs_flagged_dependent"]}
+        self.assertIn((names[0], names[1]), flagged)
+        self.assertGreater(flagged[(names[0], names[4])]["windows_excluded_missing"], 0) if (names[0], names[4]) in flagged else None
 
 
 if __name__ == "__main__":
