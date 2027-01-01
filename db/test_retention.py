@@ -1,6 +1,7 @@
 """WI-PR-02 retention: nothing goes without a configured period; dry run counts; apply deletes only old rows. GHOST_PG_DSN to a *_test db."""
 import os
 import unittest
+from datetime import datetime, timezone
 
 import ghostit_db as G
 import stores as S
@@ -16,7 +17,7 @@ class Retention(unittest.TestCase):
         S.upsert_endpoint(self.c, "t", "ep", hostname="h")
         S.upsert_incident(self.c, T.inc("i1", host="h", tenant_id="t"))
         for i in ("new", "old"):
-            S.upsert_alert(self.c, dict(alert_id=i, incident_id="i1", tenant_id="t", source="ebpf", severity="high", ts=T.T0, host="h"))
+            S.upsert_alert(self.c, dict(alert_id=i, incident_id="i1", tenant_id="t", source="ebpf", severity="high", ts=datetime.now(timezone.utc), host="h"))      # relative to now: a fixed date ages past the 365-day window
         n = self.c.execute("SELECT count(*) AS n FROM alerts").fetchone()["n"]
         self.assertGreater(n, 0, "the fixture incident must carry at least one alert")
         self.old = self.c.execute("UPDATE alerts SET ts = now() - interval '400 days' WHERE alert_id = 'old'").rowcount
