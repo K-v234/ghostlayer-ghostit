@@ -1,0 +1,111 @@
+"""Native-to-canonical event type registry and canonical field semantics (Ghost Event Contract v1, draft).
+
+Evidence labels: CODE-DERIVED (read from source in this repo), PROJECT-AUDIT (stated in the M4.1e audit, not re-verified here),
+UNVERIFIED. Nothing here is a detection claim, and nothing here changes a live path."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+CONTRACT_VERSION = "ghost.event.contract.v1-draft1"
+
+# canonical types that the sender mapper (agent/sender/src/mapper.rs canonical_type) already produces
+MAPPER_CANONICAL = ("process_exec", "process_exit", "net_connect", "file_open", "file_write", "file_rename", "file_delete")
+
+
+@dataclass(frozen=True)
+class NativeEvent:
+    native_type: str
+    platforms: Tuple[str, ...]          # ("linux",), ("windows",) or ("unverified",) when only the mapper names it
+    canonical_type: Optional[str]       # None = no canonical type defined yet; the native name passes through unchanged
+    mapped_by_sender: bool              # True when mapper.rs canonical_type() already maps it
+    evidence: str
+    note: str = ""
+
+
+def _m(native, platforms, canon, ev, note=""):
+    return NativeEvent(native, platforms, canon, canon is not None, ev, note)
+
+
+def _u(native, platforms, ev, note=""):
+    return NativeEvent(native, platforms, None, False, ev, note)
+
+
+NATIVE_EVENTS = (
+    # mapped today by the sender
+    _m("exec", ("unverified",), "process_exec", "CODE-DERIVED mapper.rs"),
+    _m("execve", ("unverified",), "process_exec", "CODE-DERIVED mapper.rs"),
+    _m("process_exec", ("windows",), "process_exec", "CODE-DERIVED mapper.rs"),
+    _m("exit", ("unverified",), "process_exit", "CODE-DERIVED mapper.rs"),
+    _m("process_exit", ("windows",), "process_exit", "CODE-DERIVED mapper.rs"),
+    _m("connect", ("unverified",), "net_connect", "CODE-DERIVED mapper.rs"),
+    _m("tcp_connect", ("unverified",), "net_connect", "CODE-DERIVED mapper.rs"),
+    _m("net_connect", ("windows",), "net_connect", "CODE-DERIVED mapper.rs"),
+    _m("open", ("unverified",), "file_open", "CODE-DERIVED mapper.rs"),
+    _m("file_open", ("windows",), "file_open", "CODE-DERIVED mapper.rs"),
+    _m("write", ("linux",), "file_write", "CODE-DERIVED mapper.rs; PROJECT-AUDIT platform"),
+    _m("file_write", ("windows",), "file_write", "CODE-DERIVED mapper.rs"),
+    _m("rename", ("linux",), "file_rename", "CODE-DERIVED mapper.rs; PROJECT-AUDIT platform"),
+    _m("file_rename", ("windows",), "file_rename", "CODE-DERIVED mapper.rs; PROJECT-AUDIT platform"),
+    _m("unlink", ("linux",), "file_delete", "CODE-DERIVED mapper.rs; PROJECT-AUDIT platform"),
+    _m("file_delete", ("windows",), "file_delete", "CODE-DERIVED mapper.rs; PROJECT-AUDIT platform"),
+    # emitted by an agent but not mapped to a canonical type yet (proposed targets are in the M4.4 plan, not decided here)
+    _u("entropy_read", ("linux",), "PROJECT-AUDIT platform; name present in agent source"),
+    _u("memory_exec", ("windows",), "PROJECT-AUDIT platform; name present in agent source"),
+    _u("thread_inject", ("windows",), "PROJECT-AUDIT platform; name present in agent source"),
+    _u("mmap_exec", ("unverified",), "name present in agent source; platform not checked"),
+    _u("mprotect", ("unverified",), "name present in agent source; platform not checked"),
+    _u("setuid", ("unverified",), "name present in agent source; platform not checked"),
+    _u("setgid", ("unverified",), "name present in agent source; platform not checked"),
+    _u("capset", ("unverified",), "name present in agent source; platform not checked"),
+    _u("ptrace", ("unverified",), "name present in agent source; platform not checked"),
+    _u("setns", ("unverified",), "name present in agent source; platform not checked"),
+    _u("cap_check", ("unverified",), "name present in agent source; platform not checked"),
+    _u("auth_failure", ("linux",), "PROJECT-AUDIT: emitted but never exercised in the lab (UNEXERCISED)"),
+    _u("telemetry_loss", ("linux",), "CODE-DERIVED agent/rust/src/lossreport.rs; carries loss counters, not activity"),
+)
+
+BY_NATIVE = {e.native_type: e for e in NATIVE_EVENTS}
+
+
+def canonical_for(native_type: str) -> str:
+    """Canonical type for a native name, or the native name unchanged when none is defined (never hidden, never invented)."""
+    e = BY_NATIVE.get(native_type)
+    return e.canonical_type if e and e.canonical_type else native_type
+
+
+@dataclass(frozen=True)
+class FieldSpec:
+    name: str
+    unit: str
+    semantics: str
+    clock_or_scope: str
+    known_issue: str = ""
+
+
+FIELDS = (
+    FieldSpec("event_id", "string", "Identity of one logical event; copies (retry, replay) share it.", "per boot or collector start"),
+    FieldSpec("boot_id", "string", "Boot or collector-run scope of event_id and sequence.", "per boot"),
+    FieldSpec("monotonic_sequence", "uint64", "Order of pushes within a boot; NOT identity.", "per boot"),
+    FieldSpec("event_time_ns", "ns since epoch", "Producer wall-clock timestamp when supplied, otherwise the time the sender received the record.",
+              "mixed: producer clock or sender receive clock",
+              "CODE-DERIVED mapper.rs: the clock source is not recorded, so the two cases cannot be told apart downstream."),
+    FieldSpec("source_platform", "string", "Platform of the producing agent.", "n/a"),
+    FieldSpec("native_event_type", "string", "Exactly what the producer sent; the original is never overwritten.", "n/a"),
+    FieldSpec("canonical_type", "string", "Comparable event name across platforms; equals native name when none is defined.", "n/a"),
+    FieldSpec("pid", "uint32", "Process id of the acting process.", "per boot",
+              "CODE-DERIVED mapper.rs: a missing pid is written as 0 (unwrap_or(0)); the wire format cannot tell missing from zero."),
+    FieldSpec("process_start_time_ns", "ns", "Start time of the acting process; with pid it names the process instance.", "producer clock",
+              "CODE-DERIVED mapper.rs: missing is written as 0."),
+    FieldSpec("ppid", "uint32", "Parent process id.", "per boot", "CODE-DERIVED mapper.rs: missing is written as 0."),
+    FieldSpec("parent_start_time_ns", "ns", "Start time of the parent; with ppid it names the parent instance.", "producer clock",
+              "CODE-DERIVED mapper.rs: missing is written as 0; PROJECT-AUDIT: Windows parent often unknown."),
+    FieldSpec("comm", "string", "Short process name.", "n/a", "PROJECT-AUDIT: Windows names carry .exe and mixed case; width-limited."),
+    FieldSpec("exe_path", "string", "Executable path.", "n/a", "PROJECT-AUDIT: Windows path length limit (share UNVERIFIED)."),
+    FieldSpec("cmdline", "string", "Command line as stored.", "n/a", "PROJECT-AUDIT: Windows command lines cut at 55 bytes; mostly empty for several programs."),
+    FieldSpec("uid", "uint32", "Numeric user id where the platform has one.", "n/a", "CODE-DERIVED mapper.rs: missing is written as 0, which is also root on Linux."),
+    FieldSpec("user", "string", "User name where reported.", "n/a"),
+    FieldSpec("attributes", "map<string,string>", "Remaining native fields, stringified; numeric and boolean origin kept in _num and _bool.", "n/a",
+              "CODE-DERIVED mapper.rs: attribute count, key and value lengths are capped; clipped values are flagged by <key>_orig_len for at most 3 keys."),
+)
+FIELD_BY_NAME = {f.name: f for f in FIELDS}
