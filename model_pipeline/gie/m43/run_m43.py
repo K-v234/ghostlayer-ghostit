@@ -46,6 +46,16 @@ def git_sha():
         return ""
 
 
+def git_clean(root=None):
+    """True only if git says the working tree has NO modification, staged change or untracked file (read-only: `status --porcelain`, no index refresh). Any error or a
+    directory that is not a git checkout is NOT clean: an unknown state is never reported as clean."""
+    try:
+        out = subprocess.run(["git", "--no-optional-locks", "-C", root or FZ.ROOT, "status", "--porcelain"], capture_output=True, text=True, timeout=60)
+        return out.returncode == 0 and out.stdout.strip() == ""
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def evidence(t):
     """Accepted / usable counts per candidate from the extractor's raw totals (specification section 3)."""
     w = t["write_path"] + t["write_nopath"]
@@ -128,7 +138,7 @@ def run(host, events_path, hash_input=True):
     after = FZ.hashes()
     changed = [p for p in FZ.FROZEN if before[p] != after[p] or after[p] != FZ.FROZEN[p]]
     r = build(view, raw, counts)
-    r.update(host=host, code_sha=git_sha(), input=info, frozen={"changed": changed, "checked": len(FZ.FROZEN), "before": before, "after": after})
+    r.update(host=host, code_sha=git_sha(), clean_worktree=git_clean(), input=info, frozen={"changed": changed, "checked": len(FZ.FROZEN), "before": before, "after": after})
     return r
 
 
@@ -138,7 +148,8 @@ def render(r):
          "events fed %d, own-engine skipped %d, out-of-order skipped %d, entity-windows %d (%d with a non-zero value)" % (
              r["counts"]["events_fed"], r["counts"]["own_engine_events_skipped"], r["counts"]["out_of_order_skipped"], r["counts"]["windows"], r["counts"]["windows_with_a_nonzero_value"]),
          "frozen files checked %d, changed %d %s" % (r["frozen"]["checked"], len(r["frozen"]["changed"]), r["frozen"]["changed"]),
-         "reconcile with the independent raw tally: %s" % ("OK" if r["reconcile_ok"] else "FAILED"), ""]
+         "reconcile with the independent raw tally: %s" % ("OK" if r["reconcile_ok"] else "FAILED"),
+         "code %s, clean working tree: %s" % (r.get("code_sha", "")[:12] or "unknown", r.get("clean_worktree")), ""]
     for k, x in r["reconcile"].items():
         L.append("  %-22s extractor %d  raw %d  %s" % (k, x["extractor"], x["raw"], "equal" if x["equal"] else "DIFFERENT"))
     L.append("")
@@ -169,17 +180,18 @@ def render(r):
 
 
 def compare(a, b):
-    """Reproducibility needs ALL of: the same input SHA-256, the same result digest, the same candidate states, the same code SHA (recorded and non-empty) and the same mapping
-    version. Identical computed results from two different input files, or from two different code states, are NOT a reproduction."""
+    """Reproducibility needs ALL of: the same input SHA-256, the same result digest, the same candidate states, the same code SHA (recorded and non-empty), the same non-empty
+    mapping version, and a clean git working tree in BOTH runs (a commit SHA says nothing about uncommitted edits). Identical computed results from two different input files, or from two different code states, are NOT a reproduction."""
     sa = {n: c["state"] for n, c in a["candidates"].items()}
     sb = {n: c["state"] for n, c in b["candidates"].items()}
     same_in = a["input"].get("sha256") is not None and a["input"].get("sha256") == b["input"].get("sha256")
     same_digest = a["digest"] == b["digest"]
     same_states = sa == sb
     same_code = bool(a.get("code_sha")) and a.get("code_sha") == b.get("code_sha")
-    same_map = a.get("mapping_version") is not None and a.get("mapping_version") == b.get("mapping_version")
+    same_map = bool(a.get("mapping_version")) and a.get("mapping_version") == b.get("mapping_version")
+    clean = a.get("clean_worktree") is True and b.get("clean_worktree") is True
     return {"same_input": same_in, "same_digest": same_digest, "same_states": same_states, "same_code_sha": same_code, "same_mapping_version": same_map,
-            "reproducible": same_in and same_digest and same_states and same_code and same_map}
+            "both_worktrees_clean": clean, "reproducible": same_in and same_digest and same_states and same_code and same_map and clean}
 
 
 def main(argv=None):

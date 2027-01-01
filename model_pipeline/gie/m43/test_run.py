@@ -36,6 +36,9 @@ class Run(unittest.TestCase):
         self.sha = mock.patch.object(R, "git_sha", return_value="a" * 40)
         self.sha.start()
         self.addCleanup(self.sha.stop)
+        self.clean = mock.patch.object(R, "git_clean", return_value=True)
+        self.clean.start()
+        self.addCleanup(self.clean.stop)
         self.d = tempfile.mkdtemp()
         self.ev = os.path.join(self.d, "events.jsonl")
         write_events(self.ev, corpus())
@@ -53,7 +56,8 @@ class Run(unittest.TestCase):
 
     def test_two_runs_reproduce(self):
         a, b = R.run(HOST, self.ev), R.run(HOST, self.ev)
-        self.assertEqual(R.compare(a, b), {"same_input": True, "same_digest": True, "same_states": True, "same_code_sha": True, "same_mapping_version": True, "reproducible": True})
+        self.assertEqual(R.compare(a, b), {"same_input": True, "same_digest": True, "same_states": True, "same_code_sha": True, "same_mapping_version": True,
+                                           "both_worktrees_clean": True, "reproducible": True})
 
     def test_two_different_input_files_with_identical_results_are_not_a_reproduction(self):
         twin = os.path.join(self.d, "twin.jsonl")
@@ -97,6 +101,47 @@ class Run(unittest.TestCase):
         self.assertTrue(c["same_input"] and c["same_digest"] and c["same_states"] and c["same_code_sha"])
         self.assertFalse(c["same_mapping_version"])
         self.assertFalse(c["reproducible"])
+
+    def test_the_run_records_the_worktree_state(self):
+        self.assertIs(R.run(HOST, self.ev)["clean_worktree"], True)
+        with mock.patch.object(R, "git_clean", return_value=False):
+            r = R.run(HOST, self.ev)
+        self.assertIs(r["clean_worktree"], False)
+        self.assertIn("clean working tree: False", R.render(r))
+
+    def test_a_dirty_worktree_in_either_run_is_not_a_reproduction(self):
+        clean = R.run(HOST, self.ev)
+        with mock.patch.object(R, "git_clean", return_value=False):
+            dirty = R.run(HOST, self.ev)
+        for a, b in ((clean, dirty), (dirty, clean), (dirty, dirty)):
+            c = R.compare(a, b)
+            self.assertTrue(c["same_input"] and c["same_digest"] and c["same_states"] and c["same_code_sha"] and c["same_mapping_version"])
+            self.assertFalse(c["both_worktrees_clean"])
+            self.assertFalse(c["reproducible"])
+        self.assertTrue(R.compare(clean, clean)["reproducible"])
+
+    def test_an_unrecorded_or_non_boolean_worktree_state_is_not_clean(self):
+        a = R.run(HOST, self.ev)
+        for bad in (None, "clean", 1, "True"):
+            b = dict(a, clean_worktree=bad)
+            self.assertFalse(R.compare(a, b)["reproducible"], repr(bad))
+        b = dict(a)
+        del b["clean_worktree"]
+        self.assertFalse(R.compare(a, b)["reproducible"])
+
+    def test_an_empty_or_missing_mapping_version_is_not_a_reproduction(self):
+        a = R.run(HOST, self.ev)
+        for bad in ("", None):
+            x, y = dict(a, mapping_version=bad), dict(a, mapping_version=bad)
+            c = R.compare(x, y)
+            self.assertFalse(c["same_mapping_version"], repr(bad))
+            self.assertFalse(c["reproducible"], repr(bad))
+        z = dict(a)
+        del z["mapping_version"]
+        self.assertFalse(R.compare(z, dict(z))["reproducible"])
+        with mock.patch.object(V, "MAPPING_VERSION", ""):
+            e1, e2 = R.run(HOST, self.ev), R.run(HOST, self.ev)
+        self.assertFalse(R.compare(e1, e2)["reproducible"])
 
     def test_a_different_digest_or_states_is_not_a_reproduction(self):
         a = R.run(HOST, self.ev)
@@ -182,6 +227,64 @@ class Run(unittest.TestCase):
         self.assertEqual(len(FZ.FROZEN), 22)
         for rel in FZ.FROZEN:
             self.assertTrue(os.path.exists(os.path.join(ROOT, rel)), rel)
+
+
+class GitClean(unittest.TestCase):
+    """The real check against throw-away git repositories (no network, nothing outside a temp directory)."""
+
+    def git(self, d, *args):
+        subprocess.run(["git", "-C", d, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"] + list(args), check=True, capture_output=True, timeout=60)
+
+    def repo(self):
+        d = tempfile.mkdtemp()
+        subprocess.run(["git", "init", "-q", d], check=True, capture_output=True, timeout=60)
+        with open(os.path.join(d, "a.txt"), "w") as fh:
+            fh.write("one\n")
+        self.git(d, "add", "a.txt")
+        self.git(d, "commit", "-q", "-m", "first")
+        return d
+
+    def test_clean_tree(self):
+        self.assertIs(R.git_clean(self.repo()), True)
+
+    def test_modified_tracked_file(self):
+        d = self.repo()
+        with open(os.path.join(d, "a.txt"), "a") as fh:
+            fh.write("two\n")
+        self.assertIs(R.git_clean(d), False)
+
+    def test_staged_change(self):
+        d = self.repo()
+        with open(os.path.join(d, "a.txt"), "a") as fh:
+            fh.write("two\n")
+        self.git(d, "add", "a.txt")
+        self.assertIs(R.git_clean(d), False)
+
+    def test_untracked_file(self):
+        d = self.repo()
+        with open(os.path.join(d, "new.py"), "w") as fh:
+            fh.write("x = 1\n")
+        self.assertIs(R.git_clean(d), False)
+
+    def test_not_a_git_checkout_or_missing_directory_is_not_clean(self):
+        self.assertIs(R.git_clean(tempfile.mkdtemp()), False)
+        self.assertIs(R.git_clean(os.path.join(tempfile.mkdtemp(), "nope")), False)
+
+    def test_the_check_does_not_change_the_tree(self):
+        d = self.repo()
+        before = subprocess.run(["git", "-C", d, "status", "--porcelain"], capture_output=True, text=True).stdout
+        R.git_clean(d)
+        R.git_clean(d)
+        self.assertEqual(before, subprocess.run(["git", "-C", d, "status", "--porcelain"], capture_output=True, text=True).stdout)
+
+    def test_a_failing_or_missing_git_is_not_clean(self):
+        d = self.repo()
+        for exc in (FileNotFoundError("git"), subprocess.TimeoutExpired("git", 1), subprocess.SubprocessError("x")):
+            with mock.patch.object(R.subprocess, "run", side_effect=exc):
+                self.assertIs(R.git_clean(d), False, repr(exc))
+
+    def test_this_checkout_can_be_judged(self):
+        self.assertIn(R.git_clean(), (True, False))
 
 
 class Isolation(unittest.TestCase):
