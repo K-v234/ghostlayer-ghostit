@@ -63,7 +63,7 @@ class Conformance(unittest.TestCase):
                 self.assertIsNone(number_or_none(r.get(f.name)), f.name)
 
     def test_fuzz_no_silent_zero_and_no_unexpected_error(self):
-        rng = random.Random(44)
+        rng = random.Random(44)  # nosec B311 - seeded test-data generator, not security use
         vals = [None, 0, 1, -1, 2**40, True, "", "x", "a" * 80, 3.5, [], {}]
         for n in range(4000):
             for key, adapt in (("event_type", L.adapt), ("type", W.adapt)):
