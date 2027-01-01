@@ -74,7 +74,7 @@ Every run result records: input cache sha256 for both caches, result digest, cod
 - Misreading independence: statistical independence of two scorers does not make either detect attacks; that is why eligibility is required first.
 
 ## 9. Files a future implementation PR may modify
-New files only, under `model_pipeline/gie/m42/`: `__init__.py`, `vocab.py` (constants, labels), `load.py`, `scorers.py` (thin read-only wrappers), `stats.py` (Spearman, block bootstrap, AUROC, co-alert), `pairs.py`, `fusion.py`, `frozen.py`, `run_m42.py`, `fixtures.py`, `test_stats.py`, `test_pairs.py`, `test_run.py`, `mutation_check.py`. One PR.
+New files only, under the M4.2 package directory in `model_pipeline/gie/` (name in the merged PR #287): `__init__.py`, `vocab.py` (constants, labels), `load.py`, `scorers.py` (thin read-only wrappers), `stats.py` (Spearman, block bootstrap, AUROC, co-alert), `pairs.py`, `fusion.py`, `frozen.py`, `run_` script (named in the merged package), `fixtures.py`, `test_stats.py`, `test_pairs.py`, `test_run.py`, `mutation_check.py`. One PR.
 
 ## 10. Prohibited files and operations
 - Any existing file, including `detection/*`, `features.py`, `baseline.py`, `engine.py`, `research_eval.py`, `candidates.py`, `snn_controls.py`, `research_cache.py`, `family_eval.py`, `live_replay*.py`, `capture.py`, models, thresholds, baselines, agents, storage, GCRF.
