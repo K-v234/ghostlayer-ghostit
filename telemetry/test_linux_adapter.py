@@ -89,7 +89,7 @@ class LinuxNetwork(unittest.TestCase):
         self.assertEqual(r.get("dst_addr").provenance, "adapter")
 
     def test_bad_destinations_are_missing(self):
-        for p in ("/tmp/x.sock", "10.0.0.5", "300.1.1.1:80", "1.2.3.4:70000", "1.2.3.4:0"):
+        for p in ("/run/x.sock", "10.0.0.5", "300.1.1.1:80", "1.2.3.4:70000", "1.2.3.4:0"):
             r = adapt({"event_type": "tcp_connect", "pid": 1, "path": p})
             self.assertIs(r.get("dst_addr").state, A.MISSING, p)
             self.assertIs(r.get("dst_port").state, A.MISSING, p)
