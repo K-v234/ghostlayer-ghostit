@@ -298,9 +298,9 @@ class Saturation(unittest.TestCase):
 
     def test_saturated_row_is_uninformative_not_independent(self):
         c = cc(1.0, [1.0, 1.0], n=230, a=230, b=10)
-        self.assertEqual(S.label_budget(rho(0.0, 0.1), c, amended=False), V.INDEPENDENT)      # the original label
+        self.assertEqual(S.label_budget(rho(0.0, 0.1), c, rule=V.RULE_V1), V.INDEPENDENT)      # the original label
         self.assertEqual(S.label_budget(rho(0.0, 0.1), c), V.UNINFORMATIVE)
-        self.assertEqual(S.label_budget(rho(0.0, 0.1), c, amended=True), V.UNINFORMATIVE)
+        self.assertEqual(S.label_budget(rho(0.0, 0.1), c, rule=V.RULE_A1), V.UNINFORMATIVE)
 
     def test_saturated_row_is_uninformative_whatever_else_is_true(self):
         self.assertEqual(S.label_budget(rho(0, 0, "UNDEFINED"), cc(None, None, a=230)), V.UNINFORMATIVE)
@@ -309,10 +309,10 @@ class Saturation(unittest.TestCase):
     def test_unsaturated_rows_keep_the_original_label(self):
         for r, c in ((rho(0.0, 0.1), cc(1.0, [0.8, 1.2], a=100)), (rho(0.0, 0.1), cc(3.0, [2.5, 3.5], a=100)), (rho(0.0, 0.3), cc(1.0, [0.8, 1.2], a=100)),
                      (rho(0.7, 0.9), cc(None, None, a=100)), (rho(0.0, 0.1), cc(None, None, a=100))):
-            self.assertEqual(S.label_budget(r, c), S.label_budget(r, c, amended=False))
+            self.assertEqual(S.label_budget(r, c), S.label_budget(r, c, rule=V.RULE_V1))
 
     def test_original_flag_never_gives_uninformative(self):
-        self.assertNotEqual(S.label_budget(rho(0.0, 0.1), cc(None, None, a=230), amended=False), V.UNINFORMATIVE)
+        self.assertNotEqual(S.label_budget(rho(0.0, 0.1), cc(None, None, a=230), rule=V.RULE_V1), V.UNINFORMATIVE)
 
     def test_pair_with_only_saturated_defined_rows_is_not_independent(self):
         per = {"100.0": (cc(1.0, [1.0, 1.0], a=230), V.UNINFORMATIVE), "200.0": (cc(1.0, [1.0, 1.0], a=230), V.UNINFORMATIVE)}
@@ -322,7 +322,7 @@ class Saturation(unittest.TestCase):
         per = {"20.0": (cc(None, None, a=230), V.UNINFORMATIVE), "50.0": (cc(None, None, a=230), V.UNINFORMATIVE),
                "100.0": (cc(1.0, [1.0, 1.0], a=230), V.UNINFORMATIVE), "200.0": (cc(1.0, [1.0, 1.0], a=230), V.UNINFORMATIVE)}
         self.assertEqual(S.label_pair(rho(0.0, 0.1), per), V.INCONCLUSIVE)
-        orig = {n: (c, S.label_budget(rho(0.0, 0.1), c, amended=False)) for n, (c, _l) in per.items()}
+        orig = {n: (c, S.label_budget(rho(0.0, 0.1), c, rule=V.RULE_V1)) for n, (c, _l) in per.items()}
         self.assertEqual(S.label_pair(rho(0.0, 0.1), orig), V.INDEPENDENT)       # what v1 said
 
     def test_mixed_rows_one_informative_independent_row_is_enough(self):
@@ -370,18 +370,18 @@ class RecordedLinuxRun1(unittest.TestCase):
         ("e3_ewma_mahalanobis", "e3_snn_mean_of_10_seeds"): ([0.002, 0.158], [("20.0", 4, 115, 2, 2.0, None, None), ("50.0", 12, 139, 6, 7.25, None, None), ("100.0", 14, 150, 8, 9.13, None, None), ("200.0", 16, 166, 11, 11.55, 0.953, [0.614, 1.306])]),
     }
 
-    def rows(self, key, amended):
+    def rows(self, key, rule):
         rci, rows = self.PAIRS[key]
         r = rho(rci[0], rci[1])
         per = {}
         for b, a, bb, obs, exp, ratio, ci in rows:
             c = {"n": self.N, "alerts_a": a, "alerts_b": bb, "observed": obs, "expected": exp, "ratio": ratio, "ci": ci, "status": "OK" if ratio is not None else "UNDEFINED"}
-            per[b] = (c, S.label_budget(r, c, amended=amended))
+            per[b] = (c, S.label_budget(r, c, rule=rule))
         return r, per
 
     def test_the_original_rule_reproduces_the_recorded_labels(self):
         for key in self.PAIRS:
-            r, per = self.rows(key, amended=False)
+            r, per = self.rows(key, V.RULE_V1)
             self.assertEqual(S.label_pair(r, per), V.INDEPENDENT, key)
             for b, (c, l) in per.items():
                 self.assertEqual(l, V.INDEPENDENT if c["ratio"] is not None else V.INCONCLUSIVE, (key, b))
@@ -390,7 +390,7 @@ class RecordedLinuxRun1(unittest.TestCase):
         six = [k for k in self.PAIRS if k != ("e3_ewma_mahalanobis", "e3_snn_mean_of_10_seeds")]
         self.assertEqual(len(six), 6)
         for key in six:
-            r, per = self.rows(key, amended=True)
+            r, per = self.rows(key, V.RULE_A1)
             self.assertEqual(S.label_pair(r, per), V.INCONCLUSIVE, key)
             for b, (c, l) in per.items():
                 if c["ratio"] is not None:
@@ -399,10 +399,161 @@ class RecordedLinuxRun1(unittest.TestCase):
 
     def test_the_one_pair_with_an_informative_row_stays_independent(self):
         key = ("e3_ewma_mahalanobis", "e3_snn_mean_of_10_seeds")
-        r, per = self.rows(key, amended=True)
+        r, per = self.rows(key, V.RULE_A1)
         self.assertEqual(S.label_pair(r, per), V.INDEPENDENT)
         self.assertFalse(any(S.is_saturated(c) for c, _l in per.values()))
         self.assertEqual(per["200.0"][1], V.INDEPENDENT)
+
+
+class RatioPower(unittest.TestCase):
+    """Post-hoc amendment M4.2-A2. A row's co-alert ratio evidence is UNINFORMATIVE when n / max(alerts_A, alerts_B) < 2 (either scorer flags more than half of the benign windows)."""
+
+    def test_constant_and_rule_sets(self):
+        self.assertEqual(V.INFORMATIVE_MAX_RATIO, 2.0)
+        self.assertEqual(V.INFORMATIVE_MAX_RATIO, V.RATIO_DEPENDENT)
+        self.assertEqual(V.RULES, ("v1", "a1", "a2"))
+        self.assertEqual(V.RULE_CURRENT, V.RULE_A2)
+        self.assertIn("POST-HOC", V.AMENDMENT_A2["status"])
+        self.assertIn("not an originally pre-registered rule", V.AMENDMENT_A2["status"])
+        self.assertEqual(V.AMENDMENT_A2["builds_on"], "M4.2-A1")
+        self.assertEqual(V.STUDY_VERSION, "m42.study.v1-amend2")
+        self.assertNotIn(V.STUDY_VERSION, ("m42.study.v1", V.A1_STUDY_VERSION))
+
+    def test_max_attainable_ratio_is_exact_and_uses_the_larger_alert_count(self):
+        from fractions import Fraction
+        self.assertEqual(S.max_attainable_ratio(cc(1.0, [1.0, 1.0], n=230, a=16, b=166)), Fraction(230, 166))
+        self.assertEqual(S.max_attainable_ratio(cc(1.0, [1.0, 1.0], n=230, a=166, b=16)), Fraction(115, 83))      # reduced fraction, order of A and B does not matter
+        self.assertEqual(S.max_attainable_ratio(cc(1.0, [1.0, 1.0], n=230, a=10, b=10)), Fraction(23))
+        self.assertAlmostEqual(float(S.max_attainable_ratio(cc(1.0, [1.0, 1.0], n=230, a=16, b=166))), 1.3855, places=4)
+
+    def test_max_attainable_ratio_is_none_without_counts_or_alerts(self):
+        self.assertIsNone(S.max_attainable_ratio(co(1.0, [1.0, 1.0])))
+        self.assertIsNone(S.max_attainable_ratio({"n": 0, "alerts_a": 0, "alerts_b": 0}))
+        self.assertIsNone(S.max_attainable_ratio({"n": 230, "alerts_a": 0, "alerts_b": 0}))
+        self.assertIsNone(S.max_attainable_ratio({"n": 230, "alerts_a": None, "alerts_b": 5}))
+        self.assertFalse(S.is_low_power(co(1.0, [1.0, 1.0])))
+        self.assertFalse(S.is_low_power({"n": 230, "alerts_a": 0, "alerts_b": 0}))
+
+    def test_boundary_exactly_two_is_informative_below_two_is_not(self):
+        self.assertFalse(S.is_low_power(cc(1.0, [0.8, 1.2], n=20, a=10, b=1)))        # 20/10 = 2 exactly
+        self.assertTrue(S.is_low_power(cc(1.0, [0.8, 1.2], n=20, a=11, b=1)))         # 20/11 = 1.82
+        self.assertFalse(S.is_low_power(cc(1.0, [0.8, 1.2], n=230, a=115, b=4)))      # 230/115 = 2 exactly: the 20/day SNN row
+        self.assertTrue(S.is_low_power(cc(1.0, [0.8, 1.2], n=230, a=4, b=116)))       # 230/116 = 1.98
+        self.assertTrue(S.is_low_power(cc(1.0, [0.8, 1.2], n=230, a=16, b=166)))
+
+    def test_equivalent_to_more_than_half_flagged(self):
+        for n in (1, 2, 3, 7, 20, 100, 230, 231):
+            for m in range(1, n + 1):
+                self.assertEqual(S.is_low_power({"n": n, "alerts_a": m, "alerts_b": 0}), 2 * m > n, (n, m))
+
+    def test_rule_sets_differ_only_where_they_should(self):
+        sat = cc(1.0, [1.0, 1.0], a=230, b=10)
+        low = cc(0.95, [0.6, 1.3], n=230, a=16, b=166)
+        ok = cc(1.0, [0.8, 1.2], n=230, a=16, b=14)
+        self.assertIsNone(S.uninformative_reason(sat, V.RULE_V1))
+        self.assertIsNone(S.uninformative_reason(low, V.RULE_V1))
+        self.assertEqual(S.uninformative_reason(sat, V.RULE_A1), "saturated")
+        self.assertIsNone(S.uninformative_reason(low, V.RULE_A1))                        # A1 alone does not call a 72% scorer uninformative
+        self.assertEqual(S.uninformative_reason(sat, V.RULE_A2), "saturated")            # saturation is reported first
+        self.assertEqual(S.uninformative_reason(low, V.RULE_A2), "low_power")
+        self.assertIsNone(S.uninformative_reason(ok, V.RULE_A2))
+        self.assertEqual(S.uninformative_reason(low), "low_power")                       # the default is the current rule
+
+    def test_an_unknown_rule_set_is_refused(self):
+        with self.assertRaises(ValueError):
+            S.uninformative_reason(cc(1.0, [1.0, 1.0]), "a3")
+        with self.assertRaises(ValueError):
+            S.label_budget(rho(0.0, 0.1), cc(1.0, [1.0, 1.0]), rule="nope")
+
+    def test_low_power_row_is_independent_under_v1_and_a1_and_uninformative_under_a2(self):
+        c = cc(0.953, [0.614, 1.306], n=230, a=16, b=166)
+        r = rho(0.002, 0.158)
+        self.assertEqual(S.label_budget(r, c, rule=V.RULE_V1), V.INDEPENDENT)
+        self.assertEqual(S.label_budget(r, c, rule=V.RULE_A1), V.INDEPENDENT)
+        self.assertEqual(S.label_budget(r, c, rule=V.RULE_A2), V.UNINFORMATIVE)
+        self.assertEqual(S.label_budget(r, c), V.UNINFORMATIVE)
+
+    def test_a_row_at_the_boundary_keeps_its_label(self):
+        c = cc(1.0, [0.8, 1.2], n=230, a=115, b=16)
+        self.assertEqual(S.label_budget(rho(0.0, 0.1), c), V.INDEPENDENT)
+
+    def test_rows_with_enough_power_are_unchanged_by_a2(self):
+        for r, c in ((rho(0.0, 0.1), cc(1.0, [0.8, 1.2], n=230, a=100, b=10)), (rho(0.0, 0.1), cc(3.0, [2.5, 3.5], n=230, a=100, b=10)),
+                     (rho(0.0, 0.3), cc(1.0, [0.8, 1.2], n=230, a=16, b=14)), (rho(0.7, 0.9), cc(None, None, n=230, a=100, b=10)),
+                     (rho(0.0, 0.1), cc(None, None, n=230, a=100, b=10)), (rho(0.0, 0.1), cc(1.0, [0.5, 3.0], n=230, a=16, b=14))):
+            self.assertEqual(S.label_budget(r, c, rule=V.RULE_A2), S.label_budget(r, c, rule=V.RULE_A1))
+
+    def test_pair_with_only_low_power_defined_rows_is_not_independent(self):
+        r = rho(0.0, 0.1)
+        per = {b: (cc(0.95, [0.6, 1.3], a=16, b=166), V.UNINFORMATIVE) for b in ("100.0", "200.0")}
+        self.assertEqual(S.label_pair(r, per), V.INCONCLUSIVE)
+
+    def test_pair_with_an_informative_independent_row_and_low_power_rows_is_independent(self):
+        per = {"50.0": (cc(0.95, [0.6, 1.3], a=16, b=166), V.UNINFORMATIVE), "200.0": (cc(1.0, [0.8, 1.2], a=16, b=14), V.INDEPENDENT)}
+        self.assertEqual(S.label_pair(rho(0.0, 0.1), per), V.INDEPENDENT)
+
+    def test_an_informative_inconclusive_row_still_blocks_independence(self):
+        per = {"50.0": (cc(0.95, [0.6, 1.3], a=16, b=166), V.UNINFORMATIVE), "200.0": (cc(1.0, [0.2, 3.0], a=16, b=14), V.INCONCLUSIVE)}
+        self.assertEqual(S.label_pair(rho(0.0, 0.1), per), V.INCONCLUSIVE)
+
+    def test_pair_dependent_by_rho_stays_dependent_when_every_row_is_uninformative(self):
+        per = {"100.0": (cc(1.0, [1.0, 1.0], a=230), V.UNINFORMATIVE), "200.0": (cc(0.9, [0.7, 1.1], a=16, b=166), V.UNINFORMATIVE)}
+        self.assertEqual(S.label_pair(rho(0.75, 0.95), per), V.DEPENDENT)
+
+    def test_low_power_row_cannot_carry_a_dependent_ratio_label_in_a2(self):
+        c = cc(3.0, [2.5, 3.5], n=230, a=16, b=166)            # an impossible ratio for these counts (max 1.39): never trusted
+        self.assertEqual(S.label_budget(rho(0.0, 0.1), c, rule=V.RULE_A2), V.UNINFORMATIVE)
+
+
+class RecordedLinuxRun1ThreeWay(unittest.TestCase):
+    """The seven pairs the first owner-run Linux replay labelled INDEPENDENT (same recorded rows as RecordedLinuxRun1), labelled by the three rule sets separately: v1 (original),
+    A1 (saturation) and A2 (ratio power, current). Applied to recorded counts only; nothing is re-run."""
+    P = RecordedLinuxRun1.PAIRS
+    SEVENTH = ("e3_ewma_mahalanobis", "e3_snn_mean_of_10_seeds")
+
+    def label(self, key, rule):
+        helper = RecordedLinuxRun1("rows")
+        r, per = helper.rows(key, rule)
+        return S.label_pair(r, per), per
+
+    def test_v1_labels_all_seven_independent(self):
+        for key in self.P:
+            self.assertEqual(self.label(key, V.RULE_V1)[0], V.INDEPENDENT, key)
+
+    def test_a1_labels_six_inconclusive_and_one_independent(self):
+        got = {k: self.label(k, V.RULE_A1)[0] for k in self.P}
+        self.assertEqual([k for k, v in got.items() if v == V.INDEPENDENT], [self.SEVENTH])
+        self.assertEqual(sum(1 for v in got.values() if v == V.INCONCLUSIVE), 6)
+
+    def test_a2_labels_all_seven_inconclusive(self):
+        for key in self.P:
+            self.assertEqual(self.label(key, V.RULE_A2)[0], V.INCONCLUSIVE, key)
+            self.assertEqual(self.label(key, V.RULE_V1)[0], V.INDEPENDENT, key)        # the original label is still reproducible beside it
+
+    def test_the_seventh_pair_is_uninformative_because_of_low_power_not_saturation(self):
+        _l, per = self.label(self.SEVENTH, V.RULE_A2)
+        c, lab = per["200.0"]
+        self.assertFalse(S.is_saturated(c))
+        self.assertTrue(S.is_low_power(c))
+        self.assertEqual(S.uninformative_reason(c, V.RULE_A2), "low_power")
+        self.assertEqual(lab, V.UNINFORMATIVE)
+        self.assertAlmostEqual(float(S.max_attainable_ratio(c)), 230 / 166)
+        self.assertLess(230 / 166, V.INFORMATIVE_MAX_RATIO)
+
+    def test_the_other_six_stay_uninformative_because_they_are_saturated(self):
+        for key in self.P:
+            if key == self.SEVENTH:
+                continue
+            _l, per = self.label(key, V.RULE_A2)
+            for b, (c, lab) in per.items():
+                if c["ratio"] is not None:
+                    self.assertEqual(S.uninformative_reason(c, V.RULE_A2), "saturated", (key, b))
+                    self.assertEqual(lab, V.UNINFORMATIVE, (key, b))
+
+    def test_the_a2_boundary_row_of_the_seventh_pair_is_informative_but_undefined(self):
+        c = self.label(self.SEVENTH, V.RULE_A2)[1]["20.0"][0]       # 4 and 115 of 230: max attainable ratio exactly 2, expected 2.0 so the ratio is undefined
+        self.assertFalse(S.is_low_power(c))
+        self.assertIsNone(c["ratio"])
 
 
 if __name__ == "__main__":

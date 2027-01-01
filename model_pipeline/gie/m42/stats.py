@@ -153,10 +153,40 @@ def is_saturated(co):
     return max(a, b) >= Fraction(str(V.SATURATION_SHARE)) * n
 
 
-def label_budget(rho, co, amended=True):
-    """Per-budget label from the |rho| result and the co-alert result. An undefined |rho| can only give INCONCLUSIVE. With amended=True (default) a saturated row is
-    UNINFORMATIVE; amended=False gives the label of the original study version m42.study.v1 (reported as label_original)."""
-    if amended and is_saturated(co):
+def max_attainable_ratio(co):
+    """Post-hoc amendment M4.2-A2: the largest co-alert ratio a row could show, as an exact Fraction n / max(alerts_A, alerts_B). observed <= min(alerts_A, alerts_B) and
+    expected = alerts_A x alerts_B / n, so ratio <= n / max(alerts). None if the counts are missing or neither scorer alerts."""
+    n, a, b = co.get("n"), co.get("alerts_a"), co.get("alerts_b")
+    if not n or a is None or b is None:
+        return None
+    m = max(a, b)
+    if m == 0:
+        return None
+    return Fraction(n, m)
+
+
+def is_low_power(co):
+    """Amendment A2: the row could not show a ratio of V.INFORMATIVE_MAX_RATIO or more, so a ratio interval below 2 is no evidence of independence (either scorer flags more than half of the benign windows)."""
+    r = max_attainable_ratio(co)
+    return r is not None and r < Fraction(str(V.INFORMATIVE_MAX_RATIO))
+
+
+def uninformative_reason(co, rule=V.RULE_CURRENT):
+    """Why a row's co-alert evidence is UNINFORMATIVE under a rule set, or None. v1: never. A1: saturation. A2: saturation, then low ratio power (saturation is reported first)."""
+    if rule not in V.RULES:
+        raise ValueError("unknown rule set %r (expected one of %s)" % (rule, V.RULES))
+    if rule in (V.RULE_A1, V.RULE_A2) and is_saturated(co):
+        return "saturated"
+    if rule == V.RULE_A2 and is_low_power(co):
+        return "low_power"
+    return None
+
+
+def label_budget(rho, co, rule=V.RULE_CURRENT):
+    """Per-budget label from the |rho| result and the co-alert result. An undefined |rho| can only give INCONCLUSIVE. rule=V.RULE_V1 gives the label of the original study
+    version m42.study.v1 (reported as label_original); V.RULE_A1 adds the saturation rule (label_a1); V.RULE_A2 (default, the current rule) also makes a row UNINFORMATIVE when
+    its largest attainable ratio is below 2."""
+    if uninformative_reason(co, rule) is not None:
         return V.UNINFORMATIVE
     if rho["status"] != "OK" or rho["ci"] is None:
         return V.INCONCLUSIVE
@@ -171,7 +201,7 @@ def label_budget(rho, co, amended=True):
 
 def label_pair(rho, per_budget):
     """Overall: any DEPENDENT budget makes the pair DEPENDENT. INDEPENDENT needs at least one budget with a defined ratio and every such budget INDEPENDENT
-    (budgets whose ratio is undefined are INCONCLUSIVE by label_budget and are ignored here; UNINFORMATIVE rows, amendment M4.2-A1, are ignored too). An undefined |rho| gives INCONCLUSIVE."""
+    (budgets whose ratio is undefined are INCONCLUSIVE by label_budget and are ignored here; UNINFORMATIVE rows, amendments M4.2-A1 and A2, are ignored too). An undefined |rho| gives INCONCLUSIVE."""
     if rho["status"] != "OK" or rho["ci"] is None:
         return V.INCONCLUSIVE
     labs = {n: c for n, c in per_budget.items()}

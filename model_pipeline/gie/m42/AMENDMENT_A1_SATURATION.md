@@ -17,7 +17,7 @@ Unchanged: the eligibility rule, calibration, thresholds, scorers, |rho| and DEP
 
 ## What the code now reports
 
-- Study version `m42.study.v1-amend1`. A run of the amended code is not comparable with a run of `m42.study.v1` (`--compare` refuses the pair), and its digest differs.
+- Study version `m42.study.v1-amend1`. A run of the amended code is not comparable with a run of `m42.study.v1` (`--compare` reports `reproducible: false` with `same_study_version: false`, exit 4; it does not refuse to read the files), and its digest differs.
 - `amendment` (id `M4.2-A1`, the POST-HOC status and both rules), constant `SATURATION_SHARE = 0.95`.
 - `flagged_benign`: for every scored scorer and every budget, the benign windows flagged, the total, the fraction and whether it is saturated.
 - Per pair: `label` (amended), `label_original` (the unamended rule, computed alongside), `label_changed_by_amendment`. Per row: `label`, `label_original`, `saturated`, `fraction_a`, `fraction_b` and the counts.
@@ -46,4 +46,9 @@ The five pairs that were DEPENDENT and the 16 that were INCONCLUSIVE keep their 
 - The Linux combination outcome (no combination supported) did not depend on these labels: every gate failed on the gain criterion.
 - `e3_snn_mean_of_10_seeds` flags 115 to 166 of 230 benign windows (50% to 72%), below the 95% cut-off, so its rows are not marked saturated even though they are high. This is reported in `flagged_benign`.
 - Windows had no eligible pairs, so it is unaffected.
+- Pairs that are DEPENDENT by |rho| keep that label whatever their rows show. For example `e1_mahalanobis_v5 x e3_mahalanobis` (|rho| lower bound 0.986) has every row saturated, so every row is UNINFORMATIVE, yet the pair is DEPENDENT because the |rho| lower bound is at least 0.70; the pair label rests on score correlation, not on the co-alert rows, and `label_changed_by_amendment` is false for it.
 - Nothing here changes any scorer, threshold, calibration, model or frozen file, and no score is promoted.
+
+## Superseded in part by amendment A2
+
+A technical review of A1 found that the 95% cut-off still leaves rows whose ratio test cannot show dependence (either scorer flagging more than half of the benign windows), so the one pair that A1 kept INDEPENDENT rests on a row with no power. Amendment A2 (`AMENDMENT_A2_RATIO_POWER.md`, study version `m42.study.v1-amend2`) adds that rule. A1 is preserved unchanged: its rule is still applied, and its labels are reported separately as `label_a1`. The A1 study version `m42.study.v1-amend1` (commit `047bb24`) was never replayed.

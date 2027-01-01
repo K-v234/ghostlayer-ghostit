@@ -798,5 +798,263 @@ class SaturationAmendment(unittest.TestCase):
             self.assertFalse(c["saturated"])
 
 
+class RatioPowerAmendment(unittest.TestCase):
+    """Post-hoc amendment M4.2-A2 and the additive observability fields, on SYNTHETIC data."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.base, cls.ev, cls.data, sc = setup(n_base=3000, ben_blocks=120, ben_len=50, attack_runs=40)
+        cls.cal = {k: sc(k)["cal"] for k in "ABC"}
+        cls.evs = {k: sc(k)["ev"] for k in "ABC"}
+        cls.real = staticmethod(P.thresholds)
+        cls.b_sorted = np.sort(np.asarray(cls.evs["B"], dtype=float)[cls.data.benign])      # benign scores of B, ascending (no ties: continuous synthetic scores)
+
+    def run_pair(self, budgets, flag_count, cal_a=None, evs=None):
+        """Pair A x S where S carries B's scores and, at each budget in `budgets`, flags exactly the `flag_count` highest benign windows."""
+        cal = {"A": cal_a or self.cal["A"], "S": Sat(self.cal["B"])}
+        evs = evs or {"A": self.evs["A"], "S": self.evs["B"]}
+        thr = self.b_sorted[len(self.b_sorted) - flag_count - 1] if flag_count < len(self.b_sorted) else self.b_sorted[0] - 1.0
+        real = self.real
+
+        def fake(c, data, bud=V.BUDGETS):
+            out = real(c, data, bud)
+            if isinstance(c, Sat):
+                for n in budgets:
+                    out[n]["threshold"] = float(thr)
+            return out
+
+        with mock.patch.object(P, "thresholds", fake):
+            return P.pair_analysis("A", "S", self.data, cal, evs, B=100), P.flagged_table(["A", "S"], self.data, cal, evs)
+
+    # ---- row fields
+    def test_row_reports_the_exact_max_attainable_ratio(self):
+        p = P.pair_analysis("A", "B", self.data, self.cal, self.evs, B=50)
+        from fractions import Fraction
+        for c in p["co_alert"].values():
+            want = Fraction(c["n"], max(c["alerts_a"], c["alerts_b"]))
+            self.assertEqual(c["max_attainable_ratio_exact"], str(want))
+            self.assertEqual(c["max_attainable_ratio"], float(want))
+            self.assertIsNone(c["uninformative_reason"])
+
+    def test_max_attainable_ratio_is_none_when_neither_scorer_alerts(self):
+        cal = {"A": Mute(self.cal["A"]), "B": Mute(self.cal["B"])}
+        with mock.patch.object(P, "thresholds", lambda c, d, budgets=V.BUDGETS: {n: {"threshold": None, "calibration_alerts_per_day": 0.0} for n in budgets}):
+            p = P.pair_analysis("A", "B", self.data, cal, {"A": self.evs["A"], "B": self.evs["B"]}, B=30)
+        for c in p["co_alert"].values():
+            self.assertIsNone(c["max_attainable_ratio"])
+            self.assertIsNone(c["max_attainable_ratio_exact"])
+            self.assertIsNone(c["uninformative_reason"])
+
+    # ---- the rule through pair_analysis
+    def test_a_majority_flagged_scorer_gives_a_low_power_row_and_no_independence(self):
+        k = int(0.6 * len(self.data.benign))
+        p, _t = self.run_pair(V.BUDGETS, k)
+        for c in p["co_alert"].values():
+            self.assertFalse(c["saturated"])
+            self.assertEqual(c["uninformative_reason"], "low_power")
+            self.assertEqual(c["label"], V.UNINFORMATIVE)
+            self.assertLess(c["max_attainable_ratio"], 2.0)
+            self.assertNotEqual(c["label_a1"], V.UNINFORMATIVE)          # A1 alone did not object
+        self.assertEqual(p["label"], V.INCONCLUSIVE)
+        self.assertNotEqual(p["label_a1"], V.INCONCLUSIVE)
+        self.assertTrue(p["label_changed_by_a2"])
+        self.assertTrue(p["label_changed_by_amendment"])
+        self.assertEqual(p["label_original"], p["label_a1"])
+
+    def test_exactly_half_flagged_is_informative_one_more_is_not(self):
+        n = len(self.data.benign)
+        self.assertEqual(n % 2, 0)
+        p, _t = self.run_pair((200.0,), n // 2)
+        c = p["co_alert"]["200.0"]
+        self.assertEqual(c["alerts_b"], n // 2)
+        self.assertEqual(c["max_attainable_ratio_exact"], "2")
+        self.assertIsNone(c["uninformative_reason"])
+        self.assertNotEqual(c["label"], V.UNINFORMATIVE)
+        p, _t = self.run_pair((200.0,), n // 2 + 1)
+        c = p["co_alert"]["200.0"]
+        self.assertEqual(c["alerts_b"], n // 2 + 1)
+        self.assertEqual(c["uninformative_reason"], "low_power")
+        self.assertEqual(c["label"], V.UNINFORMATIVE)
+
+    def test_low_power_at_some_budgets_only_keeps_independence_from_the_informative_rows(self):
+        k = int(0.6 * len(self.data.benign))
+        p, _t = self.run_pair((20.0, 50.0), k)
+        self.assertEqual(p["co_alert"]["20.0"]["label"], V.UNINFORMATIVE)
+        self.assertEqual(p["co_alert"]["50.0"]["label"], V.UNINFORMATIVE)
+        self.assertNotEqual(p["co_alert"]["200.0"]["label"], V.UNINFORMATIVE)
+        self.assertEqual(p["co_alert"]["200.0"]["label"], V.INDEPENDENT)
+        self.assertEqual(p["label"], V.INDEPENDENT)
+        self.assertFalse(p["label_changed_by_a2"])
+
+    def test_saturation_keeps_its_own_reason_and_labels_are_kept_separately(self):
+        p, _t = self.run_pair(V.BUDGETS, len(self.data.benign))
+        for c in p["co_alert"].values():
+            self.assertEqual(c["uninformative_reason"], "saturated")
+            self.assertEqual(c["label_a1"], V.UNINFORMATIVE)
+        self.assertEqual(p["label_original"], V.INDEPENDENT)
+        self.assertEqual(p["label_a1"], V.INCONCLUSIVE)
+        self.assertEqual(p["label"], V.INCONCLUSIVE)
+        self.assertFalse(p["label_changed_by_a2"])                      # A2 adds nothing beyond A1 here
+        self.assertTrue(p["label_changed_by_amendment"])
+
+    def test_three_labels_on_an_ordinary_pair_agree(self):
+        p = P.pair_analysis("A", "B", self.data, self.cal, self.evs, B=100)
+        self.assertEqual({p["label"], p["label_a1"], p["label_original"]}, {V.INDEPENDENT})
+        for c in p["co_alert"].values():
+            self.assertEqual({c["label"], c["label_a1"], c["label_original"]} - {V.INCONCLUSIVE, V.INDEPENDENT}, set())
+            self.assertEqual(c["label"], c["label_original"])
+
+    def test_dependent_pair_stays_dependent_under_a2(self):
+        p = P.pair_analysis("A", "C", self.data, self.cal, self.evs, B=100)
+        self.assertEqual((p["label_original"], p["label_a1"], p["label"]), (V.DEPENDENT,) * 3)
+
+    def test_dependent_by_correlation_with_all_rows_uninformative(self):
+        cal = {"A": Sat(self.cal["A"]), "S": Sat(self.cal["C"])}
+        evs = {"A": self.evs["A"], "S": self.evs["C"]}
+        real = self.real
+
+        def fake(c, data, bud=V.BUDGETS):
+            out = real(c, data, bud)
+            for n in bud:
+                out[n]["threshold"] = -1e18
+            return out
+
+        with mock.patch.object(P, "thresholds", fake):
+            p = P.pair_analysis("A", "S", self.data, cal, evs, B=100)
+        self.assertTrue(all(c["label"] == V.UNINFORMATIVE for c in p["co_alert"].values()))
+        self.assertEqual(p["label"], V.DEPENDENT)                        # the |rho| lower bound decides, not the flag rows
+        self.assertGreater(p["rho"]["ci"][0], V.RHO_DEPENDENT)
+
+    # ---- calibration rates beside evaluation counts
+    def test_rows_carry_the_calibration_alert_rates(self):
+        p = P.pair_analysis("A", "B", self.data, self.cal, self.evs, B=30)
+        ta, tb = self.real(self.cal["A"], self.data), self.real(self.cal["B"], self.data)
+        for n in V.BUDGETS:
+            c = p["co_alert"][str(n)]
+            self.assertEqual(c["calibration_alerts_per_day_a"], ta[n]["calibration_alerts_per_day"])
+            self.assertEqual(c["calibration_alerts_per_day_b"], tb[n]["calibration_alerts_per_day"])
+            self.assertLessEqual(c["calibration_alerts_per_day_a"], n + 1e-9)
+
+    def test_flagged_table_carries_calibration_rates_beside_the_evaluation_counts(self):
+        _p, t = self.run_pair((100.0,), len(self.data.benign))
+        th = self.real(self.cal["A"], self.data)
+        for n in V.BUDGETS:
+            self.assertEqual(t["A"][str(n)]["calibration_alerts_per_day"], th[n]["calibration_alerts_per_day"])
+        self.assertFalse(t["S"]["100.0"]["calibration_alerts_per_day"] > 100.0 + 1e-9)     # the calibration rate stays within budget while the evaluation flags everything
+        self.assertTrue(t["S"]["100.0"]["saturated"])
+
+    def test_flagged_table_marks_a_majority_flagged_scorer(self):
+        k = int(0.6 * len(self.data.benign))
+        _p, t = self.run_pair((100.0,), k)
+        self.assertTrue(t["S"]["100.0"]["majority_flagged"])
+        self.assertFalse(t["S"]["100.0"]["saturated"])
+        self.assertFalse(t["S"]["50.0"]["majority_flagged"])
+        self.assertFalse(t["A"]["100.0"]["majority_flagged"])
+        n = len(self.data.benign)
+        _p, t = self.run_pair((100.0,), n // 2)
+        self.assertFalse(t["S"]["100.0"]["majority_flagged"])            # exactly half is not a majority
+        _p, t = self.run_pair((100.0,), n // 2 + 1)
+        self.assertTrue(t["S"]["100.0"]["majority_flagged"])
+
+    # ---- non-finite scores
+    def nan_evs(self, key, idx):
+        e = np.asarray(self.evs[key], dtype=float).copy()
+        e[idx] = np.nan
+        return e.tolist()
+
+    def test_non_finite_benign_scores_are_counted_and_never_flagged(self):
+        idx = self.data.benign[:600]
+        evs = {"A": self.nan_evs("A", idx), "B": self.evs["B"]}
+        cal = {"A": self.cal["A"], "B": self.cal["B"]}
+        t = P.flagged_table(["A", "B"], self.data, cal, evs)
+        real_flags = P.flags(np.asarray(evs["A"]), self.real(cal["A"], self.data)[200.0]["threshold"])[self.data.benign]
+        row = t["A"]["200.0"]
+        self.assertEqual(row["non_finite"], 600)
+        self.assertEqual(row["benign_windows"], len(self.data.benign))
+        self.assertEqual(row["scored"], len(self.data.benign) - 600)
+        self.assertEqual(row["flagged"], int(real_flags.sum()))
+        self.assertAlmostEqual(row["fraction_of_scored"], row["flagged"] / row["scored"])
+        self.assertEqual(t["B"]["200.0"]["non_finite"], 0)
+        self.assertAlmostEqual(t["B"]["200.0"]["fraction_of_scored"], t["B"]["200.0"]["fraction"])
+
+    def test_a_scorer_saturated_on_its_scored_windows_is_reported_separately_from_the_rule(self):
+        n = len(self.data.benign)
+        idx = self.data.benign[: int(0.10 * n)]                          # 10% of the benign scores are not finite
+        evs = {"A": self.evs["A"], "S": self.nan_evs("B", idx)}
+        cal = {"A": self.cal["A"], "S": Sat(self.cal["B"])}
+        real = self.real
+
+        def fake(c, data, bud=V.BUDGETS):
+            out = real(c, data, bud)
+            if isinstance(c, Sat):
+                for b in bud:
+                    out[b]["threshold"] = -1e18
+            return out
+
+        with mock.patch.object(P, "thresholds", fake):
+            t = P.flagged_table(["S"], self.data, cal, evs)
+            p = P.pair_analysis("A", "S", self.data, cal, evs, B=50)
+        row = t["S"]["100.0"]
+        self.assertEqual(row["flagged"], n - len(idx))
+        self.assertAlmostEqual(row["fraction"], 0.9)
+        self.assertFalse(row["saturated"])                               # the rule counts all benign windows (unchanged denominator)
+        self.assertTrue(row["saturated_on_scored"])                      # the scored-window view is reported beside it
+        self.assertEqual(row["fraction_of_scored"], 1.0)
+        self.assertTrue(row["majority_flagged"])
+        self.assertEqual(p["non_finite_benign"], {"a": 0, "b": len(idx)})
+
+    def test_an_all_non_finite_scorer_does_not_crash_and_flags_nothing(self):
+        evs = {"A": [float("nan")] * len(self.data.ev)}
+        cal = {"A": [float("nan")] * len(self.cal["A"])}
+        t = P.flagged_table(["A"], self.data, cal, evs)
+        for c in t["A"].values():
+            self.assertEqual(c["flagged"], 0)
+            self.assertEqual(c["non_finite"], len(self.data.benign))
+            self.assertEqual(c["scored"], 0)
+            self.assertIsNone(c["fraction_of_scored"])
+            self.assertFalse(c["saturated"])
+            self.assertFalse(c["saturated_on_scored"])
+            self.assertFalse(c["majority_flagged"])
+            self.assertIsNone(c["calibration_alerts_per_day"])
+
+    def test_pair_reports_non_finite_counts_per_scorer(self):
+        idx_a, idx_b = self.data.benign[:30], self.data.benign[100:107]
+        evs = {"A": self.nan_evs("A", idx_a), "B": self.nan_evs("B", idx_b)}
+        p = P.pair_analysis("A", "B", self.data, self.cal, evs, B=30)
+        self.assertEqual(p["non_finite_benign"], {"a": 30, "b": 7})
+        for c in p["co_alert"].values():
+            self.assertEqual(c["n"], len(self.data.benign))               # the co-alert denominator is all benign windows
+
+    def test_attack_window_non_finite_scores_are_not_counted(self):
+        e = np.asarray(self.evs["A"], dtype=float).copy()
+        e[self.data.attack[:10]] = np.nan
+        t = P.flagged_table(["A"], self.data, {"A": self.cal["A"]}, {"A": e.tolist()})
+        self.assertEqual(t["A"]["200.0"]["non_finite"], 0)
+
+    def test_pair_attack_window_non_finite_scores_are_not_counted(self):
+        ea = np.asarray(self.evs["A"], dtype=float).copy()
+        eb = np.asarray(self.evs["B"], dtype=float).copy()
+        ea[self.data.attack[:10]] = np.nan
+        eb[self.data.attack[:5]] = np.nan
+        p = P.pair_analysis("A", "B", self.data, self.cal, {"A": ea.tolist(), "B": eb.tolist()}, B=30)
+        self.assertEqual(p["non_finite_benign"], {"a": 0, "b": 0})
+
+    def test_each_scorer_gets_its_own_calibration_rate_in_a_pair_row(self):
+        real = self.real
+
+        def fake(c, data, bud=V.BUDGETS):
+            out = real(c, data, bud)
+            mark = 1.0 if list(c) == list(self.cal["A"]) else 2.0
+            for n in bud:
+                out[n]["calibration_alerts_per_day"] = mark * n / 10.0
+            return out
+
+        with mock.patch.object(P, "thresholds", fake):
+            p = P.pair_analysis("A", "B", self.data, self.cal, self.evs, B=30)
+        for n in V.BUDGETS:
+            c = p["co_alert"][str(n)]
+            self.assertEqual((c["calibration_alerts_per_day_a"], c["calibration_alerts_per_day_b"]), (n / 10.0, 2 * n / 10.0))
+
+
 if __name__ == "__main__":
     unittest.main()

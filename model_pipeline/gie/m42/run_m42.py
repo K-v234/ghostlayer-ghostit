@@ -36,6 +36,8 @@ LIMITS = [
     "dev benign windows are back-to-back heavy workloads, so incidents per day overstate a real day; a combination that passes the gate is a reason for further study, not a promotion",
     "flow and novelty scorers are excluded (owner decision D-4); no score is reconstructed",
     "amendment M4.2-A1 (saturation) is a POST-HOC methodological amendment adopted after the first Linux replay of m42.study.v1; it was not pre-registered; the original labels are reported beside the amended ones as label_original",
+    "amendment M4.2-A2 (ratio power) is a further POST-HOC methodological amendment, not pre-registered: a row whose largest attainable ratio n/max(alerts) is below 2 (either scorer flags more than half of the benign windows) carries no co-alert evidence of independence and is UNINFORMATIVE; v1, A1 and A2 labels are reported separately (label_original, label_a1, label)",
+    "a pair that is DEPENDENT by |rho| stays DEPENDENT whatever its co-alert rows show: its rows may all be UNINFORMATIVE (no co-alert evidence) while the pair label rests on the |rho| lower bound",
 ]
 
 
@@ -195,8 +197,8 @@ def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, see
            "windows": {"eval": len(ew), "eval_benign": sum(1 for w in ew if w["label"] == "benign"), "eval_attack": sum(1 for w in ew if w["label"] == "malicious"),
                        "baseline": len(bw)},
            "constants": {k: getattr(V, k) for k in ("SEED", "RESAMPLES", "BUDGETS", "SPLIT", "RHO_DEPENDENT", "RHO_INDEPENDENT", "RATIO_DEPENDENT", "RATIO_INDEPENDENT_UPPER", "MIN_EXPECTED",
-                                                       "MAX_UNDEFINED_SHARE", "SATURATION_SHARE", "MIN_GAIN", "SUSPICIOUS_AUROC", "PAGE_BUDGET", "QUEUE_BUDGET", "AUROC_ELIGIBLE_LOWER", "FOREST_SEEDS", "SNN_SEEDS")},
-           "definitions": V.DEFINITIONS, "amendment": V.AMENDMENT, "scorer_digests": digests, "ensemble_digests": ens_digests,
+                                                       "MAX_UNDEFINED_SHARE", "SATURATION_SHARE", "INFORMATIVE_MAX_RATIO", "MIN_GAIN", "SUSPICIOUS_AUROC", "PAGE_BUDGET", "QUEUE_BUDGET", "AUROC_ELIGIBLE_LOWER", "FOREST_SEEDS", "SNN_SEEDS")},
+           "definitions": V.DEFINITIONS, "amendments": {"A1": V.AMENDMENT, "A2": V.AMENDMENT_A2}, "scorer_digests": digests, "ensemble_digests": ens_digests,
            "scorers": {n: {"describe": scores[n]["describe"]} for n in names}, "not_run": not_run, "excluded": SC.EXCLUDED, "limits": LIMITS}
     res["constants"]["BUDGETS"] = list(V.BUDGETS)
     res["constants"]["FOREST_SEEDS"], res["constants"]["SNN_SEEDS"] = list(V.FOREST_SEEDS), list(V.SNN_SEEDS)
@@ -227,7 +229,8 @@ def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, see
         res["eligibility_all_pairs_note"] = "pairs are computed only among eligible, non-duplicate scorers (seeded scorers as their all-seed ensemble); the number of pairs tested is %d" % (len(eligible) * (len(eligible) - 1) // 2)
         res["pairs"] = P.all_pairs(eligible, data, cal, ev, B)
         res["flagged_benign"] = P.flagged_table(names, data, cal, ev)
-        res["amendment_changes"] = [{"a": p["a"], "b": p["b"], "original": p["label_original"], "amended": p["label"]} for p in res["pairs"] if p["label_changed_by_amendment"]]
+        res["amendment_changes"] = [{"a": p["a"], "b": p["b"], "original": p["label_original"], "a1": p["label_a1"], "amended": p["label"]}
+                                    for p in res["pairs"] if p["label_changed_by_amendment"] or p["label_changed_by_a2"]]
         strongest = max(eligible, key=lambda n: elig[n]["auroc"]) if eligible else None
         res["strongest_single"] = strongest
         combos = []
@@ -252,6 +255,14 @@ def study(bh, bw, eh, ew, model, factories=None, expect=None, B=V.RESAMPLES, see
     return res
 
 
+DIGEST_KEYS = ("scorer_digests", "ensemble_digests", "seed_table", "eligibility", "duplicates", "eligible", "pairs", "flagged_benign", "combination", "features", "strongest_single")
+
+
+def digest_core(res):
+    """The parts of a result that the run digest covers (so that two runs that differ in any of them are never called the same)."""
+    return {k: res.get(k) for k in DIGEST_KEYS}
+
+
 def evidence(base_cache, eval_cache, host):
     return {"base_cache": file_info(base_cache), "eval_cache": file_info(eval_cache), "host_selector": host}
 
@@ -268,7 +279,7 @@ def render(res):
                                                                            res["input"]["eval_cache"]["file"], (res["input"]["eval_cache"]["sha256"] or "")[:16]),
          "code %s, clean working tree: %s | frozen files checked %d, changed %s" % ((res["code_sha"] or "?")[:12], res["clean_worktree"], len(FZ.FROZEN), res["frozen_changed"]),
          "windows: %s" % res["windows"],
-         "study version %s | AMENDMENT %s (POST-HOC, not pre-registered): %s" % (res.get("study_version"), res.get("amendment", {}).get("id"), res.get("amendment", {}).get("rule_1")), ""]
+         "study version %s | POST-HOC amendments, not pre-registered: A1 %s | A2 %s" % (res.get("study_version"), res.get("amendments", {}).get("A1", {}).get("rule_1"), res.get("amendments", {}).get("A2", {}).get("rule")), ""]
     L.append("SCORER DIGESTS (compare with the recorded E0b/E1/E2/E3 runs): %s" % json.dumps(res["scorer_digests"], sort_keys=True))
     ex = res["expect"]
     L.append("expected-digest check: %s" % ("NOT CHECKED (no --expect file)" if not ex["provided"] else ("MISMATCH %s" % ex["mismatch"] if ex["mismatch"] else "%d recorded digest(s) match" % len(ex["checked"]))))
@@ -284,19 +295,24 @@ def render(res):
                                                    "ELIGIBLE" if e["eligible"] else "not eligible (%s)" % e["reason"], "  DUPLICATE of %s" % res["duplicates"][n]["of"] if n in res["duplicates"] else ""))
     L += ["eligible scorers used for pairs: %s" % res.get("eligible"), res.get("eligibility_all_pairs_note", "")]
     if res.get("flagged_benign"):
-        L += ["", "BENIGN EVALUATION WINDOWS FLAGGED per scorer (flagged/total, fraction; SATURATED means at least %.0f%%, amendment M4.2-A1):" % (100 * V.SATURATION_SHARE)]
+        L += ["", "BENIGN EVALUATION WINDOWS FLAGGED per scorer (flagged/total, fraction; calibration alert rate per day in brackets; SATURATED = at least %.0f%% (A1); MAJORITY = more than half (A2 low power); non-finite scores counted in the total but never flagged):" % (100 * V.SATURATION_SHARE)]
         for s, row in res["flagged_benign"].items():
-            L.append("  %-28s %s" % (s, " | ".join("%s/day %d/%d %.3f%s" % (n, c["flagged"], c["benign_windows"], c["fraction"] or 0.0, " SATURATED" if c["saturated"] else "") for n, c in row.items())))
-    L += ["", "PAIRS (benign windows; labels use the pre-registered rules plus the POST-HOC saturation amendment M4.2-A1; label_original is the unamended label):"]
+            L.append("  %-28s %s" % (s, " | ".join("%s/day %d/%d %.3f [cal %s/day]%s%s" % (
+                n, c["flagged"], c["benign_windows"], c["fraction"] or 0.0, None if c["calibration_alerts_per_day"] is None else round(c["calibration_alerts_per_day"], 1),
+                " SATURATED" if c["saturated"] else (" MAJORITY" if c["majority_flagged"] else ""), " non-finite %d" % c["non_finite"] if c["non_finite"] else "") for n, c in row.items())))
+    L += ["", "PAIRS (benign windows; label = pre-registered rules plus POST-HOC amendments A1 and A2; label_a1 = v1 + A1 only; label_original = v1, the unamended label):"]
     if not res.get("pairs"):
         L.append("  none: fewer than two eligible scorers")
     for p in res.get("pairs", []):
         r = p["rho"]
-        L.append("  %s x %s: %s%s | |rho| %s CI %s (%s)" % (p["a"], p["b"], p["label"], " (original label %s, changed by amendment)" % p["label_original"] if p["label_changed_by_amendment"] else "",
+        L.append("  %s x %s: %s%s | |rho| %s CI %s (%s)" % (p["a"], p["b"], p["label"], " (v1 %s, A1 %s)" % (p["label_original"], p["label_a1"]) if (p["label_changed_by_amendment"] or p["label_changed_by_a2"]) else "",
                                                             None if r["abs_rho"] is None else round(r["abs_rho"], 3), None if not r["ci"] else [round(x, 3) for x in r["ci"]], r["status"]))
         for n, c in p["co_alert"].items():
-            L.append("      budget %s/day: %s%s | flagged A %d (%.3f), B %d (%.3f) of %d | co-alert %d, expected %.2f, ratio %s CI %s (%s)" % (
-                n, c["label"], " (original %s)" % c["label_original"] if c["label_original"] != c["label"] else "", c["alerts_a"], c["fraction_a"] or 0.0, c["alerts_b"], c["fraction_b"] or 0.0, c["n"],
+            L.append("      budget %s/day: %s%s%s | flagged A %d (%.3f), B %d (%.3f) of %d; max attainable ratio %s | co-alert %d, expected %.2f, ratio %s CI %s (%s)" % (
+                n, c["label"], " [%s]" % c["uninformative_reason"] if c["uninformative_reason"] else "",
+                " (v1 %s, A1 %s)" % (c["label_original"], c["label_a1"]) if (c["label_original"] != c["label"] or c["label_a1"] != c["label"]) else "",
+                c["alerts_a"], c["fraction_a"] or 0.0, c["alerts_b"], c["fraction_b"] or 0.0, c["n"],
+                c["max_attainable_ratio_exact"] if c["max_attainable_ratio"] is None else "%.3f" % c["max_attainable_ratio"],
                 c["observed"], c["expected"], None if c["ratio"] is None else round(c["ratio"], 2), None if not c["ci"] else [round(x, 2) for x in c["ci"]], c["status"]))
     if res.get("seed_table"):
         L += ["", "SEEDS (every recorded seed is evaluated; none is selected):"]
@@ -349,8 +365,7 @@ def build(base_cache, eval_cache, host, model, expect=None, factories=None, B=V.
     res["code_sha"] = git_sha()
     res["clean_worktree"] = git_clean()
     res["frozen_changed"] = FZ.check()
-    core = {k: res.get(k) for k in ("scorer_digests", "ensemble_digests", "seed_table", "eligibility", "duplicates", "eligible", "pairs", "flagged_benign", "combination", "features", "strongest_single")}
-    res["digest"] = result_digest(core)
+    res["digest"] = result_digest(digest_core(res))
     return res
 
 

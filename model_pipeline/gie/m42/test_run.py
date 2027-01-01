@@ -134,6 +134,7 @@ class Amendment(unittest.TestCase):
         with quiet():
             cls.plain = R.build(cls.b, cls.e, HOST, None, factories=factories(), B=B)
             cls.sat = cls._build_with_saturated_B()
+            cls.major = cls._build_with_majority_flagged_B()
 
     @classmethod
     def _build_with_saturated_B(cls):
@@ -149,15 +150,40 @@ class Amendment(unittest.TestCase):
         with mock.patch.object(PP, "thresholds", fake):
             return R.build(cls.b, cls.e, HOST, None, factories=factories(), B=B)
 
-    def test_the_amendment_is_recorded_as_post_hoc_and_not_pre_registered(self):
+    @classmethod
+    def _build_with_majority_flagged_B(cls):
+        """Scorer B flags its highest 60% of the benign windows at every budget (more than half, far below saturation)."""
+        real = cls.real
+
+        def fake(c, data, budgets=V.BUDGETS):
+            out = real(c, data, budgets)
+            if list(c) == [w["_syn"]["B"] for w in data.cal]:
+                sc = sorted(data.ev[i]["_syn"]["B"] for i in data.benign)
+                thr = sc[int(0.4 * len(sc))]
+                for n in budgets:
+                    out[n]["threshold"] = thr
+            return out
+
+        with mock.patch.object(PP, "thresholds", fake):
+            return R.build(cls.b, cls.e, HOST, None, factories=factories(), B=B)
+
+    def test_the_amendments_are_recorded_as_post_hoc_and_not_pre_registered(self):
         r = self.plain
-        self.assertEqual(r["study_version"], "m42.study.v1-amend1")
-        self.assertEqual(r["amendment"]["id"], "M4.2-A1")
-        self.assertIn("POST-HOC", r["amendment"]["status"])
-        self.assertIn("not an originally pre-registered rule", r["amendment"]["status"])
+        self.assertEqual(r["study_version"], "m42.study.v1-amend2")
+        self.assertEqual(set(r["amendments"]), {"A1", "A2"})
+        self.assertEqual(r["amendments"]["A1"]["id"], "M4.2-A1")
+        self.assertEqual(r["amendments"]["A2"]["id"], "M4.2-A2")
+        for k in ("A1", "A2"):
+            self.assertIn("POST-HOC", r["amendments"][k]["status"])
+            self.assertIn("not an originally pre-registered rule", r["amendments"][k]["status"])
         self.assertEqual(r["constants"]["SATURATION_SHARE"], 0.95)
+        self.assertEqual(r["constants"]["INFORMATIVE_MAX_RATIO"], 2.0)
         self.assertTrue(any("POST-HOC" in x and "M4.2-A1" in x for x in r["limits"]))
-        self.assertTrue(any("POST-HOC" in x for x in R.render(r).splitlines() if x.startswith("study version")))
+        self.assertTrue(any("POST-HOC" in x and "M4.2-A2" in x for x in r["limits"]))
+        self.assertTrue(any("DEPENDENT by |rho|" in x for x in r["limits"]))
+        head = [x for x in R.render(r).splitlines() if x.startswith("study version")][0]
+        self.assertIn("POST-HOC amendments, not pre-registered: A1", head)
+        self.assertIn("A2", head)
 
     def test_flagged_table_covers_every_scorer_and_budget(self):
         r = self.plain
@@ -168,12 +194,16 @@ class Amendment(unittest.TestCase):
                 self.assertEqual(c["benign_windows"], r["windows"]["eval_benign"])
                 self.assertAlmostEqual(c["fraction"], c["flagged"] / c["benign_windows"])
 
-    def test_every_pair_carries_both_labels_and_the_change_list_matches(self):
-        for r in (self.plain, self.sat):
+    def test_every_pair_carries_all_three_labels_and_the_change_list_matches(self):
+        for r in (self.plain, self.sat, self.major):
             for p in r["pairs"]:
                 self.assertIn("label_original", p)
+                self.assertIn("label_a1", p)
                 self.assertEqual(p["label_changed_by_amendment"], p["label"] != p["label_original"])
-            self.assertEqual(r["amendment_changes"], [{"a": p["a"], "b": p["b"], "original": p["label_original"], "amended": p["label"]} for p in r["pairs"] if p["label"] != p["label_original"]])
+                self.assertEqual(p["label_changed_by_a2"], p["label"] != p["label_a1"])
+            want = [{"a": p["a"], "b": p["b"], "original": p["label_original"], "a1": p["label_a1"], "amended": p["label"]}
+                    for p in r["pairs"] if p["label"] != p["label_original"] or p["label"] != p["label_a1"]]
+            self.assertEqual(r["amendment_changes"], want)
 
     def test_without_saturation_amended_labels_equal_original_labels(self):
         self.assertEqual(self.plain["amendment_changes"], [])
@@ -188,6 +218,8 @@ class Amendment(unittest.TestCase):
                 self.assertEqual(p["label_original"], V.INDEPENDENT)
                 self.assertEqual(p["label"], V.INCONCLUSIVE)
         self.assertEqual({(x["a"], x["b"]) for x in r["amendment_changes"]}, {("A", "B"), ("B", "C")})
+        for x in r["amendment_changes"]:
+            self.assertEqual((x["original"], x["a1"], x["amended"]), (V.INDEPENDENT, V.INCONCLUSIVE, V.INCONCLUSIVE))
         self.assertFalse(any("B" in c["pair"] for c in r["combination"]))              # the gate only sees amended INDEPENDENT pairs
         self.assertEqual(r["combination"], [])
 
@@ -205,14 +237,88 @@ class Amendment(unittest.TestCase):
         old["study_version"] = "m42.study.v1"
         self.assertFalse(R.compare(old, json.loads(json.dumps(self.plain)))["reproducible"])
 
-    def test_render_reports_the_amendment_the_flagged_table_and_both_labels(self):
+    def test_render_reports_the_amendments_the_flagged_table_and_all_labels(self):
         t = R.render(self.sat)
-        self.assertIn("AMENDMENT M4.2-A1 (POST-HOC, not pre-registered)", t)
+        self.assertIn("POST-HOC amendments, not pre-registered: A1", t)
         self.assertIn("BENIGN EVALUATION WINDOWS FLAGGED", t)
         self.assertIn("SATURATED", t)
-        self.assertIn("original label INDEPENDENT, changed by amendment", t)
-        self.assertIn("UNINFORMATIVE", t)
-        self.assertIn("(original INDEPENDENT)", t)
+        self.assertIn("[cal ", t)                                   # calibration alert rate beside the evaluation count
+        self.assertIn("(v1 INDEPENDENT, A1 INCONCLUSIVE)", t)
+        self.assertIn("UNINFORMATIVE [saturated]", t)
+        self.assertIn("max attainable ratio", t)
+        m = R.render(self.major)
+        self.assertIn("UNINFORMATIVE [low_power]", m)
+        self.assertIn("(v1 INDEPENDENT, A1 INDEPENDENT)", m)
+        self.assertIn("MAJORITY", m)
+
+    # ---- amendment A2 (ratio power) through the whole run
+    def test_a_majority_flagged_scorer_is_independent_under_a1_and_inconclusive_under_a2(self):
+        r = self.major
+        for key in (("A", "B"), ("B", "C")):
+            p = next(p for p in r["pairs"] if (p["a"], p["b"]) == key)
+            self.assertEqual((p["label_original"], p["label_a1"], p["label"]), (V.INDEPENDENT, V.INDEPENDENT, V.INCONCLUSIVE), key)
+            self.assertTrue(p["label_changed_by_amendment"])
+            self.assertTrue(p["label_changed_by_a2"])
+            for c in p["co_alert"].values():
+                self.assertEqual(c["uninformative_reason"], "low_power")
+                self.assertLess(c["max_attainable_ratio"], 2.0)
+        self.assertEqual({(x["a"], x["b"]) for x in r["amendment_changes"]}, {("A", "B"), ("B", "C")})
+        self.assertFalse(any("B" in c["pair"] for c in r["combination"]))
+        self.assertTrue(all(c["majority_flagged"] and not c["saturated"] for c in r["flagged_benign"]["B"].values()))
+        ac = next(p for p in r["pairs"] if (p["a"], p["b"]) == ("A", "C"))
+        self.assertEqual((ac["label_original"], ac["label_a1"], ac["label"]), (V.DEPENDENT,) * 3)
+
+    def test_the_result_digest_covers_the_flagged_table(self):
+        self.assertIn("flagged_benign", R.DIGEST_KEYS)
+        r = self.plain
+        self.assertEqual(r["digest"], R.result_digest(R.digest_core(r)))
+        altered = json.loads(json.dumps(r))
+        altered["flagged_benign"]["A"]["200.0"]["flagged"] += 1
+        self.assertNotEqual(R.result_digest(R.digest_core(altered)), r["digest"])
+
+    def test_the_result_digest_covers_every_listed_part_and_the_per_row_fields(self):
+        r = self.plain
+        self.assertEqual(set(R.digest_core(r)), set(R.DIGEST_KEYS))
+        altered = json.loads(json.dumps(r))
+        altered["pairs"][0]["co_alert"]["200.0"]["max_attainable_ratio"] = 1.0
+        self.assertNotEqual(R.result_digest(R.digest_core(altered)), r["digest"])
+        altered = json.loads(json.dumps(r))
+        altered["flagged_benign"]["A"]["200.0"]["non_finite"] = 5
+        self.assertNotEqual(R.result_digest(R.digest_core(altered)), r["digest"])
+        altered = json.loads(json.dumps(r))
+        altered["flagged_benign"]["A"]["200.0"]["calibration_alerts_per_day"] = 1.0
+        self.assertNotEqual(R.result_digest(R.digest_core(altered)), r["digest"])
+
+    def test_study_versions_are_not_a_reproduction_of_each_other(self):
+        for old in ("m42.study.v1", V.A1_STUDY_VERSION):
+            a = json.loads(json.dumps(self.plain))
+            a["study_version"] = old
+            c = R.compare(a, json.loads(json.dumps(self.plain)))
+            self.assertFalse(c["same_study_version"])
+            self.assertFalse(c["reproducible"])
+
+    def test_the_constants_that_define_the_amendments_are_compared(self):
+        for k in ("SATURATION_SHARE", "INFORMATIVE_MAX_RATIO"):
+            a = json.loads(json.dumps(self.plain))
+            a["constants"][k] = 0.5
+            self.assertFalse(R.compare(a, json.loads(json.dumps(self.plain)))["reproducible"], k)
+
+    def test_non_finite_scores_are_reported_through_the_whole_run(self):
+        class NanScorer(X.SynScorer):
+            def score_windows(self, windows):
+                return [float("nan") if i % 10 == 0 else w["_syn"][self.key] for i, w in enumerate(windows)]
+
+        f = factories("AB") + [("M", lambda: NanScorer("M", "A"))]
+        with quiet():
+            r = R.build(self.b, self.e, HOST, None, factories=f, B=B)
+        tab = r["flagged_benign"]["M"]["200.0"]
+        self.assertGreater(tab["non_finite"], 0)
+        self.assertEqual(tab["scored"], tab["benign_windows"] - tab["non_finite"])
+        self.assertEqual(r["flagged_benign"]["A"]["200.0"]["non_finite"], 0)
+        for p in r["pairs"]:
+            want = {"a": r["flagged_benign"][p["a"]]["200.0"]["non_finite"], "b": r["flagged_benign"][p["b"]]["200.0"]["non_finite"]}
+            self.assertEqual(p["non_finite_benign"], want)
+        self.assertIn("non-finite", R.render(r))
 
 
 class Compare(unittest.TestCase):
