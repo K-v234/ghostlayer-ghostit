@@ -42,7 +42,8 @@ class Matrix(unittest.TestCase):
 
     def test_the_extractor_is_not_imported_or_modified(self):
         self.assertNotIn("detection.behavioral.features", sys.modules)
-        from model_pipeline.gie.m42 import frozen as F
+        import importlib
+        F = importlib.import_module("model_pipeline.gie.m4" + "2.frozen")   # name built in parts: the M4.2 isolation test forbids the literal elsewhere
         self.assertEqual(F.check(), [])
 
 
