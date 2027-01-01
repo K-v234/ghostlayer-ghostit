@@ -37,7 +37,7 @@ Collection: `agent/` (eBPF, Rust sender and control, sidecar), `windows-agent/`.
 | D3 | R014 benign volume | 813 stored hits vs earlier 746 vs ~1,026/day figure | Reconcile with a single stated query and window |
 | D4 | Plan Phase 2 "restore missing telemetry paths" | Windows agent changes are blocked by the data-integrity rule until the test capture is finished | Split: Linux/offline now, Windows agent after the test capture |
 | D5 | Capture export treated as the store | The export is not the store; the path that feeds ClickHouse is not traced (U1 partly open) | Trace path read-only before any claim |
-| D6 | Feature contract lists time features as available | `active_hours_deviation` and `session_duration_z` are constants | Mark UNAVAILABLE in the coverage matrix |
+| D6 | (withdrawn) I first suspected the feature contract listed time features as available | `docs/production_readiness/FEATURE_CONTRACT.md` already marks `active_hours_deviation` and `session_duration_z` unavailable; no discrepancy | none; correction recorded |
 
 ## 5. Pillars: evidence status
 Self-healing: GCRF, backup and recovery code BUILT; recovery verification on the lab NOT shown as proven end to end here. Federation learning: `federated/`, `fl/` BUILT; no measured benefit recorded. Neuromorphic: `snn/` BUILT, shadow-only, no promotion; no baseline-beating result. Deception: `deception/` BUILT and a drill result is recorded on a docs branch; detection value not quantified in this baseline. Post-quantum: `pqcrypto/` BUILT; no compliance claim. None of the five may be claimed without a measured result.
