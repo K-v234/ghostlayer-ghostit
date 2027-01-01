@@ -17,3 +17,12 @@ Adapters (M4.4-B Linux, M4.4-C Windows), parity suite (D), loss accounting (E), 
 
 ## Rollback
 Delete `telemetry/`. Nothing else references it (tested).
+
+## M4.4-B addition: Linux adapter (`linux_adapter.py`)
+Pure offline function from the agent's GhostEvent JSON to a `CanonicalRecord`. Rules are CODE-DERIVED from `agent/rust/src/events.rs`:
+- start times of 0 mean "unknown" in the agent, so they become MISSING, not a start time; a genuine 0 pid/uid/ppid (sent by the agent) is `observed_zero`.
+- `path` is a 64-byte kernel buffer: 63 characters or more is TRUNCATED.
+- `cmdline` exists on exec only (NOT_COLLECTED if the optional capture missed it, UNSUPPORTED on other types); `exe` is resolved only when the task name is all digits; `user` is UNSUPPORTED (uid only).
+- Linux `ts` is the kernel monotonic clock, not wall time: new canonical field `monotonic_time_ns`; `event_time_ns` is NOT_COLLECTED in the agent record (the sender supplies receive time).
+- The registry now lists all 48 event types the Linux agent can emit (CODE-DERIVED); only 8 are mapped to a canonical type by the sender. Extra native fields (entropy, coalesced, flags, ...) stay in the native payload.
+Not verified at runtime: what the Linux agent actually sent in the lab (U2 type histogram).
