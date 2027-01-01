@@ -1,0 +1,126 @@
+{
+ "canonical_type": "file_delete",
+ "contract_version": "ghost.event.contract.v1-draft1",
+ "endpoint_id": "endpoint-windows",
+ "event_id": "etw.fixture.5",
+ "fields": {
+  "attributes": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "boot_id": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "canonical_type": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "cmdline": {
+   "note": "cmdline exists on process_exec only",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "comm": {
+   "native_name": "comm",
+   "provenance": "native",
+   "state": "observed",
+   "value": "del.exe"
+  },
+  "dst_addr": {
+   "note": "not a network event",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "dst_port": {
+   "note": "not a network event",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "event_id": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "event_time_ns": {
+   "native_name": "ts",
+   "note": "UTC wall clock (GetSystemTimePreciseAsFileTime) when the collector built the record",
+   "provenance": "native",
+   "state": "observed",
+   "value": 1777000000000000005
+  },
+  "exe_path": {
+   "note": "the Windows agent has no executable-path field (process_exec path-slot content is UNVERIFIED, audit U3)",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "monotonic_sequence": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "monotonic_time_ns": {
+   "note": "the Windows native record has no monotonic clock",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "native_event_type": {
+   "native_name": "type",
+   "provenance": "native",
+   "state": "observed",
+   "value": "file_delete"
+  },
+  "parent_start_time_ns": {
+   "note": "not in the Windows native record (WI-ID-03)",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "path": {
+   "native_name": "path",
+   "provenance": "native",
+   "state": "observed",
+   "value": "C:\\u\\c"
+  },
+  "pid": {
+   "native_name": "pid",
+   "provenance": "native",
+   "state": "observed",
+   "value": 14
+  },
+  "ppid": {
+   "note": "absent or invalid",
+   "provenance": "native",
+   "state": "missing"
+  },
+  "process_start_time_ns": {
+   "note": "not in the Windows native record (process start identity is open work WI-ID-03)",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "source_platform": {
+   "provenance": "adapter",
+   "state": "observed",
+   "value": "windows"
+  },
+  "uid": {
+   "native_name": "uid",
+   "provenance": "native",
+   "state": "observed",
+   "value": 1000
+  },
+  "user": {
+   "note": "sent only when uid != 0 and the account cache had the process",
+   "provenance": "native",
+   "state": "missing"
+  }
+ },
+ "native_payload": {
+  "comm": "del.exe",
+  "path": "C:\\u\\c",
+  "pid": 14,
+  "ts": 1777000000000000005,
+  "type": "file_delete",
+  "uid": 1000
+ },
+ "native_type": "file_delete",
+ "schema": "ghost.canonical.sidecar.v1",
+ "tenant_id": "tenant-demo"
+}
