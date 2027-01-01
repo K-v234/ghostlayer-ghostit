@@ -82,6 +82,23 @@ class Linux(unittest.TestCase):
         self.assertEqual(json.dumps(WRITE, sort_keys=True), before)
 
 
+class LinuxNetwork(unittest.TestCase):
+    def test_ipv4_destination_parsed(self):
+        r = adapt({"event_type": "connect", "pid": 1, "path": "10.0.0.5:443"})
+        self.assertEqual((r.get("dst_addr").value, r.get("dst_port").value), ("10.0.0.5", 443))
+        self.assertEqual(r.get("dst_addr").provenance, "adapter")
+
+    def test_bad_destinations_are_missing(self):
+        for p in ("/run/x.sock", "10.0.0.5", "300.1.1.1:80", "1.2.3.4:70000", "1.2.3.4:0"):
+            r = adapt({"event_type": "tcp_connect", "pid": 1, "path": p})
+            self.assertIs(r.get("dst_addr").state, A.MISSING, p)
+            self.assertIs(r.get("dst_port").state, A.MISSING, p)
+
+    def test_non_network_is_unsupported_even_with_a_matching_path(self):
+        r = adapt({"event_type": "write", "pid": 1, "path": "10.0.0.5:443"})
+        self.assertIs(r.get("dst_addr").state, A.UNSUPPORTED)
+
+
 class Coverage(unittest.TestCase):
     def test_every_linux_kernel_event_type_is_registered_and_adaptable(self):
         src = open(os.path.join(ROOT, "agent/rust/src/events.rs"), encoding="utf-8").read()

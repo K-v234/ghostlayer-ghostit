@@ -4,6 +4,7 @@ Rules come from the agent source (CODE-DERIVED). Nothing is filled with a defaul
 UNSUPPORTED according to why it is absent, and a zero is OBSERVED_ZERO only when the producer actually sent it."""
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, Mapping
 
 from .availability import Availability as A, Field
@@ -12,7 +13,8 @@ from .record import CanonicalRecord
 PATH_BUFFER = 64                 # RawGhostEvent.path is [u8; 64]; a terminating NUL leaves at most 63 characters
 PATH_TRUNCATION_AT = PATH_BUFFER - 1
 EXEC_TYPES = frozenset({"exec"})
-_INT = (int,)
+NETWORK_TYPES = frozenset({"connect", "tcp_connect"})
+_DEST = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$")
 
 
 def _num(name, value, native_name, note=None):
@@ -75,5 +77,17 @@ def adapt(native: Mapping[str, Any]) -> CanonicalRecord:
                      if len(path.encode("utf-8", "replace")) >= PATH_TRUNCATION_AT else Field(A.OBSERVED, path, native_name="path"))
     else:
         f["path"] = Field(A.MISSING)
+    addr = port = None
+    if et in NETWORK_TYPES and isinstance(path, str):
+        m = _DEST.match(path)
+        if m and 0 < int(m.group(2)) <= 65535 and all(int(o) <= 255 for o in m.group(1).split(".")):
+            addr, port = m.group(1), int(m.group(2))
+    if et in NETWORK_TYPES:
+        f["dst_addr"] = (Field(A.OBSERVED, addr, provenance="adapter", native_name="path", note="parsed from the path slot (IPv4 only)")
+                         if addr else Field(A.MISSING, note="no IPv4 destination in path (AF_UNIX/AF_INET6 or stale buffer)"))
+        f["dst_port"] = (Field(A.OBSERVED, port, provenance="adapter", native_name="path") if port else Field(A.MISSING))
+    else:
+        f["dst_addr"] = Field(A.UNSUPPORTED, note="not a network event")
+        f["dst_port"] = Field(A.UNSUPPORTED, note="not a network event")
     return CanonicalRecord(et, dict(native), f)  # the record refuses any field not in the contract
 

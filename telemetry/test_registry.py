@@ -83,7 +83,7 @@ class Registry(unittest.TestCase):
                     if f.endswith((".rs", ".cpp", ".h", ".hpp", ".c")):
                         with open(os.path.join(dp, f), encoding="utf-8", errors="replace") as fh:
                             agents += fh.read()
-        missing = [e.native_type for e in R.NATIVE_EVENTS if '"%s"' % e.native_type not in agents]
+        missing = [e.native_type for e in R.NATIVE_EVENTS if '"%s"' % e.native_type not in agents and '\\"%s\\"' % e.native_type not in agents]
         self.assertEqual(missing, [], "registry names not found as string literals in agent sources")
 
 

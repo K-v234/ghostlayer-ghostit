@@ -26,3 +26,13 @@ Pure offline function from the agent's GhostEvent JSON to a `CanonicalRecord`. R
 - Linux `ts` is the kernel monotonic clock, not wall time: new canonical field `monotonic_time_ns`; `event_time_ns` is NOT_COLLECTED in the agent record (the sender supplies receive time).
 - The registry now lists all 48 event types the Linux agent can emit (CODE-DERIVED); only 8 are mapped to a canonical type by the sender. Extra native fields (entropy, coalesced, flags, ...) stay in the native payload.
 Not verified at runtime: what the Linux agent actually sent in the lab (U2 type histogram).
+
+## M4.4-C addition: Windows adapter (`windows_adapter.py`), offline, no agent change
+Rules are CODE-DERIVED from `windows-agent/src/ghost_event.h`, `event_serializer.cpp`, `net_fields.h`, `loss_report.h`. Nothing was run on a Windows machine and no agent, audit-policy or producer was changed.
+- The native struct is zero-initialised, so a 0 in pid, ppid or uid cannot be told from unset: MISSING, never a declared zero (the opposite of Linux, where the agent sends real zeros).
+- `ts` is UTC wall-clock ns (so `event_time_ns` is OBSERVED on Windows); Linux `ts` is monotonic. The two platforms therefore differ in which clock they carry; this is documented, not hidden.
+- No process or parent start time in the native record (UNSUPPORTED), no executable-path field (UNSUPPORTED; process_exec path-slot content is UNVERIFIED, audit U3).
+- `path` is 56 bytes (55 usable) and `comm` 16; both TRUNCATED at the limit. For `process_exec` the path slot carries the arguments when they were read, so it is not treated as a path; `cmdline` is TRUNCATED at 55 bytes.
+- Destination: `daddr` (IPv4 or IPv6 text) and `dport` (omitted by the agent when 0). New canonical fields `dst_addr` and `dst_port`; Linux fills them by parsing the IPv4 `a.b.c.d:port` the agent puts in the path slot (IPv6 and AF_UNIX destinations stay MISSING).
+- FINDING: five event types are defined in `ghost_event.h` (`NET_ACCEPT`, `REGISTRY_SET`, `REGISTRY_DELETE`, `PIPE_CREATE`, `PIPE_CONNECT`) but `event_serializer.cpp` has no name for them, so they would serialize as type `unknown`. Whether the collector ever raises them is UNVERIFIED. Registry-based persistence telemetry is therefore not demonstrably available on Windows.
+- The registry now lists 17 serialised Windows types, plus `telemetry_loss`, `coverage_report` and `heartbeat` control records.
