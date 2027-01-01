@@ -1,0 +1,130 @@
+{
+ "canonical_type": "net_connect",
+ "contract_version": "ghost.event.contract.v1-draft1",
+ "endpoint_id": "endpoint-windows",
+ "event_id": "etw.fixture.6",
+ "fields": {
+  "attributes": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "boot_id": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "canonical_type": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "cmdline": {
+   "note": "cmdline exists on process_exec only",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "comm": {
+   "native_name": "comm",
+   "provenance": "native",
+   "state": "observed",
+   "value": "curl.exe"
+  },
+  "dst_addr": {
+   "native_name": "daddr",
+   "provenance": "native",
+   "state": "observed",
+   "value": "203.0.113.9"
+  },
+  "dst_port": {
+   "native_name": "dport",
+   "provenance": "native",
+   "state": "observed",
+   "value": 443
+  },
+  "event_id": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "event_time_ns": {
+   "native_name": "ts",
+   "note": "UTC wall clock (GetSystemTimePreciseAsFileTime) when the collector built the record",
+   "provenance": "native",
+   "state": "observed",
+   "value": 1777000000000000006
+  },
+  "exe_path": {
+   "note": "the Windows agent has no executable-path field (process_exec path-slot content is UNVERIFIED, audit U3)",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "monotonic_sequence": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "monotonic_time_ns": {
+   "note": "the Windows native record has no monotonic clock",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "native_event_type": {
+   "native_name": "type",
+   "provenance": "native",
+   "state": "observed",
+   "value": "net_connect"
+  },
+  "parent_start_time_ns": {
+   "note": "not in the Windows native record (WI-ID-03)",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "path": {
+   "native_name": "path",
+   "provenance": "native",
+   "state": "observed",
+   "value": "203.0.113.9"
+  },
+  "pid": {
+   "native_name": "pid",
+   "provenance": "native",
+   "state": "observed",
+   "value": 15
+  },
+  "ppid": {
+   "note": "absent or invalid",
+   "provenance": "native",
+   "state": "missing"
+  },
+  "process_start_time_ns": {
+   "note": "not in the Windows native record (process start identity is open work WI-ID-03)",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "source_platform": {
+   "provenance": "adapter",
+   "state": "observed",
+   "value": "windows"
+  },
+  "uid": {
+   "native_name": "uid",
+   "provenance": "native",
+   "state": "observed",
+   "value": 1000
+  },
+  "user": {
+   "note": "sent only when uid != 0 and the account cache had the process",
+   "provenance": "native",
+   "state": "missing"
+  }
+ },
+ "native_payload": {
+  "comm": "curl.exe",
+  "daddr": "203.0.113.9",
+  "dport": 443,
+  "path": "203.0.113.9",
+  "pid": 15,
+  "ts": 1777000000000000006,
+  "type": "net_connect",
+  "uid": 1000
+ },
+ "native_type": "net_connect",
+ "schema": "ghost.canonical.sidecar.v1",
+ "tenant_id": "tenant-demo"
+}

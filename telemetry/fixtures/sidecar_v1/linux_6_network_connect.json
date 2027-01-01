@@ -1,0 +1,127 @@
+{
+ "canonical_type": "net_connect",
+ "contract_version": "ghost.event.contract.v1-draft1",
+ "endpoint_id": "endpoint-linux",
+ "event_id": "ebpf.fixture.6",
+ "fields": {
+  "attributes": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "boot_id": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "canonical_type": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "cmdline": {
+   "note": "cmdline exists on exec events only",
+   "provenance": "native",
+   "state": "unsupported"
+  },
+  "comm": {
+   "native_name": "comm",
+   "provenance": "native",
+   "state": "observed",
+   "value": "curl"
+  },
+  "dst_addr": {
+   "native_name": "path",
+   "note": "parsed from the path slot (IPv4 only)",
+   "provenance": "adapter",
+   "state": "observed",
+   "value": "203.0.113.9"
+  },
+  "dst_port": {
+   "native_name": "path",
+   "provenance": "adapter",
+   "state": "observed",
+   "value": 443
+  },
+  "event_id": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "event_time_ns": {
+   "note": "not in the agent record; the sender supplies receive time",
+   "provenance": "native",
+   "state": "not_collected"
+  },
+  "exe_path": {
+   "note": "agent resolves exe only when the task name is all digits (events.rs)",
+   "provenance": "native",
+   "state": "not_collected"
+  },
+  "monotonic_sequence": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "monotonic_time_ns": {
+   "native_name": "ts",
+   "provenance": "native",
+   "state": "observed",
+   "value": 11
+  },
+  "native_event_type": {
+   "native_name": "event_type",
+   "provenance": "native",
+   "state": "observed",
+   "value": "tcp_connect"
+  },
+  "parent_start_time_ns": {
+   "note": "agent sends 0 for unknown (events.rs), or key absent",
+   "provenance": "native",
+   "state": "missing"
+  },
+  "path": {
+   "native_name": "path",
+   "provenance": "native",
+   "state": "observed",
+   "value": "203.0.113.9:443"
+  },
+  "pid": {
+   "native_name": "pid",
+   "provenance": "native",
+   "state": "observed",
+   "value": 15
+  },
+  "ppid": {
+   "provenance": "native",
+   "state": "missing"
+  },
+  "process_start_time_ns": {
+   "note": "agent sends 0 for unknown (events.rs), or key absent",
+   "provenance": "native",
+   "state": "missing"
+  },
+  "source_platform": {
+   "provenance": "adapter",
+   "state": "observed",
+   "value": "linux"
+  },
+  "uid": {
+   "native_name": "uid",
+   "provenance": "native",
+   "state": "observed",
+   "value": 1000
+  },
+  "user": {
+   "note": "the Linux agent reports a numeric uid only",
+   "provenance": "native",
+   "state": "unsupported"
+  }
+ },
+ "native_payload": {
+  "comm": "curl",
+  "event_type": "tcp_connect",
+  "path": "203.0.113.9:443",
+  "pid": 15,
+  "ts": 11,
+  "uid": 1000
+ },
+ "native_type": "tcp_connect",
+ "schema": "ghost.canonical.sidecar.v1",
+ "tenant_id": "tenant-demo"
+}
