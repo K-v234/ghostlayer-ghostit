@@ -23,28 +23,33 @@ def ecdf(cal_scores):
     return f
 
 
-def neighbourhood_max(u, ws):
-    """u: values aligned with windows whose starts are `ws`. Maximum of u over the window itself and its consecutive neighbours (start gap at most one window)."""
-    order = sorted(range(len(ws)), key=lambda i: ws[i])
+def neighbourhood_max(u, ws, runs=None):
+    """u: values aligned with windows whose starts are `ws` and whose runs are `runs` (None: all windows are one run). Maximum of u over the window itself and its
+    consecutive neighbours (start gap at most one window) IN THE SAME RUN: a window of another run never contributes, however close its timestamp."""
+    runs = [None] * len(ws) if runs is None else [str(r) for r in runs]
+    if len(runs) != len(ws) or len(u) != len(ws):
+        raise ValueError("values, starts and runs must have the same length")
+    order = sorted(range(len(ws)), key=lambda i: (runs[i], ws[i]))
     out = [float("nan")] * len(ws)
     for p, i in enumerate(order):
         vals = [u[i]]
         for q in (p - 1, p + 1):
-            if 0 <= q < len(order) and abs(ws[order[q]] - ws[i]) <= V.WINDOW_S + 1e-6:
+            if 0 <= q < len(order) and runs[order[q]] == runs[i] and abs(ws[order[q]] - ws[i]) <= V.WINDOW_S + 1e-6:
                 vals.append(u[order[q]])
         vals = [v for v in vals if not math.isnan(v)]
         out[i] = max(vals) if vals else float("nan")
     return out
 
 
-def combined(a_cal, b_cal, a_other, b_other, ws_other, ws_cal):
-    """Combined score for the calibration windows and for another set of windows (evaluation or fit)."""
+def combined(a_cal, b_cal, a_other, b_other, ws_other, ws_cal, runs_other=None, runs_cal=None):
+    """Combined score for the calibration windows and for another set of windows (evaluation or fit). Neighbourhoods never cross runs in either path."""
     fa, fb = ecdf(a_cal), ecdf(b_cal)
-    def comb(a, b, ws):
-        ua = neighbourhood_max([fa(x) for x in a], ws)
-        ub = neighbourhood_max([fb(x) for x in b], ws)
+
+    def comb(a, b, ws, runs):
+        ua = neighbourhood_max([fa(x) for x in a], ws, runs)
+        ub = neighbourhood_max([fb(x) for x in b], ws, runs)
         return [float("nan") if (math.isnan(x) or math.isnan(y)) else min(x, y) for x, y in zip(ua, ub)]
-    return comb(a_cal, b_cal, ws_cal), comb(a_other, b_other, ws_other)
+    return comb(a_cal, b_cal, ws_cal, runs_cal), comb(a_other, b_other, ws_other, runs_other)
 
 
 def budget_row(cal_s, ev_s, data):
@@ -183,7 +188,9 @@ def gate(single_name, a, b, data, cal_scores, ev_scores, B=V.RESAMPLES, seed=V.S
     the combination's realized rate, which uses evaluation benign windows and can only favour the single scorer."""
     ws_ev = [w["ws"] for w in data.ev]
     ws_cal = [w["ws"] for w in data.cal]
-    c_cal, c_ev = combined(cal_scores[a], cal_scores[b], ev_scores[a], ev_scores[b], ws_ev, ws_cal)
+    run_ev = [w.get("run_id") for w in data.ev]
+    run_cal = [w.get("run_id") for w in data.cal]
+    c_cal, c_ev = combined(cal_scores[a], cal_scores[b], ev_scores[a], ev_scores[b], ws_ev, ws_cal, run_ev, run_cal)
     diff = S.paired_auroc_diff(c_ev, ev_scores[single_name], data.y, data.groups, B, seed)
     crit = {"gain_at_least": bool(diff["point"] is not None and diff["point"] >= V.MIN_GAIN),
             "gain_interval_above_zero": bool(diff["ci"] is not None and diff["ci"][0] > 0)}

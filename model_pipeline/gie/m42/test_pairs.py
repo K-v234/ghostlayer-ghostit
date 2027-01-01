@@ -148,6 +148,74 @@ class Fusion(unittest.TestCase):
         out = FU.neighbourhood_max([9.0, 1.0], [15.0, 0.0])
         self.assertEqual(out, [9.0, 9.0])
 
+    def test_neighbourhood_never_crosses_runs_adjacent_timestamps(self):
+        # run A is quiet, run B has a spike 15 s away: the spike must not reach run A
+        u = [0.1, 0.1, 0.9, 0.9]
+        ws = [0.0, 30.0, 15.0, 45.0]
+        runs = ["A", "A", "B", "B"]
+        self.assertEqual(FU.neighbourhood_max(u, ws, runs), [0.1, 0.1, 0.9, 0.9])
+        self.assertEqual(FU.neighbourhood_max(u, ws), [0.9, 0.9, 0.9, 0.9])       # without run ids every window is one run (old behaviour)
+
+    def test_neighbourhood_never_crosses_runs_identical_timestamps(self):
+        u = [0.2, 0.8, 0.3, 0.7]
+        ws = [0.0, 0.0, 15.0, 15.0]
+        runs = ["A", "B", "A", "B"]
+        self.assertEqual(FU.neighbourhood_max(u, ws, runs), [0.3, 0.8, 0.3, 0.8])
+
+    def test_neighbourhood_within_a_run_is_unchanged_and_order_independent(self):
+        u = [1.0, 5.0, 2.0, 9.0]
+        ws = [0.0, 15.0, 30.0, 300.0]
+        want = FU.neighbourhood_max(u, ws)
+        self.assertEqual(FU.neighbourhood_max(u, ws, ["r"] * 4), want)
+        idx = [3, 1, 0, 2]
+        got = FU.neighbourhood_max([u[i] for i in idx], [ws[i] for i in idx], ["r"] * 4)
+        self.assertEqual(got, [want[i] for i in idx])
+        self.assertEqual(want, [5.0, 5.0, 5.0, 9.0])
+
+    def test_neighbourhood_run_id_types_and_length_check(self):
+        self.assertEqual(FU.neighbourhood_max([1.0, 2.0], [0.0, 15.0], [1, "1"]), [2.0, 2.0])      # ids compare as text
+        with self.assertRaises(ValueError):
+            FU.neighbourhood_max([1.0, 2.0], [0.0, 15.0], ["a"])
+
+    def test_one_run_cannot_change_another_runs_combined_score(self):
+        cal = [float(i) for i in range(20)]
+        cw = [300.0 * i for i in range(20)]
+        cr = ["c%d" % i for i in range(20)]
+        ev_a = [0.0, 0.0]
+        ws = [0.0, 15.0]
+        _, c_alone = FU.combined(cal, cal, ev_a, ev_a, ws, cw, ["A", "A"], cr)
+        # the same run A next to a loud run B at overlapping timestamps
+        a = ev_a + [19.0, 19.0]
+        _, c_mixed = FU.combined(cal, cal, a, a, ws + [0.0, 15.0], cw, ["A", "A", "B", "B"], cr)
+        self.assertEqual(c_mixed[:2], c_alone)
+        self.assertGreater(c_mixed[2], c_mixed[0])
+        # and the other way round: B's score does not change when A is removed
+        _, c_b = FU.combined(cal, cal, [19.0, 19.0], [19.0, 19.0], [0.0, 15.0], cw, ["B", "B"], cr)
+        self.assertEqual(c_mixed[2:], c_b)
+
+    def test_calibration_path_never_crosses_runs(self):
+        cal = [0.0, 0.0, 9.0, 9.0]
+        cw = [0.0, 15.0, 0.0, 15.0]
+        cr = ["a", "a", "b", "b"]
+        c_cal, _ = FU.combined(cal, cal, [0.0], [0.0], [0.0], cw, ["x"], cr)
+        self.assertEqual(c_cal[0], c_cal[1])
+        self.assertLess(c_cal[0], c_cal[2])                  # run a's calibration windows are not lifted by run b
+        c_cal2, _ = FU.combined(cal, cal, [0.0], [0.0], [0.0], cw, ["x"], None)
+        self.assertEqual(len(set(c_cal2)), 1)                # without run ids they would all merge (the bug this guards against)
+
+    def test_gate_passes_real_run_ids_to_both_paths(self):
+        ev, data, cal, e = self.gate_inputs()
+        seen = {}
+        real = FU.combined
+
+        def spy(*a, **k):
+            seen["args"] = a
+            return real(*a, **k)
+        with mock.patch.object(FU, "combined", spy):
+            FU.gate("S", "A", "B", data, cal, e, B=40)
+        self.assertEqual(list(seen["args"][6]), [w.get("run_id") for w in data.ev])
+        self.assertEqual(list(seen["args"][7]), [w.get("run_id") for w in data.cal])
+
     def test_combined_is_min_not_sum(self):
         cal = [1.0, 2.0, 3.0, 4.0]
         ws = [0.0, 100.0, 200.0, 300.0]

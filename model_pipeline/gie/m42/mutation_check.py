@@ -161,6 +161,16 @@ MUTANTS = [
     ("run_m42.py", "        if not isinstance(n, str) or not ED.valid_digest(d):", "        if not isinstance(n, str):", "the digest format is not checked"),
     ("run_m42.py", "    if expect is not None:\n        validate_expected(expect, bh)                       # before any scorer runs", "    if False:\n        validate_expected(expect, bh)", "the expected document is not validated"),
     ("run_m42.py", "            print(\"refused: expected-digest file unreadable or not JSON: %s\" % e, file=sys.stderr)\n            return 6", "            print(\"refused: expected-digest file unreadable or not JSON: %s\" % e, file=sys.stderr)\n            return 0", "an unreadable expected file is ignored"),
+    # review round 3: neighbourhoods never cross runs
+    ("fusion.py", "runs[order[q]] == runs[i] and abs(", "abs(", "neighbours taken from other runs"),
+    ("fusion.py", "    order = sorted(range(len(ws)), key=lambda i: (runs[i], ws[i]))", "    order = sorted(range(len(ws)), key=lambda i: ws[i])", "neighbourhood ordered by time only"),
+    ("fusion.py", "    runs = [None] * len(ws) if runs is None else [str(r) for r in runs]", "    runs = [None] * len(ws)", "run ids ignored in the neighbourhood"),
+    ("fusion.py", "    runs = [None] * len(ws) if runs is None else [str(r) for r in runs]", "    runs = [None] * len(ws) if runs is None else list(runs)", "run ids compared without normalisation"),
+    ("fusion.py", "    return comb(a_cal, b_cal, ws_cal, runs_cal), comb(a_other, b_other, ws_other, runs_other)", "    return comb(a_cal, b_cal, ws_cal, None), comb(a_other, b_other, ws_other, runs_other)", "calibration path ignores runs"),
+    ("fusion.py", "    return comb(a_cal, b_cal, ws_cal, runs_cal), comb(a_other, b_other, ws_other, runs_other)", "    return comb(a_cal, b_cal, ws_cal, runs_cal), comb(a_other, b_other, ws_other, None)", "evaluation path ignores runs"),
+    ("fusion.py", "ws_ev, ws_cal, run_ev, run_cal)", "ws_ev, ws_cal, None, None)", "the gate does not pass run ids"),
+    ("fusion.py", "ws_ev, ws_cal, run_ev, run_cal)", "ws_ev, ws_cal, run_cal, run_ev)", "the gate swaps calibration and evaluation run ids"),
+    ("fusion.py", "    if len(runs) != len(ws) or len(u) != len(ws):", "    if False:", "length mismatch accepted"),
 ]
 
 
