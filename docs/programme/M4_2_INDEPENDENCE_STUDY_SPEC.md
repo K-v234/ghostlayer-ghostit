@@ -1,6 +1,6 @@
 # M4.2 independence and combination study: specification and offline experiment design
 
-Status: SPECIFICATION ONLY. No code, no PR, no replay. Awaiting owner approval before any implementation.
+Status: SPECIFICATION ONLY. No code, no PR, no replay. Design approved in principle 1 Jan 2027 with decisions D-1 to D-5 recorded in section 13; implementation not yet authorised (D-3 open).
 Evidence base: main `4c5b209`; M4.3 Capture5 replay (PR #286 at `c2a8f89`, run 1 Jan 2027); research results recorded in the project tracker (E0, E0b, E1, E2, E3, Phase 3, M4.1d). Labels: CODE-DERIVED, MEASURED, UNVERIFIED, PROPOSED.
 Scope: Windows and Linux are analysed separately and never pooled. Offline only, on existing caches. No new capture, no attack simulation, no live change.
 What this is not: a detection improvement, a promotion, a fusion rollout, or a claim that any scorer works. An answer of "no independent pair" or "no eligible pair" is an acceptable and expected-possible result and is recorded as a finding.
@@ -29,7 +29,17 @@ B. Scorer-pair independence, on BENIGN windows only (so attack structure cannot 
 1. Spearman rank correlation with block-bootstrap interval.
 2. Co-alert rate at each of the four budgets (20, 50, 100, 200 per day) versus the rate expected if independent (product of marginals), as a ratio with interval. Calibration windows are never the scored windows (blocks split as in E1).
 3. Conditional check: the same statistics within each benign workload family, so dependence driven only by workload type is visible.
-Pre-registered labels per pair: DEPENDENT if the lower interval bound of |rho| is at least 0.70 or the co-alert ratio lower bound is at least 2; INDEPENDENT only if the upper bound of |rho| is below 0.30 and the co-alert ratio interval contains 1; otherwise INCONCLUSIVE. Small n usually gives INCONCLUSIVE; that is recorded, not forced to a verdict.
+Pre-registered labels per pair (owner-approved constants 1 Jan 2027):
+- DEPENDENT if the lower interval bound of |rho| is at least 0.70, or the co-alert ratio is DEFINED and its lower bound is at least 2.
+- INDEPENDENT only if ALL hold: the upper bound of the |rho| interval is below 0.30; the co-alert ratio is DEFINED; its interval contains 1; AND its upper bound is below 2. A very wide ratio interval such as [0.5, 3.0] therefore cannot pass.
+- Otherwise INCONCLUSIVE. Small n usually gives INCONCLUSIVE; that is recorded, not forced to a verdict.
+
+Co-alert ratio when the expected rate is zero or near zero (pre-registered; no finite ratio is manufactured):
+- The expected co-alert count is (alerts of A) x (alerts of B) / (scored benign windows), using whole-block counts. If the expected count is below 5 windows at a budget, the ratio at that budget is UNDEFINED (too few to estimate); the observed and expected counts are reported as raw numbers and no division is performed.
+- If the expected count is exactly 0 (either scorer never alerts at that budget), the ratio is UNDEFINED and is never set to 0, infinity or 1.
+- In a bootstrap resample where the expected count falls below 5 the ratio is excluded; if more than 5 percent of resamples are excluded, the interval is UNDEFINED.
+- An UNDEFINED ratio cannot support INDEPENDENT and cannot trigger DEPENDENT; the pair label then rests on |rho| alone, and can be at most INCONCLUSIVE unless |rho| alone meets the DEPENDENT rule. The same rule applies to an undefined |rho| (a constant scorer): the pair is INCONCLUSIVE.
+- The label is evaluated at each of the four budgets; INDEPENDENT overall requires INDEPENDENT at every budget where the ratio is defined and at least one budget where it is defined. Any budget labelled DEPENDENT makes the pair DEPENDENT.
 
 C. Attack-side agreement (descriptive, never used to select): per pair and family, overlap of detected runs at each budget (Jaccard with Wilson-style interval on run counts), and which runs each scorer alone detects. Used to state complementarity (for example: Windows SNN caught beacons that host missed) without treating it as evidence of benefit.
 
@@ -86,11 +96,12 @@ Failure / stop conditions: digest mismatch with a published run; any frozen file
 ## 12. Expected outcomes (no prediction of success)
 Given the recorded results, it is plausible that few or no scorer passes eligibility on Windows and that only some Linux scorers do. That would be recorded as the finding and would direct effort to telemetry and detector work (M4.3 follow-ups, Windows fixes after the test capture) rather than fusion.
 
-## 13. Decisions needed from the owner
-- D-1: approve the pre-registered constants in section 4 (0.70, 0.30, ratio 2, +0.03, 1,000 resamples, budgets 20/50/100/200, D-C budget as stated).
-- D-2: for Linux feature-level study (5B): (a) a later small PR adds a per-window dump option to the M4.3 runner; (b) the M4.2 package carries its own independent window counter; or (c) skip 5B. Recommendation: (a), after PR #286 is decided.
-- D-3: confirm the Linux cache file names by read-only listing on the VM before implementation starts.
-- D-4: confirm flow and novelty scorers stay out unless per-window scores already exist.
-- D-5: the implementation PR is based on main, not on PRs #283 to #286; confirm.
+## 13. Owner decisions (recorded 1 Jan 2027, 11:06 IST)
+- D-1 APPROVED: dependent |rho| 0.70; independent |rho| 0.30; dependent co-alert ratio 2; minimum AUROC gain +0.03; 1,000 resamples; budgets 20, 50, 100, 200 per day; D-C budgets page-grade at most 0.2 and review queue at most 2 incidents per endpoint-day. Required correction applied in section 4B (independent label tightened; zero or near-zero expected co-alert rates handled without a manufactured ratio).
+- D-2 APPROVED WITH CONDITION: option (a), a separate small follow-up PR adding a per-window dump to M4.3, only after PR #286 is decided. M4.3 is not modified as part of M4.2. Until then the Linux feature-level study 5B is deferred.
+- D-3 OPEN: no cache path is specified. A read-only VM listing is run first; cache paths are written into the implementation plan only from its actual output.
+- D-4 APPROVED: flow and novelty scorers are excluded unless existing per-window score vectors can be verified with matching provenance and digests; scores are never reconstructed or invented.
+- D-5 APPROVED: one implementation PR based on main, not on PRs #283 to #286.
+- Implementation is NOT yet authorised: the study design is approved in principle; implementation waits for D-3 and a separate start instruction.
 
 Labels used: CODE-DERIVED and MEASURED facts come from the tracker and reports named above; the constants and rules in this document are PROPOSED.
