@@ -33,6 +33,9 @@ def corpus():
 
 class Run(unittest.TestCase):
     def setUp(self):
+        self.sha = mock.patch.object(R, "git_sha", return_value="a" * 40)
+        self.sha.start()
+        self.addCleanup(self.sha.stop)
         self.d = tempfile.mkdtemp()
         self.ev = os.path.join(self.d, "events.jsonl")
         write_events(self.ev, corpus())
@@ -50,7 +53,61 @@ class Run(unittest.TestCase):
 
     def test_two_runs_reproduce(self):
         a, b = R.run(HOST, self.ev), R.run(HOST, self.ev)
-        self.assertEqual(R.compare(a, b), {"same_input": True, "same_digest": True, "same_states": True, "reproducible": True})
+        self.assertEqual(R.compare(a, b), {"same_input": True, "same_digest": True, "same_states": True, "same_code_sha": True, "same_mapping_version": True, "reproducible": True})
+
+    def test_two_different_input_files_with_identical_results_are_not_a_reproduction(self):
+        twin = os.path.join(self.d, "twin.jsonl")
+        write_events(twin, [dict(e, note="a field the mapping never reads") for e in corpus()])
+        self.assertNotEqual(open(self.ev, "rb").read(), open(twin, "rb").read())
+        a, b = R.run(HOST, self.ev), R.run(HOST, twin)
+        self.assertEqual(a["digest"], b["digest"])                       # the premise: the computed results are identical
+        self.assertEqual({n: c["state"] for n, c in a["candidates"].items()}, {n: c["state"] for n, c in b["candidates"].items()})
+        self.assertNotEqual(a["input"]["sha256"], b["input"]["sha256"])
+        c = R.compare(a, b)
+        self.assertTrue(c["same_digest"] and c["same_states"] and c["same_code_sha"] and c["same_mapping_version"])
+        self.assertFalse(c["same_input"])
+        self.assertFalse(c["reproducible"])
+        with mock.patch("sys.stdout"):
+            R.main(["--host", HOST, "--events", self.ev, "--out", os.path.join(self.d, "p1")])
+            R.main(["--host", HOST, "--events", twin, "--out", os.path.join(self.d, "p2")])
+            self.assertEqual(R.main(["--compare", os.path.join(self.d, "p1.json"), os.path.join(self.d, "p2.json")]), 4)
+
+    def test_a_different_code_sha_is_not_a_reproduction(self):
+        a = R.run(HOST, self.ev)
+        with mock.patch.object(R, "git_sha", return_value="b" * 40):
+            b = R.run(HOST, self.ev)
+        c = R.compare(a, b)
+        self.assertTrue(c["same_input"] and c["same_digest"] and c["same_states"] and c["same_mapping_version"])
+        self.assertFalse(c["same_code_sha"])
+        self.assertFalse(c["reproducible"])
+
+    def test_a_missing_code_sha_is_not_a_reproduction(self):
+        with mock.patch.object(R, "git_sha", return_value=""):
+            a, b = R.run(HOST, self.ev), R.run(HOST, self.ev)
+        c = R.compare(a, b)
+        self.assertFalse(c["same_code_sha"])
+        self.assertFalse(c["reproducible"])
+
+    def test_a_different_mapping_version_is_not_a_reproduction(self):
+        a = R.run(HOST, self.ev)
+        with mock.patch.object(V, "MAPPING_VERSION", "m43.mapping.v2"):
+            b = R.run(HOST, self.ev)
+        self.assertEqual(b["mapping_version"], "m43.mapping.v2")
+        c = R.compare(a, b)
+        self.assertTrue(c["same_input"] and c["same_digest"] and c["same_states"] and c["same_code_sha"])
+        self.assertFalse(c["same_mapping_version"])
+        self.assertFalse(c["reproducible"])
+
+    def test_a_different_digest_or_states_is_not_a_reproduction(self):
+        a = R.run(HOST, self.ev)
+        b = json.loads(json.dumps(a, default=str))
+        b["digest"] = "0" * 16
+        self.assertFalse(R.compare(a, b)["reproducible"])
+        b = json.loads(json.dumps(a, default=str))
+        b["candidates"]["m43_write_rate"]["state"] = "UNAVAILABLE"
+        c = R.compare(a, b)
+        self.assertFalse(c["same_states"])
+        self.assertFalse(c["reproducible"])
 
     def test_a_different_input_changes_the_digest(self):
         other = os.path.join(self.d, "other.jsonl")

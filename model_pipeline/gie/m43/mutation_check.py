@@ -57,6 +57,12 @@ MUTANTS = [
     ("run_m43.py", 'usable=t["write_path"], pathdep=0, at_limit=0),\n        "m43_write_unresolved_rate"', 'usable=w, pathdep=0, at_limit=0),\n        "m43_write_unresolved_rate"', "write rate counts every write as usable"),
     ("run_m43.py", 'if F.family_of(e).startswith(F.OWN_PREFIX):', 'if False:', "own-engine events are fed"),
     ("rawtally.py", 'self.c["entropy_exact" if p in ENTROPY_EXACT else "entropy_other"] += 1', 'self.c["entropy_exact"] += 1', "raw tally counts every entropy event as exact"),
+    ("run_m43.py", '"reproducible": same_in and same_digest and same_states and same_code and same_map}', '"reproducible": same_digest and same_states}', "reproducible ignores input, code and mapping version"),
+    ("run_m43.py", '"reproducible": same_in and same_digest and same_states and same_code and same_map}', '"reproducible": same_digest and same_states and same_code and same_map}', "reproducible ignores the input hash"),
+    ("run_m43.py", '"reproducible": same_in and same_digest and same_states and same_code and same_map}', '"reproducible": same_in and same_digest and same_states and same_map}', "reproducible ignores the code SHA"),
+    ("run_m43.py", '"reproducible": same_in and same_digest and same_states and same_code and same_map}', '"reproducible": same_in and same_digest and same_states and same_code}', "reproducible ignores the mapping version"),
+    ("run_m43.py", 'same_code = bool(a.get("code_sha")) and a.get("code_sha") == b.get("code_sha")', 'same_code = a.get("code_sha") == b.get("code_sha")', "a missing code SHA counts as the same"),
+    ("run_m43.py", 'same_states = sa == sb', 'same_states = True', "states never compared"),
     ("frozen.py", 'return [rel for rel, want in FROZEN.items() if now[rel] != want]', 'return []', "the frozen check always passes"),
     ("compare.py", 'c_only += int(c and not v)', 'c_only += int(c)', "changed-window count includes windows where both are non-zero"),
 ]

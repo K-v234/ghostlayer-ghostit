@@ -169,11 +169,17 @@ def render(r):
 
 
 def compare(a, b):
-    """Reproducibility: same input hash, same digest, same states."""
+    """Reproducibility needs ALL of: the same input SHA-256, the same result digest, the same candidate states, the same code SHA (recorded and non-empty) and the same mapping
+    version. Identical computed results from two different input files, or from two different code states, are NOT a reproduction."""
     sa = {n: c["state"] for n, c in a["candidates"].items()}
     sb = {n: c["state"] for n, c in b["candidates"].items()}
     same_in = a["input"].get("sha256") is not None and a["input"].get("sha256") == b["input"].get("sha256")
-    return {"same_input": same_in, "same_digest": a["digest"] == b["digest"], "same_states": sa == sb, "reproducible": a["digest"] == b["digest"] and sa == sb}
+    same_digest = a["digest"] == b["digest"]
+    same_states = sa == sb
+    same_code = bool(a.get("code_sha")) and a.get("code_sha") == b.get("code_sha")
+    same_map = a.get("mapping_version") is not None and a.get("mapping_version") == b.get("mapping_version")
+    return {"same_input": same_in, "same_digest": same_digest, "same_states": same_states, "same_code_sha": same_code, "same_mapping_version": same_map,
+            "reproducible": same_in and same_digest and same_states and same_code and same_map}
 
 
 def main(argv=None):
