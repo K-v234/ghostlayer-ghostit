@@ -2,6 +2,7 @@
 
 Status: SPECIFICATION ONLY. No code, no PR, no replay. Awaiting owner approval before any implementation.
 Evidence base: main `4c5b209`; M4.1e.2 replay (PR #285 at `909b2db`) run by the owner on the lab VM on 1 Jan 2027; coverage matrix at commit `e69a758`. Labels: CODE-DERIVED (read in source), MEASURED (replay or capture count), UNVERIFIED, PROPOSED.
+Correction applied 1 Jan 2027 (owner approval of implementation): `m43_unique_ext_writes` is the raw distinct count per entity per 15 s window, not multiplied by 240. State logic: the implementation carries its own small copy and imports no M4.x package. Implementation PR: #286 (`feat/m43-linux-event-mapping`).
 Scope: Linux only. Windows is a separate, later specification and is not pooled here.
 What this is not: a detection improvement, a change to the locked 17-feature vector, or a live change. Visibility is not detection.
 
@@ -29,7 +30,7 @@ All candidates are new, named `m43_*`, computed beside the live vector. The live
 | m43_write_unresolved_rate | count of `write` events whose path is empty (non-file fd, or path not cached) | per minute; diagnostic only, never merged into m43_write_rate |
 | m43_rename_rate | count of `rename` events | per minute |
 | m43_unlink_rate | count of `unlink` events | per minute |
-| m43_unique_ext_writes | distinct members of the live `SENSITIVE_EXTENSIONS` among extensions of `write` (path non-empty) and `rename` (new name) paths | per hour (count x 240, extrapolated) |
+| m43_unique_ext_writes | distinct members of the live `SENSITIVE_EXTENSIONS` among extensions of `write` (path non-empty) and `rename` (new name) paths | distinct sensitive extensions per entity per 15 s window: the raw count, NOT multiplied by 240 (owner correction, 1 Jan 2027) |
 | m43_ext_ratio | m43_unique_ext_writes count / (count of write-with-path + rename events), floor 1 | ratio 0..1; a proxy, NOT entropy |
 | m43_entropy_open_rate | count of `entropy_read` events whose path is exactly `/dev/urandom` or `/dev/random` | per hour (x 240) |
 
