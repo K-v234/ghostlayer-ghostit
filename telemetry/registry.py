@@ -103,8 +103,16 @@ NATIVE_EVENTS = (
     _u("scheduled_task", ("windows",), "CODE-DERIVED windows-agent/src/event_serializer.cpp event_type_str"),
     _u("coverage_report", ("windows",), "CODE-DERIVED windows-agent source; control record, not endpoint activity"),
     _u("heartbeat", ("windows",), "CODE-DERIVED windows-agent source; control record, not endpoint activity"),
+    _u("rate_limited", ("linux",), "CODE-DERIVED agent/rust/src/ratelimit.rs take_summary; DATA-DERIVED: 1,676 rows in lab capture 5",
+       "a SUMMARY record that stands for many dropped events (the count is in `coalesced`; a protected-drop count may be in the path slot); it is loss information, not one activity"),
+    _u("tls_client_hello", ("linux",), "CODE-DERIVED agent/rust/src/events.rs (TLS parser); DATA-DERIVED: 7 rows in lab capture 5",
+       "emitted by the agent's TLS parser with daddr, dport and the hello bytes in `file`; not a kernel hook event"),
     _u("telemetry_loss", ("linux", "windows"), "CODE-DERIVED agent/rust/src/lossreport.rs and windows-agent/src/loss_report.h; carries loss counters, not activity"),
 )
+
+# Rows stored beside raw events that are NOT endpoint telemetry. Not registered as native events: no agent produces them, and they must never
+# be counted as observations or fed back as such. CODE-DERIVED pipeline/server_v2.py; DATA-DERIVED: 4,222 of 10,253,605 rows in lab capture 5.
+PIPELINE_ROWS = ("detection",)
 
 BY_NATIVE = {e.native_type: e for e in NATIVE_EVENTS}
 
