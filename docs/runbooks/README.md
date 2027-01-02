@@ -46,6 +46,10 @@ Standing rules for every runbook:
 | ghostit-agent-shedding-high | Agent is shedding a high share of standard events | warning | pipeline-health.md |
 | ghostit-agent-drops-stale | Agent drop metrics have not been written | warning | pipeline-health.md |
 | ghostit-pg-retention-stale | PostgreSQL retention has not run | warning | pipeline-health.md |
+| ghostit-telemetry-loss-reported | Endpoint reported lost telemetry | warning | telemetry-loss-monitor.md |
+| ghostit-telemetry-endpoint-unknown | Endpoint telemetry state unknown | warning | telemetry-loss-monitor.md |
+| ghostit-telemetry-monitor-not-ok | Loss monitor cannot read stored rows | warning | telemetry-loss-monitor.md |
+| ghostit-telemetry-monitor-stale | Loss monitor stopped updating | warning | telemetry-loss-monitor.md |
 | ghostit-pg-retention-failed | PostgreSQL retention run failed | warning | pipeline-health.md |
 | ghostit-pg-retention-backlog | PostgreSQL retention is behind | warning | pipeline-health.md |
 | ghostit-objstore-retention-stale | Object-store retention has not run | warning | pipeline-health.md |
