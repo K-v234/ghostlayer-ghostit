@@ -4,16 +4,14 @@ telemetry.stored_adapter over every row and prints AGGREGATE counts only: no pat
 repository's telemetry package. Writes nothing, changes nothing, touches no database.
 Per (platform, type): rows, occurrences (sum of coalesced), how often each contract field is observed or in another state, how often a process instance
 id can be derived, and per endpoint: the agent values seen, identity-missing rates, and the lower bound of missing sequence numbers.
-Usage: python3 scripts/programme/adapter_audit.py FILE [FILE ...] [--json]"""
+Usage (from the repository root): python3 -m telemetry.adapter_audit FILE [FILE ...] [--json]
+Lives in telemetry/ because only this package (and evidence/) may import it: the isolation test in test_registry.py keeps live modules independent."""
 import json
-import os
 import sys
 from collections import Counter, defaultdict
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-
-from telemetry import entity, quality  # noqa: E402
-from telemetry.stored_adapter import NotTelemetry, adapt_row, occurrences  # noqa: E402
+from . import entity, quality
+from .stored_adapter import NotTelemetry, adapt_row, occurrences
 
 FIELDS = ("pid", "ppid", "process_start_time_ns", "parent_start_time_ns", "boot_id", "monotonic_sequence", "event_id", "path", "dst_addr", "comm")
 

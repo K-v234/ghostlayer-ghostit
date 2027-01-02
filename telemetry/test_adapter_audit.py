@@ -1,8 +1,6 @@
 import contextlib, io, json, os, sys, tempfile, unittest
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, os.path.join(ROOT, "scripts", "programme"))
-import adapter_audit as AA  # noqa: E402
+from telemetry import adapter_audit as AA
 
 LIN = {"type": "exec", "pid": "10", "ppid": 1, "uid": 1000, "comm": "bash", "file": "/secret/path/x", "args": "SECRETARG", "ts": 5, "machine_id": "vm",
        "agent": "", "customer_id": "c", "event_uuid": "u", "boot_id": "b", "monotonic_sequence": 1, "proc_start_ns": "7", "parent_start_ns": 0, "coalesced": 3}
