@@ -27,7 +27,7 @@ class Audit(unittest.TestCase):
         g = r["groups"]
         self.assertEqual((g["linux/exec"]["rows"], g["linux/exec"]["occurrences"], g["linux/exec"]["instance_id_derivable"]), (2, 6, 2))
         self.assertEqual((g["windows/file_write"]["rows"], g["windows/file_write"]["instance_id_derivable"]), (1, 0))
-        self.assertEqual(g["windows/file_write"]["field_states"]["process_start_time_ns"], {"unsupported": 1})
+        self.assertEqual(g["windows/file_write"]["field_states"]["process_start_time_ns"], {"missing": 1})
         self.assertEqual(g["linux/exec"]["field_states"]["parent_start_time_ns"], {"missing": 2})
 
     def test_endpoint_and_agent_summary(self):

@@ -108,7 +108,7 @@ def adapt_row(row: Mapping[str, Any]) -> CanonicalRecord:
         if v:
             f[canon] = Field(A.OBSERVED, v, native_name=key, note="Linux: ns since boot, pair with boot_id" if plat == "linux" else None)
         elif plat == "windows":
-            f[canon] = Field(A.UNSUPPORTED, note="the Windows agent sends no start time (0 on 100% of stored Windows rows, 2 Jan 2027)")
+            f[canon] = Field(A.MISSING, note="no start time on this Windows row: older collector builds never sent one (0 on 100% of rows, 2 Jan 2027); newer builds send it when the process could be queried in time (0 on short-lived or helper processes)")
         else:
             f[canon] = _unknown(key)
 
