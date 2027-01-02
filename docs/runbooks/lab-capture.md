@@ -56,7 +56,7 @@ What this still cannot show: one PC, one user, one baseline day; a scenario that
 ## 3. Export the events (VM, after both finish)
 Take the first and last `t` from the capture logs (`head -1` / `tail -1` of each `capture.jsonl`, minus/plus 60 s), then:
 ```
-docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query "SELECT toUnixTimestamp(received_dt) AS wall,ts,type,comm,args,file,daddr,pid,ppid,machine_id,event_uuid,coalesced FROM ghostit.ghost_events WHERE machine_id IN ('vm-test','win-test-01') AND received_dt BETWEEN toDateTime(START) AND toDateTime(END) ORDER BY received_dt FORMAT JSONEachRow" > ~/ghostlab_capture/events.jsonl
+docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query "SELECT toUnixTimestamp(received_dt) AS wall,ts,type,comm,args,file,daddr,dport,pid,ppid,uid,machine_id,agent,customer_id,event_uuid,boot_id,monotonic_sequence,proc_start_ns,parent_start_ns,coalesced FROM ghostit.ghost_events WHERE machine_id IN ('vm-test','win-test-01') AND received_dt BETWEEN toDateTime(START) AND toDateTime(END) ORDER BY received_dt FORMAT JSONEachRow" > ~/ghostlab_capture/events.jsonl
 cat ~/ghostlab_capture/capture.jsonl  # the Windows log: copy it over with the file server, append to this file
 ```
 Keep `coalesced` in the export: the agent merges repeated identical events into one row that stands for n occurrences, and the live detector counts n. Without it a lab window counts rows and the live window counts occurrences (28 Dec: live network_conn_rate was 15-25x the lab value for the same traffic, LC-22). Replace START/END with epoch seconds. `wall` (the time the platform received the event) places each event in a window: the Linux agent's own `ts` is a boot-relative clock, not an epoch time. Both machines' `capture.jsonl` go into one file.
@@ -64,7 +64,7 @@ Keep `coalesced` in the export: the agent merges repeated identical events into 
 ### 3b. Windows export: use the event time, and mind old sessions
 The query above places events by RECEIVE time, which is right for the Linux VM and wrong for Windows. The Windows agent keeps events on disk while the platform is off or unreachable and delivers them all when it returns (29 Dec 2026: 2.5 hours of events arrived in one burst, with no gaps). Placed by receive time they pile into one window and the baseline is wrong. Windows `ts` is an epoch time in nanoseconds, so place by that, selecting the same columns and filtering by event time:
 ```
-docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query "SELECT intDiv(ts,1000000000) AS wall,ts,type,comm,args,file,daddr,pid,ppid,machine_id,event_uuid,coalesced FROM ghostit.ghost_events WHERE machine_id='win-test-01' AND intDiv(ts,1000000000) BETWEEN START AND END ORDER BY wall FORMAT JSONEachRow" > ~/ghostlab_win/eval_events.jsonl
+docker exec ghostlayer-ghostit-clickhouse-1 clickhouse-client --query "SELECT intDiv(ts,1000000000) AS wall,ts,type,comm,args,file,daddr,dport,pid,ppid,uid,machine_id,agent,customer_id,event_uuid,boot_id,monotonic_sequence,proc_start_ns,parent_start_ns,coalesced FROM ghostit.ghost_events WHERE machine_id='win-test-01' AND intDiv(ts,1000000000) BETWEEN START AND END ORDER BY wall FORMAT JSONEachRow" > ~/ghostlab_win/eval_events.jsonl
 ```
 Run it once for the baseline period and once for the evaluation period. Check the result before using it: events per 30 minutes should be roughly even across the period, and the first and last `wall` must lie inside START and END.
 
@@ -74,6 +74,8 @@ Run it once for the baseline period and once for the evaluation period. Check th
 ```
 python3 -m model_pipeline.gie.capture --events ~/ghostlab_capture/events.jsonl --capture ~/ghostlab_capture/capture.jsonl --out ~/ghostlab_capture/dataset --id gie-lab-v1
 ```
+Export identity columns (`boot_id`, `monotonic_sequence`, `proc_start_ns`, `parent_start_ns`, `uid`, `dport`, `agent`, `customer_id`) and `coalesced` with every row: a stored 0 or empty value means UNKNOWN, and without these columns a process instance and stream gaps cannot be checked from the export. The capture loader reads named keys only, so the extra keys change nothing in a dataset built from the export. `telemetry/stored_adapter.py` reads these rows into the event contract; `scripts/programme/capture_audit.py` reports how often each is missing.
+
 It prints what it kept and why it dropped the rest. Check `dropped`: large `no_events_from_host` or `degraded_window` means the capture itself had a gap; rerun that round instead of using it. The manifest says `source_kind: observed_lab`, `claims_allowed: true`, and lists its limits.
 
 ## 5. What you may and may not conclude
