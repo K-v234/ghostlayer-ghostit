@@ -126,6 +126,15 @@ o = RW.choose_offsets(T, {("a", 0): 50, ("a", 1): -1001}, {("a", 0): 10, ("a", 1
 check(o == {("a", 0): 50, ("a", 1): 7, ("b", 2): 99}, "own offset wins, otherwise the storage lane's, %r" % o)
 check(RW.choose_offsets([("a", 5)], {}, {}) == {("a", 5): None}, "neither known -> default reset")
 check(RW.choose_offsets([("a", 0)], {("a", 0): 0}, {("a", 0): 9}) == {("a", 0): 0}, "own offset 0 is valid and is kept")
+# ---- the agent build reaches the stored row (column `agent`): the stamped build wins over the collector's own name
+r = tempfile.mkdtemp(); sink = Sink()
+c = Consumer([[m(21, agent_build="linux-ebpf/0.3.1"), m(22, agent="windows-c9"), m(23, agent_build="windows-sidecar/0.1.0", agent="windows-c9"), m(24)]])
+w = RW.RawArchiveWriter(c, r, sink, decode, to_event, clock=Clock(1795500200.0), max_events=4)
+w.step(); w.close()
+got = {x["pid"]: x["agent"] for x in rows(r)}
+check(got == {31: "linux-ebpf/0.3.1", 32: "windows-c9", 33: "windows-sidecar/0.1.0", 34: ""}, "agent in the parquet file: %s" % got)
+shipped = {e["pid"]: e["agent"] for e in sink.calls[0][2]}
+check(shipped == got, "the same value goes to ClickHouse directly: %s" % shipped)
 print("ALL %d CHECKS OK" % ok)
 
 

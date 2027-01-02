@@ -39,6 +39,7 @@ SCHEMA = pa.schema([
     pa.field("event_uuid", pa.string()), pa.field("boot_id", pa.string()), pa.field("monotonic_sequence", pa.int64()),
     pa.field("proc_start_ns", pa.int64()), pa.field("parent_start_ns", pa.int64()),
     pa.field("coalesced", pa.int32()),
+    pa.field("agent", pa.string()),      # which agent build sent the event; "" for older files and events without one
 ])
 
 
@@ -98,6 +99,7 @@ def write_parquet(events, path):
         rows["parent_start_ns"].append(_i(e.get("parent_start_ns")))
         _c = _i(e.get("coalesced"))
         rows["coalesced"].append(min(max(_c, 1), 1_000_000))   # occurrences this record stands for (1 = a plain event)
+        rows["agent"].append(str(e.get("agent") or ""))
     table = pa.table(rows, schema=SCHEMA)
     tmp = path + ".tmp"
     pq.write_table(table, tmp, compression="snappy", row_group_size=10_000)

@@ -35,6 +35,7 @@ pub fn start() -> Result<Arc<Outbox>> {
         platform: "linux".into(),
         batch_size: 500,
         max_backoff: Duration::from_secs(30),
+        agent_build: sender::build_id("linux-ebpf", env!("CARGO_PKG_VERSION"), option_env!("GHOST_BUILD_SHA")),
     };
     tokio::spawn(sender::run(outbox.clone(), cfg));
     // group commit for non-critical events: one fsync per 50 ms instead of per event

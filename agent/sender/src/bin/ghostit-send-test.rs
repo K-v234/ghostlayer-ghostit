@@ -20,6 +20,7 @@ async fn main() {
         cert_pem: std::fs::read(e("GW_CERT")).unwrap(),
         key_pem: std::fs::read(e("GW_KEY")).unwrap(),
         platform: "linux".into(), batch_size: 100, max_backoff: Duration::from_secs(5),
+        agent_build: String::new(),
     };
     let mut c = sender::connect(&cfg).await.expect("connect");
     let sent = sender::drain(&ob, &mut c, &cfg).await.expect("drain");
