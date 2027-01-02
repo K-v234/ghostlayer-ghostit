@@ -87,6 +87,12 @@ class Live(unittest.TestCase):
             self.assertIn(col, LM.LOSS_SQL)
         self.assertIn("last_epoch", LM.LAST_SQL)
 
+    def test_deception_and_pipeline_rows_are_not_endpoint_telemetry(self):
+        # a canary container id once showed up as an "unknown endpoint"; only agent telemetry counts as an endpoint
+        self.assertIn("'detection'", LM.LAST_SQL)
+        self.assertIn("'canary_hit'", LM.LAST_SQL)
+        self.assertIn("NOT IN", LM.LAST_SQL)
+
 
 if __name__ == "__main__":
     unittest.main()

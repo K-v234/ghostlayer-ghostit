@@ -28,7 +28,7 @@ Fetch = Callable[[str], List[Dict[str, Any]]]
 LOSS_SQL = ("SELECT machine_id, customer_id, boot_id, type, args, toUnixTimestamp(received_dt) AS received_epoch "
             "FROM ghostit.ghost_events WHERE type = 'telemetry_loss' AND received_dt > now() - INTERVAL 7 DAY")
 LAST_SQL = ("SELECT 'last' AS kind, machine_id, any(customer_id) AS customer_id, toUnixTimestamp(max(received_dt)) AS last_epoch "
-            "FROM ghostit.ghost_events WHERE received_dt > now() - INTERVAL 7 DAY AND machine_id != '' AND type != 'detection' "
+            "FROM ghostit.ghost_events WHERE received_dt > now() - INTERVAL 7 DAY AND machine_id != '' AND type NOT IN ('detection', 'canary_hit') "
             "GROUP BY machine_id")
 FILE_NAME = "ghost_telemetry.prom"
 MAX_ENDPOINTS = 60                      # about 750 bytes each: stays under the exporter's 64 KiB read limit
