@@ -25,3 +25,7 @@ looks like a healthy fleet). The file holds the worst 60 endpoints (the exporter
 Limits: Alertmanager routing is not configured in this repo, so the alerts show in Prometheus and Grafana until a receiver is wired. Loss
 rows older than 7 days are not read. The Windows sequence-gap and Linux restart-jump analysis (`telemetry.loss.gap_profile`) is separate and not
 part of this monitor. Evidence class: offline-tested only; not yet run against the live ClickHouse.
+
+## Notification path (Grafana)
+
+Prometheus has no Alertmanager here, so the four Prometheus rules only show in the Prometheus UI. The same four conditions are also provisioned as Grafana rules in `observability/grafana/provisioning/alerting/telemetry_loss.yml` (uids `ghostit-telemetry-*`, folder "Ghost IT Alerts"). Grafana sends them to the existing contact point `ghostit-ops-webhook`, which posts to the dashboard API `/api/alerts/grafana` with the bearer token, so they appear in the dashboard alert log. Grafana reads the file when it starts: `docker restart ghostit-grafana`. If Grafana does not start after the change, remove the file and restart again. No email or chat destination is configured; that needs a contact point added by the owner.
