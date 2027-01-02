@@ -1443,6 +1443,8 @@ void EtwProvider::watchdog_loop()
 
         ULONG status = QueryTraceW(session_handle_, wname.c_str(), props);
         const bool have_counters = (status == ERROR_SUCCESS);
+        // When the query failed these three are placeholders only: never reported as counts (the report below needs have_counters and the
+        // log line prints "unavailable" through counter_text). A 0 here must not be read as "nothing was lost".
         const unsigned long events_lost = have_counters ? props->EventsLost : 0;
         const unsigned long rt_buffers_lost = have_counters ? props->RealTimeBuffersLost : 0;
         const unsigned long buffers_written = have_counters ? props->BuffersWritten : 0;
@@ -1454,8 +1456,9 @@ void EtwProvider::watchdog_loop()
                       << " | parsed=" << parsed_ << " dropped=" << unparsed_
                       << " | forwarded=" << events_captured_ << " queue_dropped=" << queue_dropped_
                       << " | cmdline first=" << cmdline_ok_first_ << " retry=" << cmdline_ok_retry_ << " audit=" << cmdline_ok_audit_ << " missing=" << cmdline_missing_
-                      << " | session events_lost=" << events_lost << " rt_buffers_lost=" << rt_buffers_lost
-                      << " buffers_written=" << buffers_written << "\n";
+                      << " | session events_lost=" << ghost_loss::counter_text(have_counters, events_lost)
+                      << " rt_buffers_lost=" << ghost_loss::counter_text(have_counters, rt_buffers_lost)
+                      << " buffers_written=" << ghost_loss::counter_text(have_counters, buffers_written) << "\n";
             last_stats_total_ = raw_total ? raw_total : 1;
         }
 

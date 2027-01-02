@@ -16,6 +16,10 @@
 
 namespace ghost_loss {
 
+// Text for a counter in a log line. When the counter could not be read (the session query failed) it says so: a 0 printed there would be
+// read as "nothing was lost". The report to the platform is separate and is only built from counters that were actually read.
+inline std::string counter_text(bool available, uint64_t value) { return available ? std::to_string(value) : std::string("unavailable"); }
+
 class Counter {
 public:
     // New loss since the previous call.
