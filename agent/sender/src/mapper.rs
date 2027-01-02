@@ -103,6 +103,24 @@ pub fn canonical_type(original: &str) -> &str {
     }
 }
 
+/// Process and user fields the producer did not supply, in a fixed order. `pid`, `ppid` and `uid` are absent when the key is missing, null or
+/// not a number (a literal 0 can be real: uid 0 is root). A start time of 0 is never a real start, so it counts as absent too. The agent's
+/// log-derived `auth_failure` event writes fixed placeholder 0 values for `pid` and `uid`; those are reported absent as well.
+pub fn absent_fields(v: &Value, event_type: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for (name, key, zero_is_absent) in [("pid", "pid", false), ("ppid", "ppid", false), ("uid", "uid", false),
+                                        ("start_time_ns", "start_time_ns", true), ("parent_start_time_ns", "parent_start_time_ns", true)] {
+        let placeholder = event_type == "auth_failure" && (name == "pid" || name == "uid");
+        match first_u64(v, &[key]) {
+            None => out.push(name),
+            Some(0) if zero_is_absent || placeholder => out.push(name),
+            Some(_) if placeholder => out.push(name),
+            Some(_) => {}
+        }
+    }
+    out
+}
+
 pub fn map_event(rec: &Record, platform: &str) -> Event {
     let v = &rec.event;
     let event_type = first_str(v, &["event_type", "type"]).unwrap_or("unknown").to_string();
@@ -132,8 +150,8 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
                 Value::Null => continue,
                 other => other.to_string(),
             };
-            if attributes.len() >= MAX_ATTRS - 6 {
-                dropped += 1; // keep room for the bookkeeping attributes below
+            if attributes.len() >= MAX_ATTRS - 7 {
+                dropped += 1; // keep room for the bookkeeping attributes below (incl. absent_fields)
                 continue;
             }
             let key = clip(k.clone(), MAX_KEY);
@@ -157,6 +175,14 @@ pub fn map_event(rec: &Record, platform: &str) -> Event {
     }
     if dropped > 0 {
         attributes.insert("attrs_dropped".to_string(), dropped.to_string());
+    }
+    // Ghost Event Contract v1: the wire fields below are plain numbers, so a value the producer did not send arrives as 0, the same as a real 0
+    // (uid 0 is root). Say which ones were not sent; the values themselves are unchanged. Not detectable here: a producer that writes a 0
+    // for an unknown value (then only the per-type notes in telemetry/type_defs.py help).
+    attributes.remove("absent_fields"); // only the mapper states this; a producer cannot
+    let absent = absent_fields(v, &event_type);
+    if !absent.is_empty() {
+        attributes.insert("absent_fields".to_string(), absent.join(","));
     }
     // WI-ID-04: one platform-neutral name next to the untouched original (`event_type`)
     attributes.insert("canonical_type".to_string(), canonical_type(&event_type).to_string());
@@ -261,6 +287,52 @@ mod canonical_type_tests {
             assert_eq!(e.event_type, orig, "wire event_type must stay as sent");
             assert_eq!(e.attributes.get("canonical_type").map(String::as_str), Some(canon), "{orig}");
         }
+    }
+
+    fn absent(ty: &str, ev: serde_json::Value) -> Option<String> {
+        let mut v = ev;
+        v["type"] = json!(ty);
+        let rec = crate::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "e".into(), time_ns: 1, event: v };
+        map_event(&rec, "linux").attributes.get("absent_fields").cloned()
+    }
+
+    #[test]
+    fn absent_fields_names_what_the_producer_did_not_send_and_keeps_the_values() {
+        assert_eq!(absent("open", json!({})).as_deref(), Some("pid,ppid,uid,start_time_ns,parent_start_time_ns"));
+        assert_eq!(absent("open", json!({"pid": 5, "ppid": 1, "uid": 1000, "start_time_ns": 9, "parent_start_time_ns": 8})), None);
+        // a real zero uid (root) and a real zero ppid are present, not absent
+        assert_eq!(absent("open", json!({"pid": 5, "ppid": 0, "uid": 0, "start_time_ns": 9, "parent_start_time_ns": 8})), None);
+        // a start time of 0 is never real: absent
+        assert_eq!(absent("open", json!({"pid": 5, "ppid": 1, "uid": 0, "start_time_ns": 0, "parent_start_time_ns": 0})).as_deref(),
+                   Some("start_time_ns,parent_start_time_ns"));
+        // null and non-numbers count as not sent
+        assert_eq!(absent("open", json!({"pid": null, "ppid": "x", "uid": 1, "start_time_ns": 1, "parent_start_time_ns": 1})).as_deref(), Some("pid,ppid"));
+        // the wire values are unchanged (still 0) so nothing that reads them today moves
+        let rec = crate::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "e".into(), time_ns: 1, event: json!({"type": "open"}) };
+        let e = map_event(&rec, "linux");
+        assert_eq!(e.process.as_ref().map(|p| (p.pid, p.ppid, p.start_time_ns)), Some((0, 0, 0)));
+        assert_eq!(e.user.as_ref().map(|u| u.uid), Some(0));
+    }
+
+    #[test]
+    fn auth_failure_placeholder_zeros_are_reported_absent() {
+        let ev = json!({"comm": "sshd", "pid": 0, "uid": 0, "daddr": "1.2.3.4", "args": "root", "timestamp": 1.0e9});
+        let a = absent("auth_failure", ev).unwrap();
+        assert!(a.starts_with("pid,ppid,uid"), "{a}");
+        // the same numbers on another type are real zeros
+        assert_eq!(absent("open", json!({"pid": 0, "ppid": 0, "uid": 0, "start_time_ns": 1, "parent_start_time_ns": 1})), None);
+        // even a non-zero placeholder value on auth_failure is not an observed process
+        assert!(absent("auth_failure", json!({"pid": 7, "uid": 0, "ppid": 1, "start_time_ns": 1, "parent_start_time_ns": 1})).unwrap().starts_with("pid,uid"));
+    }
+
+    #[test]
+    fn a_producer_cannot_pre_set_absent_fields() {
+        let rec = crate::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "e".into(), time_ns: 1,
+            event: json!({"type": "open", "pid": 1, "ppid": 1, "uid": 1, "start_time_ns": 1, "parent_start_time_ns": 1, "absent_fields": "pid"}) };
+        assert_eq!(map_event(&rec, "linux").attributes.get("absent_fields"), None, "nothing is missing, so nothing is claimed");
+        let rec = crate::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "e".into(), time_ns: 1,
+            event: json!({"type": "open", "pid": 1, "uid": 1, "start_time_ns": 1, "parent_start_time_ns": 1, "absent_fields": "pid"}) };
+        assert_eq!(map_event(&rec, "linux").attributes.get("absent_fields").map(String::as_str), Some("ppid"), "the mapper's own statement wins");
     }
 
     #[test]
