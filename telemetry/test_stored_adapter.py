@@ -75,10 +75,10 @@ class Unknown(unittest.TestCase):
 
 
 class PerPlatform(unittest.TestCase):
-    def test_windows_start_time_is_unsupported_not_missing(self):
+    def test_windows_zero_start_time_is_missing_not_unsupported(self):
         r = adapt_row(WIN)
-        self.assertIs(S(r, "process_start_time_ns"), A.UNSUPPORTED)
-        self.assertIs(S(r, "parent_start_time_ns"), A.UNSUPPORTED)
+        self.assertIs(S(r, "process_start_time_ns"), A.MISSING)
+        self.assertIs(S(r, "parent_start_time_ns"), A.MISSING)
 
     def test_windows_start_time_if_it_ever_arrives_is_used(self):
         self.assertEqual(adapt_row(dict(WIN, proc_start_ns=99)).get("process_start_time_ns").value, 99)
