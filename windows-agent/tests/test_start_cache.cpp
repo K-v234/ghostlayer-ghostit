@@ -87,5 +87,23 @@ int main() {
     CHECK(b.size() <= 4);
 
     std::printf("start_cache: ok\n");
+
+    // seed: a start event's own CreateTime survives an already-exited process
+    {
+        uint64_t t2 = 1000; int calls2 = 0;
+        StartCache d([&](uint32_t, StartInfo&) { ++calls2; return false; }, [&] { return t2; }, 8, 120000, 10000, 5000);
+        StartInfo q;
+        d.seed(77, 4242);
+        CHECK(d.peek(77, q) && q.start_ns == 4242);
+        CHECK(d.get(77, true, q) && q.start_ns == 4242 && calls2 == 0);     // forced refresh of the same start event: no lookup
+        d.seed(77, 9999);                                                    // pid reused: the new start wins
+        CHECK(d.peek(77, q) && q.start_ns == 9999);
+        d.seed(4, 5); d.seed(0, 5); d.seed(78, 0);                           // system pids and zero are never seeded
+        CHECK(!d.peek(4, q) && !d.peek(0, q) && !d.peek(78, q));
+        t2 += 200000;                                                        // older than the lifetime: gone
+        CHECK(!d.peek(77, q));
+        CHECK(create_time_plausible(100, 100) && create_time_plausible(100, 100 + 60000000000ULL));
+        CHECK(!create_time_plausible(101, 100) && !create_time_plausible(0, 100) && !create_time_plausible(100, 100 + 60000000001ULL));
+    }
     return 0;
 }

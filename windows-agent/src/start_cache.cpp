@@ -22,6 +22,7 @@ bool StartCache::get(uint32_t pid, bool force_refresh, StartInfo& out) {
             const Entry& e = it->second;
             if (e.info.known) {
                 bool alive = now - e.at < ttl_;
+                if (alive && e.seeded && force_refresh) { out = e.info; return true; }   // the start event already told us
                 if (alive && !force_refresh && now - e.checked < recheck_) { out = e.info; return true; }
                 if (alive) { had_known = true; prior = e.info; prior_at = e.at; }
             } else if (!force_refresh && now - e.checked < fail_ttl_) {
@@ -62,6 +63,21 @@ bool StartCache::peek(uint32_t pid, StartInfo& out) {
     if (now - it->second.at >= ttl_) return false;
     out = it->second.info;
     return true;
+}
+
+void StartCache::seed(uint32_t pid, uint64_t start_ns) {
+    if (pid <= 4 || start_ns == 0) return;
+    uint64_t now = clock_();
+    std::lock_guard<std::mutex> lk(mu_);
+    if (map_.find(pid) == map_.end() && map_.size() >= max_) {
+        for (auto it = map_.begin(); it != map_.end();) {
+            if (now - it->second.at >= ttl_) it = map_.erase(it); else ++it;
+        }
+        if (map_.size() >= max_) map_.clear();
+    }
+    StartInfo info; info.start_ns = start_ns; info.known = true;
+    Entry e; e.info = info; e.at = now; e.checked = now; e.seeded = true;
+    map_[pid] = e;
 }
 
 size_t StartCache::size() {
