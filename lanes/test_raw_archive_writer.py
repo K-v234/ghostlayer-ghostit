@@ -17,14 +17,14 @@ class Msg:
     def value(s): return s._v
     def error(s): return s._e
 class Ev:
-    def __init__(s, d): s.d = d; s.event_id = d["event_id"]; s.tenant_id = d.get("tenant", "t1"); s.endpoint_id = d.get("endpoint", "ep1")
+    def __init__(s, d): s.d = d; s.event_id = d["event_id"]; s.tenant_id = d.get("tenant", "t1"); s.endpoint_id = d.get("endpoint", "ep1"); s.attributes = d.get("attrs", {})
 def decode(raw):
     try:
         return Ev(json.loads(raw))
     except Exception:
         return None
 def to_event(ev):
-    d = {k: v for k, v in ev.d.items() if k not in ("event_id", "tenant", "endpoint")}
+    d = {k: v for k, v in ev.d.items() if k not in ("event_id", "tenant", "endpoint", "attrs")}
     d["_archived"] = True
     return d
 class Consumer:
@@ -134,6 +134,15 @@ w.step(); w.close()
 shipped = {e["pid"]: e["agent"] for e in sink.calls[0][2]}
 check(shipped == {31: "linux-ebpf/0.3.1", 32: "windows-c9", 33: "windows-sidecar/0.1.0", 34: ""}, "agent goes to ClickHouse with the batch: %s" % shipped)
 check(all("agent" not in x for x in rows(r)), "the parquet file has no agent column (mixed-schema reads fail in DuckDB)")
+# ---- the real to_event keeps only a fixed key list (ghost_events.to_pipeline_event): the build must come from the event's attributes
+KEEP = ("pid", "comm", "type", "file", "ts", "machine_id")
+def to_event_real(ev): return {k: v for k, v in to_event(ev).items() if k in KEEP}
+r = tempfile.mkdtemp(); sink = Sink()
+c = Consumer([[m(41, attrs={"agent_build": "windows-sidecar/0.1.0+abc1234"}), m(42, attrs={"agent_build": "x" * 200}), m(43), m(44, agent="windows-c9")]])
+w = RW.RawArchiveWriter(c, r, sink, decode, to_event_real, clock=Clock(1795500300.0), max_events=4)
+w.step(); w.close()
+got = {e["pid"]: e["agent"] for e in sink.calls[0][2]}
+check(got == {51: "windows-sidecar/0.1.0+abc1234", 52: "x" * 64, 53: "", 54: ""}, "agent from event attributes despite the key filter (and cut at 64): %s" % got)
 print("ALL %d CHECKS OK" % ok)
 
 

@@ -74,6 +74,17 @@ class RawArchiveWriter:
     def _next_id(self, now):
         return self._ids.next(now)
 
+    @staticmethod
+    def _agent(ev, e):
+        """The build the sender stamped (event attribute `agent_build`), else the collector's own name, else empty.
+        Read from the event itself: the real `to_event` (ghost_events.to_pipeline_event) keeps only a fixed key list, which dropped it."""
+        attrs = getattr(ev, "attributes", None)
+        try:
+            b = attrs.get("agent_build", "") if attrs is not None else ""
+        except Exception:
+            b = ""
+        return str(b or e.get("agent_build") or e.get("agent") or "")[:64]
+
     def _build(self, ev, now):
         e = dict(self.to_event(ev))
         e.pop("_archived", None)
@@ -83,7 +94,7 @@ class RawArchiveWriter:
             e["score"] = 10
         e["alert"] = bool(e.get("alert", False))
         e["host"] = e.get("host") or "linux"
-        e["agent"] = e.get("agent_build") or e.get("agent") or ""   # the build the sender stamped; else the collector's own name; else empty
+        e["agent"] = self._agent(ev, e)
         path = e.get("file") or e.get("path") or ""
         e["dpdp_pii_flag"] = any(p in path for p in PII_MARKERS)
         e["customer_id"] = getattr(ev, "tenant_id", "") or ""
