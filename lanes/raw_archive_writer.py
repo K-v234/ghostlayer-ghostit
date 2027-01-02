@@ -58,10 +58,19 @@ def choose_offsets(parts, own, seed):
     return out
 
 
+def _days(v):
+    """A retention in whole days, 1 to 3650; anything else means no retention (nothing is deleted)."""
+    try:
+        n = int(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    return n if 1 <= n <= 3650 else None
+
+
 class RawArchiveWriter:
     def __init__(self, consumer, root, sink, decode, to_event, clock=time.time,
                  max_events=5000, max_age=20.0, poll_batch=2000, seen_cap=200000, journal=None,
-                 native_dir=None, native_min_free=NATIVE_MIN_FREE):
+                 native_dir=None, native_min_free=NATIVE_MIN_FREE, native_retention_days=None):
         self.consumer, self.root, self.sink = consumer, root, sink
         self.decode, self.to_event, self.clock = decode, to_event, clock
         self.max_events, self.max_age, self.poll_batch = max_events, max_age, poll_batch
@@ -81,12 +90,16 @@ class RawArchiveWriter:
         # cannot cause a mixed-schema read failure. Best effort: a failure here never blocks or fails the Parquet archive.
         self._native_dir, self._native_min_free = None, native_min_free
         self._native_files = 0
+        # Retention (off unless a number of days is given): whole hour directories of the native tree older than that are deleted.
+        self._native_keep_s = native_retention_days * 86400 if native_retention_days and native_retention_days > 0 else None
+        self._native_pruned_at = None
         if native_dir:
             if self._inside(native_dir, root):
                 log.error("native store disabled: %s is inside the archive root %s", native_dir, root)
             else:
                 self._native_dir = native_dir
-        self.stats.update({"native_rows": 0, "native_files": 0, "native_errors": 0, "native_skipped_disk": 0, "native_truncated": 0})
+        self.stats.update({"native_rows": 0, "native_files": 0, "native_errors": 0, "native_skipped_disk": 0, "native_truncated": 0,
+                           "native_pruned_files": 0, "native_prune_errors": 0})
 
     @staticmethod
     def _inside(path, root):
@@ -139,6 +152,65 @@ class RawArchiveWriter:
             self.stats["native_errors"] += 1
             log.warning("native store skipped: %s", ex)
 
+    def _prune_native(self, now):
+        """Delete hour directories (YYYY/MM/DD/HH) of the native tree that ended more than the retention ago. At most once an hour. Only
+        files this writer creates (native_*.jsonl.gz and their .tmp) are removed; anything else, and symlinks, are left alone. Never raises."""
+        if not self._native_dir or self._native_keep_s is None:
+            return
+        if self._native_pruned_at is not None and now - self._native_pruned_at < 3600:
+            return
+        self._native_pruned_at = now
+        cutoff = now - self._native_keep_s
+        try:
+            for y in self._num_dirs(self._native_dir, 4):
+                for m in self._num_dirs(y[1], 2):
+                    for d in self._num_dirs(m[1], 2):
+                        for h in self._num_dirs(d[1], 2):
+                            try:
+                                end = datetime(int(y[0]), int(m[0]), int(d[0]), int(h[0]), tzinfo=timezone.utc).timestamp() + 3600
+                            except ValueError:
+                                continue
+                            if end > cutoff:
+                                continue
+                            self._remove_hour(h[1])
+                        self._rmdir_if_empty(d[1])
+                    self._rmdir_if_empty(m[1])
+                self._rmdir_if_empty(y[1])
+        except Exception as ex:
+            self.stats["native_prune_errors"] += 1
+            log.warning("native retention skipped: %s", ex)
+
+    @staticmethod
+    def _num_dirs(path, width):
+        out = []
+        try:
+            with os.scandir(path) as it:
+                for e in it:
+                    if len(e.name) == width and e.name.isdigit() and e.is_dir(follow_symlinks=False):
+                        out.append((e.name, e.path))
+        except OSError:
+            pass
+        return sorted(out)
+
+    def _remove_hour(self, path):
+        for name in os.listdir(path):
+            full = os.path.join(path, name)
+            mine = (name.startswith("native_") and name.endswith(".jsonl.gz")) or (name.startswith(".native_") and name.endswith(".tmp"))
+            if mine and os.path.isfile(full) and not os.path.islink(full):
+                try:
+                    os.remove(full)
+                    self.stats["native_pruned_files"] += 1
+                except OSError:
+                    self.stats["native_prune_errors"] += 1
+        self._rmdir_if_empty(path)
+
+    @staticmethod
+    def _rmdir_if_empty(path):
+        try:
+            os.rmdir(path)
+        except OSError:
+            pass
+
     def _next_id(self, now):
         return self._ids.next(now)
 
@@ -187,6 +259,7 @@ class RawArchiveWriter:
         path = self._path(now)
         write_parquet(events, path)                 # durable copy first; failure keeps the batch and does not commit
         self._write_native(self._pending, now)      # optional, best effort, after the archive file exists
+        self._prune_native(now)
         if self._journal:
             self._journal.append(list(self._pending_ids))   # durable before the offset commit
         for i in self._pending_ids:
@@ -299,7 +372,9 @@ def main():
                          journal=os.environ.get("GHOST_ARCHIVE_SEEN_FILE") or os.path.join(root, ".seen_events"),
                          # unset = off. A directory OUTSIDE the archive root (for example /data/native); needs free disk (see NATIVE_MIN_FREE)
                          native_dir=os.environ.get("GHOST_NATIVE_STORE_DIR") or None,
-                         native_min_free=int(os.environ.get("GHOST_NATIVE_MIN_FREE_BYTES", str(NATIVE_MIN_FREE))))
+                         native_min_free=int(os.environ.get("GHOST_NATIVE_MIN_FREE_BYTES", str(NATIVE_MIN_FREE))),
+                         # unset or not a whole number of days from 1 to 3650 = keep everything (no deletion)
+                         native_retention_days=_days(os.environ.get("GHOST_NATIVE_RETENTION_DAYS")))
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
