@@ -10,6 +10,9 @@
 //     up again when it was last checked more than `recheck_ms` ago (5 s); a different answer replaces it;
 //   - a later event of an already-known process keeps its entry even when the process has exited in the meantime (its late file or exit
 //     events still belong to it) until the entry was last confirmed more than the lifetime ago;
+//   - a process-start event carries the new process's own CreateTime, so it is stored directly (`seed`): a program that has already exited
+//     by the time the worker looks it up (conhost.exe, schtasks.exe and other short-lived programs) still gets its start time. A seeded
+//     entry answers the forced refresh of that same start event without calling the resolver;
 //   - the serializer only peeks: it never looks anything up.
 // Two checks stop a wrong start time from being sent (`start_plausible_for_event`, `parent_start_plausible`): a start time later than
 // the event it is attached to, or a parent that started after its child, is dropped and the field stays absent (unknown).
@@ -29,6 +32,12 @@ struct StartInfo {
 inline bool start_plausible_for_event(uint64_t start_ns, uint64_t event_ts_ns) { return start_ns > 0 && event_ts_ns > 0 && start_ns <= event_ts_ns; }
 inline bool parent_start_plausible(uint64_t parent_start_ns, uint64_t child_start_ns) { return parent_start_ns > 0 && child_start_ns > 0 && parent_start_ns <= child_start_ns; }
 
+// A CreateTime read from a process-start event is accepted only if it is not later than the event and not more than 60 s before it
+// (a start event is logged as the process is created); anything else is ignored and the normal lookup decides.
+inline bool create_time_plausible(uint64_t create_ns, uint64_t event_ts_ns) {
+    return create_ns > 0 && event_ts_ns >= create_ns && event_ts_ns - create_ns <= 60ULL * 1000000000ULL;
+}
+
 class StartCache {
 public:
     using Resolver = std::function<bool(uint32_t pid, StartInfo& out)>;
@@ -41,10 +50,12 @@ public:
     bool get(uint32_t pid, bool force_refresh, StartInfo& out);
     // Cached answer only; never calls the resolver. Used by the serializer.
     bool peek(uint32_t pid, StartInfo& out);
+    // Record a start time taken from the process-start event itself. Replaces any entry for the pid (pid reuse).
+    void seed(uint32_t pid, uint64_t start_ns);
     size_t size();
 
 private:
-    struct Entry { StartInfo info; uint64_t at = 0; uint64_t checked = 0; };   // at: last time the process was confirmed; checked: last lookup
+    struct Entry { StartInfo info; uint64_t at = 0; uint64_t checked = 0; bool seeded = false; };   // at: last time the process was confirmed; checked: last lookup
     Resolver resolver_;
     Clock    clock_;
     size_t   max_;

@@ -764,6 +764,13 @@ bool EtwProvider::parse_process_event(PEVENT_RECORD record, ghost_event_t& out)
     // the process snapshot only when this value is missing or equals the event's own pid.
     if (event_id == 1) {
         out.ppid = static_cast<uint32_t>(read_property_ulong(record, L"ParentProcessID"));
+        // The new process's own creation time (FILETIME) from the start event: correct even when the program has already exited by the
+        // time the worker looks it up. Unreadable or implausible values are ignored (0 = not read) and the normal lookup decides.
+        const ULONGLONG ft = read_property_ulong64(record, L"CreateTime");
+        if (ft > 116444736000000000ULL && out.pid > 4) {
+            const uint64_t create_ns = (ft - 116444736000000000ULL) * 100ULL;
+            if (create_time_plausible(create_ns, out.timestamp_ns)) global_start_cache().seed(out.pid, create_ns);
+        }
     }
     // CORRECTED (schema-driven TaskName lookup, not indirect inference):
     // event_id 1 = ProcessStart (real process creation)
