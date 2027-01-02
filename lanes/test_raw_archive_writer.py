@@ -143,6 +143,54 @@ w = RW.RawArchiveWriter(c, r, sink, decode, to_event_real, clock=Clock(179550030
 w.step(); w.close()
 got = {e["pid"]: e["agent"] for e in sink.calls[0][2]}
 check(got == {51: "windows-sidecar/0.1.0+abc1234", 52: "x" * 64, 53: "", 54: ""}, "agent from event attributes despite the key filter (and cut at 64): %s" % got)
+# ---- native payload store (flag-gated, separate tree)
+import gzip
+def native_rows(d):
+    out = []
+    for f in glob.glob(d + "/**/*.jsonl.gz", recursive=True):
+        with gzip.open(f, "rt") as fh:
+            out += [json.loads(x) for x in fh]
+    return out
+def mn(i, **attrs): return json.dumps({"event_id": "n%d" % i, "pid": 50 + i, "attrs": attrs}).encode()
+# off by default: no tree is created, nothing changes
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1)
+w.step(); check(not os.path.exists(nd) and w.stats["native_rows"] == 0 and len(rows(r)) == 1, "native store is off unless a directory is given")
+# on: records carry the key and the agent's own attributes; the archive is unchanged and the trees are disjoint
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native"); c = Consumer([[Msg(mn(1, start_time_ns="77", k="v")), Msg(mn(2, z="0"))]])
+w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=Clock(), max_events=2, native_dir=nd, native_min_free=0)
+w.step()
+nr = sorted(native_rows(nd), key=lambda x: x["event_id"])
+check([x["event_id"] for x in nr] == ["n1", "n2"] and nr[0]["native"] == {"start_time_ns": "77", "k": "v"} and nr[0]["tenant_id"] == "t1" and nr[0]["endpoint_id"] == "ep1", "native payload and join key stored: %r" % nr)
+check(len(rows(r)) == 2 and not glob.glob(r + "/**/*.jsonl.gz", recursive=True) and not glob.glob(nd + "/**/*.parquet", recursive=True), "archive unchanged; native files never under the archive root")
+check(w.stats["native_rows"] == 2 and w.stats["native_files"] == 1 and not glob.glob(nd + "/**/.*.tmp", recursive=True), "counted, no temp file left")
+# a native directory inside the archive root is refused
+r = tempfile.mkdtemp(); w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=os.path.join(r, "native"))
+w.step(); check(not os.path.exists(os.path.join(r, "native")) and len(rows(r)) == 1, "native dir inside the archive root is refused")
+# low disk: skipped and counted, archive still written
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=1 << 60)
+w.step(); check(w.stats["native_skipped_disk"] == 1 and not os.path.exists(nd) and len(rows(r)) == 1, "low disk skips the native store, not the archive")
+# failure contained: the native path is a file, so it cannot be a directory
+r = tempfile.mkdtemp(); bad = os.path.join(tempfile.mkdtemp(), "f"); open(bad, "w").close(); c = Consumer([[Msg(mn(1, a="1"))]])
+w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=os.path.join(bad, "x"), native_min_free=0)
+check(w.step() == 1 and w.stats["native_errors"] == 1 and c.commits == 1 and len(rows(r)) == 1, "native failure never blocks the archive or the commit")
+# oversize payload is marked truncated, never silently cut
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, big="x" * 70000))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=0)
+w.step(); x = native_rows(nd)[0]
+check(x["truncated"] is True and x["native"] == {} and x["native_bytes"] > 65536 and w.stats["native_truncated"] == 1, "oversize native payload is flagged, not cut")
+# a failed Parquet write writes no native file (the archive comes first)
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native"); orig = RW.write_parquet
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=0)
+RW.write_parquet = boom
+try:
+    w.step()
+except OSError:
+    pass
+RW.write_parquet = orig
+check(not os.path.exists(nd), "no native file when the archive write failed")
+
 print("ALL %d CHECKS OK" % ok)
 
 
@@ -172,4 +220,52 @@ clk = Clock()
 w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=clk, max_events=10, seen_cap=5)
 w.step(); clk.t += 100; w.step(); w.close()   # the file name carries the time: a fixed clock could overwrite the first file
 check(len(rows(r)) == 11, "outside the window a repeat is stored again (this is the limit, not a guarantee)")
+# ---- native payload store (flag-gated, separate tree)
+import gzip
+def native_rows(d):
+    out = []
+    for f in glob.glob(d + "/**/*.jsonl.gz", recursive=True):
+        with gzip.open(f, "rt") as fh:
+            out += [json.loads(x) for x in fh]
+    return out
+def mn(i, **attrs): return json.dumps({"event_id": "n%d" % i, "pid": 50 + i, "attrs": attrs}).encode()
+# off by default: no tree is created, nothing changes
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1)
+w.step(); check(not os.path.exists(nd) and w.stats["native_rows"] == 0 and len(rows(r)) == 1, "native store is off unless a directory is given")
+# on: records carry the key and the agent's own attributes; the archive is unchanged and the trees are disjoint
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native"); c = Consumer([[Msg(mn(1, start_time_ns="77", k="v")), Msg(mn(2, z="0"))]])
+w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=Clock(), max_events=2, native_dir=nd, native_min_free=0)
+w.step()
+nr = sorted(native_rows(nd), key=lambda x: x["event_id"])
+check([x["event_id"] for x in nr] == ["n1", "n2"] and nr[0]["native"] == {"start_time_ns": "77", "k": "v"} and nr[0]["tenant_id"] == "t1" and nr[0]["endpoint_id"] == "ep1", "native payload and join key stored: %r" % nr)
+check(len(rows(r)) == 2 and not glob.glob(r + "/**/*.jsonl.gz", recursive=True) and not glob.glob(nd + "/**/*.parquet", recursive=True), "archive unchanged; native files never under the archive root")
+check(w.stats["native_rows"] == 2 and w.stats["native_files"] == 1 and not glob.glob(nd + "/**/.*.tmp", recursive=True), "counted, no temp file left")
+# a native directory inside the archive root is refused
+r = tempfile.mkdtemp(); w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=os.path.join(r, "native"))
+w.step(); check(not os.path.exists(os.path.join(r, "native")) and len(rows(r)) == 1, "native dir inside the archive root is refused")
+# low disk: skipped and counted, archive still written
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=1 << 60)
+w.step(); check(w.stats["native_skipped_disk"] == 1 and not os.path.exists(nd) and len(rows(r)) == 1, "low disk skips the native store, not the archive")
+# failure contained: the native path is a file, so it cannot be a directory
+r = tempfile.mkdtemp(); bad = os.path.join(tempfile.mkdtemp(), "f"); open(bad, "w").close(); c = Consumer([[Msg(mn(1, a="1"))]])
+w = RW.RawArchiveWriter(c, r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=os.path.join(bad, "x"), native_min_free=0)
+check(w.step() == 1 and w.stats["native_errors"] == 1 and c.commits == 1 and len(rows(r)) == 1, "native failure never blocks the archive or the commit")
+# oversize payload is marked truncated, never silently cut
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, big="x" * 70000))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=0)
+w.step(); x = native_rows(nd)[0]
+check(x["truncated"] is True and x["native"] == {} and x["native_bytes"] > 65536 and w.stats["native_truncated"] == 1, "oversize native payload is flagged, not cut")
+# a failed Parquet write writes no native file (the archive comes first)
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native"); orig = RW.write_parquet
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=0)
+RW.write_parquet = boom
+try:
+    w.step()
+except OSError:
+    pass
+RW.write_parquet = orig
+check(not os.path.exists(nd), "no native file when the archive write failed")
+
 print("ALL %d CHECKS OK" % ok)
