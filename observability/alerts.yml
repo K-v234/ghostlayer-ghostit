@@ -37,3 +37,29 @@ groups:
         for: 10m
         labels: {severity: warning}
         annotations: {summary: "the reflection cycle (read-only look at the learning loop) has not completed for over a day", runbook: "docs/runbooks/reflection-cycle.md"}
+
+  - name: ghostit-telemetry-loss
+    rules:
+      # All four fire only where the loss monitor (telemetry/loss_monitor_live.py) has run at least once; a deployment that never started it stays quiet.
+      # Reported loss means the stored telemetry of that endpoint is incomplete for the period; it says nothing about detection results.
+      - alert: TelemetryLossReported
+        expr: ghost_telemetry_status{status="LOSS_REPORTED"} == 1
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "an endpoint reported lost events (kernel ring, agent channel or ETW); its stored telemetry is incomplete", runbook: "docs/runbooks/telemetry-loss-monitor.md"}
+      # Silence is not "no loss": no recent events and no loss report is UNKNOWN, which can be a dead agent or broken delivery.
+      - alert: TelemetryEndpointUnknown
+        expr: ghost_telemetry_status{status="UNKNOWN"} == 1
+        for: 15m
+        labels: {severity: warning}
+        annotations: {summary: "an endpoint has no recent events and no loss report; its telemetry state is unknown, not clean", runbook: "docs/runbooks/telemetry-loss-monitor.md"}
+      - alert: TelemetryMonitorNotOk
+        expr: ghost_telemetry_monitor_ok == 0 or ghost_telemetry_monitor_endpoints_omitted > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations: {summary: "the loss monitor cannot read stored rows, or had to leave endpoints out of its file; the loss view is incomplete", runbook: "docs/runbooks/telemetry-loss-monitor.md"}
+      - alert: TelemetryMonitorStale
+        expr: time() - ghost_telemetry_monitor_run_timestamp_seconds > 900
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "the loss monitor has stopped updating its file; an old all-clear is not current", runbook: "docs/runbooks/telemetry-loss-monitor.md"}
