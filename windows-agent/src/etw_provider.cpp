@@ -9,6 +9,7 @@
 
 #include "etw_provider.h"
 #include "account_cache.h"
+#include "start_cache.h"
 #include "net_fields.h"
 #include <fstream>
 #include <vector>
@@ -725,6 +726,12 @@ void EtwProvider::ppid_worker_loop()
             if (evt.uid == 0 && evt.pid > 4) {
                 AccountInfo acct;
                 if (global_account_cache().get(evt.pid, evt.reserved[0] == 1, acct)) evt.uid = acct.uid;
+            }
+            // When the process and its parent started (start_cache.h); unknown stays absent. Worker thread only.
+            if (evt.pid > 4) {
+                StartInfo st;
+                global_start_cache().get(evt.pid, evt.reserved[0] == 1, st);
+                if (evt.ppid > 4 && evt.ppid != evt.pid) global_start_cache().get(evt.ppid, false, st);
             }
             if (evt.priority != GHOST_PRI_CRITICAL) evt.priority = GHOST_PRI_HIGH;
             if (evt.layer == 0) evt.layer = GHOST_LAYER_ETW;

@@ -56,6 +56,7 @@ set(GHOST_AGENT_SOURCES
     src/pipeline_forwarder.cpp      # TCP send (JSON lines) to the sidecar
     src/event_serializer.cpp        # ghost_event_t → JSON
     src/account_cache.cpp           # which account a process runs as
+    src/start_cache.cpp             # when a process started (WI-ID-03)
     src/audit_cmdline.cpp           # Security 4688 command lines (LC-05)
 )
 
@@ -68,6 +69,7 @@ set(GHOST_AGENT_HEADERS
     src/pipeline_forwarder.h
     src/event_serializer.h
     src/account_cache.h
+    src/start_cache.h
     src/process_hook.h
 )
 
