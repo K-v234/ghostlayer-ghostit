@@ -152,6 +152,13 @@ impl Collapser {
         if let Some(o) = v.as_object_mut() {
             o.insert("coalesced".into(), Value::from(slot.repeats));
             o.insert("collapsed_repeats".into(), Value::Bool(true));
+            // The summary is a copy of the first write, so it still holds that write's `src` (its event id). Sent as it is, it would carry
+            // the first write's id, and the archive writer would drop it as a repeat: the count would be lost. Give it its own name,
+            // derived from the first write's, so a replayed window produces the same summary id again. An id that becomes too long or
+            // invalid falls back to the normal outbox id.
+            if let Some(src) = o.get("src").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|s| format!("{s}.c")) {
+                o.insert("src".into(), Value::String(src));
+            }
         }
         Some(v)
     }
@@ -635,6 +642,28 @@ mod tests {
         assert_eq!(ids[1], "etw.900.1", "the replay carries the first copy's id");
         assert_eq!(ids[2], "etw.900.2");
         assert!(ids[3].starts_with("etw.win-test."), "no src: the deterministic outbox id, got {}", ids[3]);
+    }
+
+    #[tokio::test]
+    async fn a_collapse_summary_gets_its_own_event_id_not_the_first_copys() {
+        // Five writes of one file by one process, each named by the collector. The first goes out at once; the other four are counted and
+        // leave as ONE summary. The summary was a copy of the first line and kept its src, so it got the first line's event id and the
+        // archive writer dropped it as a duplicate: the stored sum(coalesced) lost the whole count.
+        let dir = tempfile::tempdir().unwrap();
+        let ob = Outbox::open(dir.path(), "win-test").unwrap();
+        ob.set_sensor("etw");
+        let mut data = String::new();
+        for n in 1..=5 {
+            data.push_str(&format!("{{\"ts\":1790000000000000000,\"src\":\"900.{n}\",\"type\":\"file_write\",\"pid\":7,\"path\":\"C:\\\\vm\\\\disk.vmdk\"}}\n"));
+        }
+        let st = handle_conn(data.as_bytes(), &ob).await;
+        assert_eq!(st.collapsed, 4);
+        let recs = ob.peek_batch(10);
+        assert_eq!(recs.len(), 2, "first write + one summary");
+        assert_eq!(recs[0].event_id, "etw.900.1");
+        assert_eq!(recs[1].event["coalesced"], 4);
+        assert_ne!(recs[1].event_id, recs[0].event_id, "the summary must not share the first write's event id");
+        assert_eq!(recs[1].event_id, "etw.900.1.c", "a summary of a replayed window gets the same id again");
     }
 
     #[tokio::test]
