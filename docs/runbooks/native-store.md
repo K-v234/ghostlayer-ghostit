@@ -18,7 +18,7 @@ free disk is below `GHOST_NATIVE_MIN_FREE_BYTES` (default 5 GiB, counted in `nat
 
 Before enabling on a lab machine (owner step): check free disk and volume. The Linux lab VM stores about 23 million events a day; the native
 payload adds one gzip line per event. Measure a few minutes first and look at the `native_*` counters in the writer's stats line.
-Retention and deletion are NOT implemented: old days must be removed by an operator. Not enabled anywhere by this change.
+Retention: `GHOST_NATIVE_RETENTION_DAYS` (whole days, 1 to 3650; unset or invalid = keep everything). When set, the writer deletes native hour directories (`YYYY/MM/DD/HH`) that ended more than that many days ago, at most once an hour, and only its own `native_*.jsonl.gz` files (and their `.tmp`); other files and symlinks are never touched. Counters: `native_pruned_files`, `native_prune_errors`. The overlay `docker-compose.native-store.yml` sets 3 days (owner choice, 2 Jan 2027), so recreating the writer with it turns retention on; at about 1.2 GB a day (rough, measured over 12 minutes) that is about 3.6 GB.
 
 ## Turning it on with the overlay file (owner runs this)
 
@@ -30,4 +30,4 @@ L=$(docker inspect ghostit-archive-writer-raw --format '{{index .Config.Labels "
 COMPOSE_FILE="$L:$PWD/docker-compose.native-store.yml" docker compose up -d --no-deps --no-build archive-writer-raw
 ```
 
-Compose stops with an error before changing anything if a required variable (`GHOST_PG_PASSWORD`, `GHOST_CH_PASSWORD`) is not set in the shell or the project `.env`. Never use `--remove-orphans`. To turn it off, run the same command with `$L` alone (without the overlay). Check free disk first (`df -h /`); after an hour, look at `du -sh` of `/data/native` in the volume to see the growth rate. There is no retention.
+Compose stops with an error before changing anything if a required variable (`GHOST_PG_PASSWORD`, `GHOST_CH_PASSWORD`) is not set in the shell or the project `.env`. Never use `--remove-orphans`. To turn it off, run the same command with `$L` alone (without the overlay). Check free disk first (`df -h /`); after an hour, look at `du -sh` of `/data/native` in the volume to see the growth rate. Retention is 3 days from the overlay; check `native_pruned_files` in the writer stats after the first hour.

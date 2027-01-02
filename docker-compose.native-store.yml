@@ -6,3 +6,5 @@ services:
   archive-writer-raw:
     environment:
       GHOST_NATIVE_STORE_DIR: /data/native
+      # Owner choice (2 Jan 2027): keep 3 days. Hour directories older than this are deleted, at most once an hour. Remove this line to keep everything.
+      GHOST_NATIVE_RETENTION_DAYS: "3"

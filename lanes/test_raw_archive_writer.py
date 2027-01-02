@@ -268,4 +268,52 @@ except OSError:
 RW.write_parquet = orig
 check(not os.path.exists(nd), "no native file when the archive write failed")
 
+# ---- native retention: old hour directories go, recent ones, foreign files and odd names stay; off by default
+from datetime import datetime, timezone
+def hour_dir(base, t):
+    d = os.path.join(base, datetime.fromtimestamp(t, timezone.utc).strftime("%Y/%m/%d/%H")); os.makedirs(d, exist_ok=True); return d
+NOW = 1795500000.0
+def touch(d, name): p = os.path.join(d, name); open(p, "w").write("x"); return p
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+old = hour_dir(nd, NOW - 4 * 86400); edge = hour_dir(nd, NOW - 3 * 86400 + 60); recent = hour_dir(nd, NOW - 86400)
+f_old, f_tmp, f_foreign = touch(old, "native_1_1_1.jsonl.gz"), touch(old, ".native_1_1_2.jsonl.gz.tmp"), touch(old, "keep_me.txt")
+f_edge, f_recent = touch(edge, "native_2_2_2.jsonl.gz"), touch(recent, "native_3_3_3.jsonl.gz")
+f_end = touch(hour_dir(nd, NOW - 3 * 86400 - 3600 + 60), "native_4_4_4.jsonl.gz")   # ended exactly at the cutoff: deleted
+os.makedirs(os.path.join(nd, "notes")); f_note = touch(os.path.join(nd, "notes"), "native_9.jsonl.gz")
+w = RW.RawArchiveWriter(Consumer([]), r, Sink(), decode, to_event, clock=Clock(), native_dir=nd, native_min_free=0, native_retention_days=3)
+w._prune_native(NOW)
+check(not os.path.exists(f_old) and not os.path.exists(f_tmp), "old native files deleted")
+check(os.path.exists(f_foreign) and os.path.isdir(old), "a foreign file in an old hour is never deleted (and keeps its directory)")
+check(os.path.exists(f_edge), "an hour that ended inside the retention is kept")
+check(not os.path.exists(f_end), "an hour that ended exactly at the cutoff is deleted")
+check(os.path.exists(f_recent), "a recent native file is kept")
+check(os.path.exists(f_note), "a directory that is not a date is left alone")
+check(w.stats["native_pruned_files"] == 3 and w.stats["native_prune_errors"] == 0, "prune counts")
+# an empty old tree is removed, the native root itself never
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native"); old = hour_dir(nd, NOW - 9 * 86400); touch(old, "native_1_1_1.jsonl.gz")
+w = RW.RawArchiveWriter(Consumer([]), r, Sink(), decode, to_event, clock=Clock(), native_dir=nd, native_min_free=0, native_retention_days=3)
+w._prune_native(NOW)
+check(os.path.isdir(nd) and os.listdir(nd) == [], "empty date directories removed, the native root stays")
+# at most once an hour
+old = hour_dir(nd, NOW - 9 * 86400); g = touch(old, "native_1_1_1.jsonl.gz")
+w._prune_native(NOW + 60); check(os.path.exists(g), "second call inside an hour does nothing")
+w._prune_native(NOW + 3601); check(not os.path.exists(g), "next hour prunes again")
+# off unless asked: no days, 0 days, or a bad value delete nothing; the env parser
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native"); old = hour_dir(nd, NOW - 99 * 86400); g = touch(old, "native_1_1_1.jsonl.gz")
+for days in (None, 0, -1):
+    w = RW.RawArchiveWriter(Consumer([]), r, Sink(), decode, to_event, clock=Clock(), native_dir=nd, native_min_free=0, native_retention_days=days)
+    w._prune_native(NOW)
+check(os.path.exists(g), "retention off by default")
+check([RW._days(x) for x in (None, "", "abc", "0", "-3", "3651", "1", " 3 ", "3650")] == [None, None, None, None, None, None, 1, 3, 3650], "env parser")
+# the flush path calls it
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native"); old = hour_dir(nd, NOW - 9 * 86400); g = touch(old, "native_1_1_1.jsonl.gz")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=0, native_retention_days=3)
+w.step(); check(not os.path.exists(g) and w.stats["native_rows"] == 1, "a flush prunes old files and still writes the new one")
+# a symlinked date directory is never followed (nothing outside the native tree is touched)
+outside = tempfile.mkdtemp(); oh = hour_dir(outside, NOW - 9 * 86400); og = touch(oh, "native_1_1_1.jsonl.gz")
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native"); os.makedirs(nd)
+os.symlink(os.path.join(outside, datetime.fromtimestamp(NOW - 9 * 86400, timezone.utc).strftime("%Y")), os.path.join(nd, "2020"))
+w = RW.RawArchiveWriter(Consumer([]), r, Sink(), decode, to_event, clock=Clock(), native_dir=nd, native_min_free=0, native_retention_days=3)
+w._prune_native(NOW); check(os.path.exists(og), "a symlinked directory is not followed")
+
 print("ALL %d CHECKS OK" % ok)
