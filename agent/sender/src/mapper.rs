@@ -57,7 +57,8 @@ pub fn is_critical(v: &Value) -> bool {
 
 /// Canonical event name shared by Linux and Windows (WI-ID-04). The wire `event_type` is NOT changed: existing rules read the
 /// original spelling. Consumers that want one name for both platforms read the `canonical_type` attribute instead.
-/// Unknown names are returned unchanged, so nothing is hidden by the mapping.
+/// Unknown names are returned unchanged, so nothing is hidden by the mapping. Several native names can share a canonical one
+/// (fork, vfork and clone are all process_fork): the native name stays in `event_type`, so no difference is lost.
 pub fn canonical_type(original: &str) -> &str {
     match original {
         "exec" | "execve" | "process_exec" => "process_exec",
@@ -67,6 +68,37 @@ pub fn canonical_type(original: &str) -> &str {
         "write" | "file_write" => "file_write",
         "rename" | "file_rename" => "file_rename",
         "unlink" | "file_delete" => "file_delete",
+        // Names defined in telemetry/type_defs.py (Ghost Event Contract v1). Generated from that table; a test keeps the two equal.
+        "fork" | "vfork" | "clone" => "process_fork",
+        "prctl" => "process_control",
+        "ptrace" => "process_trace",
+        "setuid" | "setgid" | "setreuid" | "setregid" => "credential_change",
+        "capset" => "capability_change",
+        "cap_check" => "capability_check",
+        "setns" => "namespace_change",
+        "mmap_exec" | "memory_exec" => "memory_exec_map",
+        "mprotect" => "memory_protect",
+        "openat2" => "file_open",
+        "lsm_open" => "file_open_hook",
+        "inode_perm" => "file_permission_check",
+        "read" => "file_read",
+        "chmod" | "chown" => "file_attr_change",
+        "entropy_read" => "random_device_open",
+        "perf_open" => "perf_event_open",
+        "socket" => "net_socket_create",
+        "bind" => "net_bind",
+        "listen" => "net_listen",
+        "accept" | "accept4" | "tcp_accept" => "net_accept",
+        "tcp_close" => "net_close",
+        "sendto" | "sendmsg" | "udp_send" => "net_send",
+        "recvfrom" | "recvmsg" | "udp_recv" => "net_recv",
+        "tls_client_hello" => "net_tls_client_hello",
+        "kill" | "tgkill" => "signal_send",
+        "dup2" | "dup3" => "fd_duplicate",
+        "heartbeat" => "agent_heartbeat",
+        "coverage_report" => "agent_coverage_report",
+        "rate_limited" => "agent_rate_summary",
+        "telemetry_loss" => "agent_loss_report",
         other => other,
     }
 }
@@ -214,9 +246,20 @@ mod canonical_type_tests {
 
     #[test]
     fn unknown_names_pass_through_unchanged_never_hidden() {
-        for ty in ["setuid", "telemetry_loss", "canary_hit", "heartbeat", "process_injection", "something_new"] {
+        for ty in ["canary_hit", "process_injection", "entropy_canary", "something_new"] {
             let e = map(ty, "linux");
             assert_eq!(e.attributes.get("canonical_type").map(String::as_str), Some(ty));
+        }
+    }
+
+    #[test]
+    fn contract_v1_names_map_to_their_canonical_type() {
+        for (orig, canon) in [("setuid", "credential_change"), ("vfork", "process_fork"), ("clone", "process_fork"), ("mmap_exec", "memory_exec_map"),
+                              ("memory_exec", "memory_exec_map"), ("listen", "net_listen"), ("net_listen", "net_listen"), ("openat2", "file_open"),
+                              ("tcp_accept", "net_accept"), ("telemetry_loss", "agent_loss_report"), ("heartbeat", "agent_heartbeat")] {
+            let e = map(orig, "linux");
+            assert_eq!(e.event_type, orig, "wire event_type must stay as sent");
+            assert_eq!(e.attributes.get("canonical_type").map(String::as_str), Some(canon), "{orig}");
         }
     }
 

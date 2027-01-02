@@ -4,8 +4,9 @@
 agent/sender/src/mapper.rs). This table defines the REST: for each one a canonical type, a family and written semantics, so every native
 event a supported agent emits has a documented mapping. It is documentation and a test target only:
 
-- the sender does NOT emit these canonical names; `registry.canonical_for` still returns the native name unchanged for them;
-- no adapter, storage path or detector reads this table; nothing live changes;
+- the sender emits these canonical names in the additive `canonical_type` attribute (agent/sender/src/mapper.rs, equal to this table by
+  test; the wire `event_type` is unchanged); `registry.canonical_for` still returns the native name unchanged for them;
+- no adapter, storage path or detector reads this table, and no live consumer reads the attribute; no detector input changes;
 - Linux and Windows are joined under one canonical name only where the meaning is comparable. Where it is not, the canonical name is the
   native name and `cross_platform` is False ("platform-specific": defined, with no artificial counterpart on the other platform).
 

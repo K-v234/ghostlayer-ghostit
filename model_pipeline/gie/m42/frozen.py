@@ -31,7 +31,7 @@ FROZEN = {
     "lanes/ghost_events.py": "89c731169245da7818cd5f8f03a7be8b632e598671d37ecf0c925d9dc5704e8b",
     "pipeline/server_v2.py": "c2e4f85c6601ff800ac5d7bdc4674df9e16b21e100ba0f394ed7c829ab4f66bf",
     "db/event_shipper.py": "1f859b7b5f2e6c1a43259235da1a5d99539b582c842f4ce51fd6a4b64fc1c762",
-    "agent/sender/src/mapper.rs": "8c6174f1a860f83ee92cadee3ed894f1b1419d8512d0745832aef3afde5ca469",
+    "agent/sender/src/mapper.rs": "cca6a54ebd64dd0e649c42a012a335af76b790597c6024078d1aea76ba288b95",
     "agent/ebpf/src/ghost_agent.bpf.c": "0c95dcb2661e37a06dc0ca9565fda1ebb0b29e4e5aad6f789363402ab3ec2700",
 }
 
