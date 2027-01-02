@@ -104,3 +104,38 @@ def sequence_gaps(sequences: Iterable[int]) -> Tuple[int, int, int]:
         return (0, 0, 0)
     distinct = set(seq)
     return (len(distinct), (max(distinct) - min(distinct) + 1) - len(distinct), len(seq) - len(distinct))
+
+
+def gap_profile(points: Iterable[Tuple[int, Optional[float]]], *, min_restart_jump: int = 100_000, floor_tolerance_s: float = 120.0) -> Dict[str, int]:
+    """Split the holes in one boot's sequence numbers into 'restart jumps' and 'unexplained'. `points` are (monotonic_sequence, received_epoch_s or None).
+
+    Why: the Linux agent starts its sequence at the current time in microseconds every time it opens its outbox (agent/rust/src/grpc_transport.rs,
+    agent/sender/src/outbox.rs: CODE-DERIVED), so restarting the agent inside one boot skips ahead by about the elapsed microseconds. Owner data,
+    2 Jan 2027 (vm-test): 5 of 6 runs have one hole of 80 to 89 million and are otherwise complete, so the plain 'missing in range' figure reads a restart as
+    massive loss. A hole counts as a RESTART JUMP only when BOTH hold: it is at least `min_restart_jump` numbers (policy, default 0.1 s of microseconds),
+    and the first sequence after it, read as microseconds since 1970, is within `floor_tolerance_s` of the time that row was received (right after a restart
+    the sequence equals the time; later it lags, because it grows by one per event, not per microsecond). Everything else is UNEXPLAINED and is never
+    hidden: a restart jump explains the numbers, not whether events were lost around the restart. Without a received time a hole is UNEXPLAINED.
+    Duplicates are counted, not treated as holes. Returns plain integers so results can be summed over boots."""
+    if min_restart_jump < 1 or floor_tolerance_s < 0:
+        raise ValueError("bad policy")
+    pts = sorted(p for p in points)
+    out = {"rows": len(pts), "duplicates": 0, "holes": 0, "missing_total": 0, "restart_jumps": 0, "missing_in_restart_jumps": 0,
+           "unexplained_holes": 0, "unexplained_missing": 0, "largest_unexplained": 0}
+    for (a, _), (b, tb) in zip(pts, pts[1:]):
+        if b == a:
+            out["duplicates"] += 1
+            continue
+        hole = b - a - 1
+        if hole <= 0:
+            continue
+        out["holes"] += 1
+        out["missing_total"] += hole
+        if hole >= min_restart_jump and isinstance(tb, (int, float)) and not isinstance(tb, bool) and abs(b / 1e6 - tb) <= floor_tolerance_s:
+            out["restart_jumps"] += 1
+            out["missing_in_restart_jumps"] += hole
+        else:
+            out["unexplained_holes"] += 1
+            out["unexplained_missing"] += hole
+            out["largest_unexplained"] = max(out["largest_unexplained"], hole)
+    return out

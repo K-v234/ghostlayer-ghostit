@@ -85,7 +85,9 @@ class Stats:
 
     def sequence_gaps(self) -> Dict[str, Any]:
         """Per boot: rows seen with a sequence, the span they cover, and the MINIMUM number of missing sequence numbers inside the span.
-        It is a lower bound: losses at the very start or end of a boot are invisible, and duplicates would hide gaps (rows are de-duplicated upstream)."""
+        It is a lower bound: losses at the very start or end of a boot are invisible, and duplicates would hide gaps (rows are de-duplicated upstream).
+        It also counts a Linux agent RESTART as missing numbers (the outbox restarts its sequence at the time in microseconds: 80 to 89 million on
+        owner data, 2 Jan 2027), so it overstates loss; telemetry.loss.gap_profile separates restart jumps from unexplained holes."""
         out: Dict[str, Any] = {}
         for boot, (n, lo, hi) in self.seq.items():
             span = hi - lo + 1
