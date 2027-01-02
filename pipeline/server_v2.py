@@ -1453,17 +1453,11 @@ def identity_risk(username: str, login_hour: int, is_new_device: bool = Query(Fa
             log.debug(f"Identity Cortex feed error: {_ex}")
     return JSONResponse(result)
 @app.post("/rollback")
-def rollback(affected_paths: str):
-    import sys as _sys
-    if "/app/causal-engine" not in _sys.path:
-        _sys.path.insert(0, "/app/causal-engine")
-    try:
-        from ransomware_rollback import rollback_from_ransomware
-    except ImportError:
-        _sys.path.insert(0, os.path.expanduser("~/ghostlayer/causal-engine"))
-        from ransomware_rollback import rollback_from_ransomware
-    paths = affected_paths.split(",")
-    return JSONResponse(rollback_from_ransomware(paths))
+def rollback(affected_paths: str = ""):
+    """DISABLED. GCRF is the only authority for defensive actions (signed capsules, leases, approval, audit). This endpoint used to copy
+    files over caller-supplied paths from a shadow directory with none of those controls, and nothing in the repository calls it.
+    Recovery must go through GCRF. The module causal-engine/ransomware_rollback.py is no longer imported here."""
+    return JSONResponse(status_code=410, content={"error": "disabled", "reason": "defensive actions are performed only through GCRF"})
 _DNA_CHECK_CACHE = {}
 _DNA_CHECK_TTL = float(os.environ.get("GHOST_DNA_CHECK_TTL", "60"))
 _DNA_CHECK_LOCK = __import__("threading").Lock()
