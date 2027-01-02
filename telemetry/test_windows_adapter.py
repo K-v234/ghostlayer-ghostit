@@ -13,6 +13,18 @@ NET = {"ts": 1_777_000_000_000_000_000, "pid": 4120, "type": "net_connect", "com
 
 
 class Windows(unittest.TestCase):
+    def test_start_times_are_observed_when_sent(self):
+        r = adapt(dict(WRITE, start_time_ns=1767000000000000000, parent_start_time_ns=1766999000000000000))
+        self.assertIs(r.get("process_start_time_ns").state, A.OBSERVED)
+        self.assertEqual(r.get("process_start_time_ns").value, 1767000000000000000)
+        self.assertEqual(r.get("parent_start_time_ns").value, 1766999000000000000)
+
+    def test_invalid_start_times_stay_unsupported(self):
+        for bad in (0, -5, True, "17", 1.5, None):
+            r = adapt(dict(WRITE, start_time_ns=bad, parent_start_time_ns=bad))
+            self.assertIs(r.get("process_start_time_ns").state, A.UNSUPPORTED, bad)
+            self.assertIs(r.get("parent_start_time_ns").state, A.UNSUPPORTED, bad)
+
     def test_normal_write(self):
         r = adapt(WRITE)
         self.assertEqual(r.canonical_type, "file_write")

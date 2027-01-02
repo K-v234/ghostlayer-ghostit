@@ -42,8 +42,14 @@ def adapt(native: Mapping[str, Any]) -> CanonicalRecord:
     f["event_time_ns"] = (Field(A.OBSERVED, ts, native_name="ts", note="UTC wall clock (GetSystemTimePreciseAsFileTime) when the collector built the record")
                           if isinstance(ts, int) and not isinstance(ts, bool) and ts > 0 else Field(A.MISSING))
     f["monotonic_time_ns"] = Field(A.UNSUPPORTED, note="the Windows native record has no monotonic clock")
-    f["process_start_time_ns"] = Field(A.UNSUPPORTED, note="not in the Windows native record (process start identity is open work WI-ID-03)")
-    f["parent_start_time_ns"] = Field(A.UNSUPPORTED, note="not in the Windows native record (WI-ID-03)")
+    # Process creation time (UTC wall clock ns). Newer collectors send it (start_cache.h, WI-ID-03) when it could be read and is plausible;
+    # an older collector, or a process whose start could not be read, sends nothing, and the two cases cannot be told apart from the record.
+    for canon, key in (("process_start_time_ns", "start_time_ns"), ("parent_start_time_ns", "parent_start_time_ns")):
+        v = native.get(key)
+        if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+            f[canon] = Field(A.OBSERVED, v, native_name=key, note="Windows: UTC wall clock ns (GetProcessTimes); there is no boot id on Windows")
+        else:
+            f[canon] = Field(A.UNSUPPORTED, note="not in this Windows record (older collector, or the start time could not be read)")
 
     comm = native.get("comm")
     if isinstance(comm, str) and comm:

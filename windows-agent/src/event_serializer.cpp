@@ -1,5 +1,6 @@
 #include "event_serializer.h"
 #include "account_cache.h"
+#include "start_cache.h"
 #include "net_fields.h"
 #include <nlohmann/json.hpp>
 #include <cstring>
@@ -72,6 +73,16 @@ std::string serialize_event(const ghost_event_t& evt) {
     if (evt.uid != 0) {
         AccountInfo acct;   // filled when the event was collected; never looked up here
         if (global_account_cache().peek(evt.pid, acct)) j["user"] = acct.name;
+    }
+    // Process start time (WI-ID-03): cached answers only, never looked up here. A start later than the event, or a parent that started after
+    // its child, is not sent (the field stays absent = unknown). The sender mapper reads these two keys; 0/absent means missing.
+    {
+        StartInfo own, par;
+        if (evt.pid > 4 && global_start_cache().peek(evt.pid, own) && start_plausible_for_event(own.start_ns, evt.timestamp_ns)) {
+            j["start_time_ns"] = own.start_ns;
+            if (evt.ppid > 4 && evt.ppid != evt.pid && global_start_cache().peek(evt.ppid, par) && parent_start_plausible(par.start_ns, own.start_ns))
+                j["parent_start_time_ns"] = par.start_ns;
+        }
     }
     j["type"]       = event_type_str(evt.event_type);
     j["priority"]   = priority_str(evt.priority);
