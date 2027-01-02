@@ -316,4 +316,72 @@ os.symlink(os.path.join(outside, datetime.fromtimestamp(NOW - 9 * 86400, timezon
 w = RW.RawArchiveWriter(Consumer([]), r, Sink(), decode, to_event, clock=Clock(), native_dir=nd, native_min_free=0, native_retention_days=3)
 w._prune_native(NOW); check(os.path.exists(og), "a symlinked directory is not followed")
 
+# ---- native hash chain (tamper evidence)
+import native_chain as NC
+def mkfile(base, name, data=b"hello"):
+    os.makedirs(base, exist_ok=True); p = os.path.join(base, name); open(p, "wb").write(data); return p
+nd = tempfile.mkdtemp(); ch = NC.Chain(nd)
+check(ch.head == NC.GENESIS and NC.verify(nd)["ok"] is False, "empty chain is not ok and starts at genesis")
+f1 = mkfile(os.path.join(nd, "2027/01/02/10"), "native_1_1_1.jsonl.gz", b"one")
+f2 = mkfile(os.path.join(nd, "2027/01/02/10"), "native_2_2_2.jsonl.gz", b"two")
+f3 = mkfile(os.path.join(nd, "2027/01/02/11"), "native_3_3_3.jsonl.gz", b"three")
+h1 = ch.append(f1); h2 = ch.append(f2); h3 = ch.append(f3)
+check(len({h1, h2, h3}) == 3 and ch.head == h3, "each link differs and head is the last")
+v = NC.verify(nd)
+check(v["ok"] and v["entries"] == 3 and v["files_ok"] == 3 and v["chain_breaks"] == 0 and v["head"] == h3 and v["segments"] == 1, "intact chain verifies")
+check(NC.link(NC.GENESIS, 0, "a", "b") == NC.link(NC.GENESIS, 0, "a", "b") and NC.link(NC.GENESIS, 0, "a", "b") != NC.link(NC.GENESIS, 1, "a", "b"), "link is deterministic and depends on seq")
+# a reopened chain continues
+ch2 = NC.Chain(nd); check(ch2.seq == 3 and ch2.head == h3 and not ch2.restart, "reopened chain continues from the last line")
+# a changed file
+open(f2, "wb").write(b"TWO"); v = NC.verify(nd)
+check(not v["ok"] and v["files_changed"] == 1 and v["chain_breaks"] == 0, "a changed file is reported")
+open(f2, "wb").write(b"two")
+# a deleted file is missing, chain still intact, but not silent
+os.remove(f1); v = NC.verify(nd); check(v["files_missing"] == 1 and v["chain_breaks"] == 0 and v["ok"], "a deleted file is counted as missing (expected for pruned hours)")
+f1 = mkfile(os.path.join(nd, "2027/01/02/10"), "native_1_1_1.jsonl.gz", b"one")
+# an unlisted file
+mkfile(os.path.join(nd, "2027/01/02/12"), "native_9_9_9.jsonl.gz", b"x"); v = NC.verify(nd); check(v["unlisted"] == 1, "an unlisted native file is counted")
+os.remove(os.path.join(nd, "2027/01/02/12/native_9_9_9.jsonl.gz"))
+# edits to the manifest
+mp = os.path.join(nd, NC.MANIFEST); lines = open(mp).read().splitlines()
+def with_lines(ls):
+    open(mp, "w").write("\n".join(ls) + "\n")
+d = json.loads(lines[1]); d["sha256"] = "0" * 64; with_lines([lines[0], json.dumps(d), lines[2]])
+check(NC.verify(nd)["chain_breaks"] >= 1, "an edited manifest line breaks the chain")
+with_lines([lines[0], lines[2]]); check(NC.verify(nd)["chain_breaks"] >= 1, "a removed middle line breaks the chain")
+with_lines([lines[0], lines[2], lines[1]]); check(NC.verify(nd)["chain_breaks"] >= 1, "reordered lines break the chain")
+with_lines(lines[:2]); v = NC.verify(nd); check(v["chain_breaks"] == 0 and v["entries"] == 2 and v["head"] == h2, "a cut tail is NOT detected by the chain itself: only the anchored head shows it")
+with_lines(lines + ["not json"]); v = NC.verify(nd); check(v["unreadable_lines"] == 1 and not v["ok"], "an unreadable line is reported and fails ok")
+with_lines(lines)
+# forged lines whose own hash is valid but that do not fit the chain: wrong prev, or a jump in seq
+L1 = json.loads(lines[1])
+wp = dict(L1, prev=NC.GENESIS); wp["chain"] = NC.link(wp["prev"], wp["seq"], wp["file"], wp["sha256"])
+with_lines([lines[0], json.dumps(wp), lines[2]]); check(NC.verify(nd)["chain_breaks"] >= 1, "a line with a wrong prev is caught even when its own hash is valid")
+js = dict(L1, seq=7); js["chain"] = NC.link(js["prev"], js["seq"], js["file"], js["sha256"])
+with_lines([lines[0], json.dumps(js)]); check(NC.verify(nd)["chain_breaks"] >= 1, "a jump in seq is caught even when prev and the hash are valid")
+with_lines(lines)
+# an unreadable tail starts a visible new segment
+open(mp, "a").write("{broken\n"); ch3 = NC.Chain(nd); check(ch3.restart, "unreadable tail -> restart")
+f4 = mkfile(os.path.join(nd, "2027/01/02/13"), "native_4_4_4.jsonl.gz", b"four"); ch3.append(f4)
+v = NC.verify(nd); check(v["segments"] == 2 and v["unreadable_lines"] == 1, "a restart is a visible second segment")
+check(NC.verify(os.path.join(nd, "nope"))["ok"] is False, "a missing directory is not ok and does not raise")
+# writer integration: off by default, on with the flag, retention leaves the manifest alone
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=0)
+w.step(); check(not os.path.exists(os.path.join(nd, NC.MANIFEST)) and w.stats["native_chain_links"] == 0, "chain off by default: no manifest")
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))], [Msg(mn(2, a="2"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=0, native_chain=True, native_retention_days=3)
+w.step(); w.step()
+v = NC.verify(nd); check(w.stats["native_chain_links"] == 2 and v["ok"] and v["entries"] == 2 and v["files_ok"] == 2, "the writer chains each native file")
+check(w.stats["native_chain_head"] == v["head"] and w.stats["native_chain_errors"] == 0, "the writer publishes the head it can be anchored with")
+oldh = hour_dir(nd, NOW - 9 * 86400); touch(oldh, "native_1_1_1.jsonl.gz"); w._native_pruned_at = None; w._prune_native(NOW)
+check(os.path.exists(os.path.join(nd, NC.MANIFEST)), "retention never removes the manifest")
+# a chain failure never blocks the archive or the native file
+r = tempfile.mkdtemp(); nd = os.path.join(tempfile.mkdtemp(), "native")
+w = RW.RawArchiveWriter(Consumer([[Msg(mn(1, a="1"))]]), r, Sink(), decode, to_event, clock=Clock(), max_events=1, native_dir=nd, native_min_free=0, native_chain=True)
+orig_append = NC.Chain.append
+def bad(self, p): raise OSError("disk")
+NC.Chain.append = bad; w.step(); NC.Chain.append = orig_append
+check(w.stats["native_chain_errors"] == 1 and w.stats["native_rows"] == 1 and w.stats["rows"] == 1, "a chain failure is counted and does not block")
+
 print("ALL %d CHECKS OK" % ok)

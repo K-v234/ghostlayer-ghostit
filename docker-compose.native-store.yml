@@ -1,10 +1,15 @@
 # Optional native payload store for archive-writer-raw (Workstream A). Off unless this file is in the compose file list.
 # Writes gzip JSONL under /data/native (the ghostit-data volume, outside the Parquet tree /data/parquet).
 # The writer stops writing native files when free disk falls below GHOST_NATIVE_MIN_FREE_BYTES (default 5 GiB).
-# There is no retention yet: see docs/runbooks/native-store.md. To turn it off, recreate the writer without this file.
+# Retention is set below (3 days) and the files are hash-chained (tamper evidence); see docs/runbooks/native-store.md. To turn it off, recreate the writer without this file.
 services:
   archive-writer-raw:
     environment:
       GHOST_NATIVE_STORE_DIR: /data/native
       # Owner choice (2 Jan 2027): keep 3 days. Hour directories older than this are deleted, at most once an hour. Remove this line to keep everything.
       GHOST_NATIVE_RETENTION_DAYS: "3"
+      # Hash-chain every finished native file into /data/native/.chain/manifest.jsonl (lanes/native_chain.py). Remove this line to turn it off.
+      GHOST_NATIVE_CHAIN: "1"
+    volumes:
+      # The image does not contain native_chain.py yet; the other lane files are mounted the same way in docker-compose.archive-raw.yml.
+      - ./lanes/native_chain.py:/app/lanes/native_chain.py:ro
