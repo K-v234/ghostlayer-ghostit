@@ -28,6 +28,9 @@ class Parquet(unittest.TestCase):
         self.assertEqual(t["event_uuid"], ["u-1", ""]); self.assertEqual(t["boot_id"], ["b1", ""])
         self.assertEqual(t["monotonic_sequence"], [7, 0]); self.assertEqual(t["proc_start_ns"], [1795332000123456789, 0])
         self.assertEqual(t["parent_start_ns"], [99, 0])
+    def test_agent_build_roundtrip_and_default(self):
+        t = self.write([dict(EV, agent="linux-ebpf/0.3.1"), {"id": 2}]).to_pydict()
+        self.assertEqual(t["agent"], ["linux-ebpf/0.3.1", ""])
     def test_shipper_columns_align_for_new_and_old_files(self):
         try:
             import event_shipper as sh, events_ch

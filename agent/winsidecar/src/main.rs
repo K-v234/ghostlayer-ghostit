@@ -64,6 +64,7 @@ async fn real() -> Result<(), String> {
         platform: "windows".into(),
         batch_size: 500,
         max_backoff: Duration::from_secs(30),
+        agent_build: sender::build_id("windows-sidecar", env!("CARGO_PKG_VERSION"), option_env!("GHOST_BUILD_SHA")),
     };
     tokio::spawn(sender::run(outbox.clone(), cfg));
     let ob = outbox.clone();

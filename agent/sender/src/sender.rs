@@ -16,6 +16,29 @@ pub struct Config {
     pub platform: String, // "linux" | "windows"
     pub batch_size: usize,
     pub max_backoff: Duration,
+    /// Which agent build sent the event (`<component>/<version>[+<sha>]`, see `build_id`). Empty = send nothing.
+    pub agent_build: String,
+}
+
+/// Longest build text sent with an event (the gateway limits attribute values).
+pub const BUILD_ID_MAX: usize = 64;
+
+/// `<component>/<version>` or `<component>/<version>+<sha>`. Only letters, digits and `. _ - +` are kept (anything else becomes `_`),
+/// and the text is cut at `BUILD_ID_MAX`, so a bad build string can never make the gateway refuse a batch.
+pub fn build_id(component: &str, version: &str, sha: Option<&str>) -> String {
+    let mut s = format!("{component}/{version}");
+    if let Some(h) = sha.filter(|h| !h.is_empty()) {
+        s.push('+');
+        s.push_str(h);
+    }
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '/') { c } else { '_' }).take(BUILD_ID_MAX).collect()
+}
+
+/// Adds the agent build to an event as attribute `agent_build`, unless the event already carries one or no build is configured.
+pub fn stamp_build(e: &mut crate::pb::Event, build: &str) {
+    if !build.is_empty() {
+        e.attributes.entry("agent_build".to_string()).or_insert_with(|| build.to_string());
+    }
 }
 
 #[derive(Debug)]
@@ -61,7 +84,7 @@ async fn send_once(
     recs: &[crate::outbox::Record],
 ) -> Result<Outcome, SendError> {
     let boot = recs[0].boot_id.clone();
-    let batch = EventBatch { events: recs.iter().map(|r| map_event(r, &cfg.platform)).collect() };
+    let batch = EventBatch { events: recs.iter().map(|r| { let mut e = map_event(r, &cfg.platform); stamp_build(&mut e, &cfg.agent_build); e }).collect() };
     match client.send_batch(batch).await {
         Ok(resp) => {
             let ack = resp.into_inner();
@@ -227,5 +250,42 @@ mod trim_tests {
         let after = rss_anon_kb();
         assert!(after + 20_000 < before, "RssAnon before {before} kB, after trim {after} kB");
         drop(keep);
+    }
+
+    fn ev() -> crate::pb::Event {
+        let rec = crate::outbox::Record { boot_id: "b".into(), seq: 1, event_id: "e".into(), time_ns: 1, event: serde_json::json!({"type": "exec", "pid": 4}) };
+        map_event(&rec, "linux")
+    }
+
+    #[test]
+    fn build_id_has_component_version_and_optional_sha() {
+        assert_eq!(build_id("linux-ebpf", "0.3.1", None), "linux-ebpf/0.3.1");
+        assert_eq!(build_id("linux-ebpf", "0.3.1", Some("ab12cd")), "linux-ebpf/0.3.1+ab12cd");
+        assert_eq!(build_id("windows-sidecar", "0.1.0", Some("")), "windows-sidecar/0.1.0", "an empty sha is not added");
+    }
+
+    #[test]
+    fn build_id_is_safe_and_bounded() {
+        let b = build_id("a b", "1.0 \"x\"\n", Some(&"f".repeat(200)));
+        assert!(b.len() <= BUILD_ID_MAX);
+        assert!(b.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+' | '/')), "{b}");
+        assert!(b.starts_with("a_b/1.0__x__"), "{b}");
+    }
+
+    #[test]
+    fn stamp_adds_the_build_once_and_never_overwrites() {
+        let mut e = ev();
+        assert!(!e.attributes.contains_key("agent_build"));
+        stamp_build(&mut e, "linux-ebpf/0.3.1");
+        assert_eq!(e.attributes.get("agent_build").map(String::as_str), Some("linux-ebpf/0.3.1"));
+        stamp_build(&mut e, "other/9");
+        assert_eq!(e.attributes.get("agent_build").map(String::as_str), Some("linux-ebpf/0.3.1"), "an existing value is kept");
+    }
+
+    #[test]
+    fn an_empty_build_sends_nothing() {
+        let mut e = ev();
+        stamp_build(&mut e, "");
+        assert!(!e.attributes.contains_key("agent_build"));
     }
 }

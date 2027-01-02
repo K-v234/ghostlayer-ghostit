@@ -70,7 +70,7 @@ fn cfg(p: &Pki, endpoint: &str, with_identity: bool) -> Config {
         endpoint: endpoint.into(), domain: "localhost".into(), ca_pem: p.ca.clone().into_bytes(),
         cert_pem: if with_identity { p.cli_cert.clone().into_bytes() } else { vec![] },
         key_pem: if with_identity { p.cli_key.clone().into_bytes() } else { vec![] },
-        platform: "linux".into(), batch_size: 3, max_backoff: Duration::from_secs(1),
+        platform: "linux".into(), batch_size: 3, max_backoff: Duration::from_secs(1), agent_build: String::new(),
     }
 }
 
