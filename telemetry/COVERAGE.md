@@ -4,7 +4,7 @@ Contract ghost.event.contract.v1-draft1. Regenerate with `python -m telemetry.co
 
 Evidence class: CODE-DERIVED (registry, adapters, static reading of the live extractor). Says what the code can do, not what any capture contained.
 
-## A. Event types: 70 registered, 13 consumed by the live extractor, 57 not
+## A. Event types: 72 registered, 13 consumed by the live extractor, 59 not
 
 | native type | platforms | canonical | sender maps it | live extractor |
 |---|---|---|---|---|
@@ -77,6 +77,8 @@ Evidence class: CODE-DERIVED (registry, adapters, static reading of the live ext
 | scheduled_task | windows | - | no | NOT CONSUMED |
 | coverage_report | windows | - | no | NOT CONSUMED |
 | heartbeat | windows | - | no | NOT CONSUMED |
+| rate_limited | linux | - | no | NOT CONSUMED |
+| tls_client_hello | linux | - | no | NOT CONSUMED |
 | telemetry_loss | linux/windows | - | no | NOT CONSUMED |
 
 ## B. Field availability from the real adapters, per scenario (L = Linux, W = Windows)

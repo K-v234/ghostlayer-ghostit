@@ -3,7 +3,7 @@
 Status: CODE-DERIVED from `detection/behavioral/features.py` at main `caeccef` (features.py hash unchanged from the frozen table) (frozen, unchanged). Produced by `python3 -m telemetry.consumer_matrix`. It shows what the code can consume, not what any capture contained. No detection behaviour is changed and no detection-quality claim is made.
 
 ## Result
-Of 70 registered native event types, the live 17-feature extractor consumes 13: exec, process_exec, connect, net_connect, open (only with a write flag), file_write, auth_failure, setuid, setgid, capset, ptrace, mmap_exec, mprotect. The other 57 are not read by it.
+Of 72 registered native event types, the live 17-feature extractor consumes 13: exec, process_exec, connect, net_connect, open (only with a write flag), file_write, auth_failure, setuid, setgid, capset, ptrace, mmap_exec, mprotect. The other 57 are not read by it.
 
 ## Mismatches that matter (each is a candidate root cause, none is a fix)
 | Area | Finding | Label |

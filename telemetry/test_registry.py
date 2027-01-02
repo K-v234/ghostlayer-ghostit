@@ -127,5 +127,14 @@ class Isolation(unittest.TestCase):
         self.assertEqual(hits, [])
 
 
+
+class PipelineRows(unittest.TestCase):
+    def test_pipeline_rows_are_not_native_events(self):
+        self.assertIn("detection", R.PIPELINE_ROWS)
+        for t in R.PIPELINE_ROWS:
+            self.assertNotIn(t, R.BY_NATIVE)
+            self.assertEqual(R.canonical_for(t), t)      # passes through unchanged; never mapped to an activity type
+
+
 if __name__ == "__main__":
     unittest.main()
