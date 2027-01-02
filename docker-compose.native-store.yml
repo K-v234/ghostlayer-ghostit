@@ -1,0 +1,8 @@
+# Optional native payload store for archive-writer-raw (Workstream A). Off unless this file is in the compose file list.
+# Writes gzip JSONL under /data/native (the ghostit-data volume, outside the Parquet tree /data/parquet).
+# The writer stops writing native files when free disk falls below GHOST_NATIVE_MIN_FREE_BYTES (default 5 GiB).
+# There is no retention yet: see docs/runbooks/native-store.md. To turn it off, recreate the writer without this file.
+services:
+  archive-writer-raw:
+    environment:
+      GHOST_NATIVE_STORE_DIR: /data/native
