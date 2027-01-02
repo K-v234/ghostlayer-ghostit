@@ -70,7 +70,7 @@ def _days(v):
 class RawArchiveWriter:
     def __init__(self, consumer, root, sink, decode, to_event, clock=time.time,
                  max_events=5000, max_age=20.0, poll_batch=2000, seen_cap=200000, journal=None,
-                 native_dir=None, native_min_free=NATIVE_MIN_FREE, native_retention_days=None):
+                 native_dir=None, native_min_free=NATIVE_MIN_FREE, native_retention_days=None, native_chain=False):
         self.consumer, self.root, self.sink = consumer, root, sink
         self.decode, self.to_event, self.clock = decode, to_event, clock
         self.max_events, self.max_age, self.poll_batch = max_events, max_age, poll_batch
@@ -93,13 +93,15 @@ class RawArchiveWriter:
         # Retention (off unless a number of days is given): whole hour directories of the native tree older than that are deleted.
         self._native_keep_s = native_retention_days * 86400 if native_retention_days and native_retention_days > 0 else None
         self._native_pruned_at = None
+        self._native_chain_on, self._chain = bool(native_chain), None     # tamper evidence (native_chain.py), off unless asked
         if native_dir:
             if self._inside(native_dir, root):
                 log.error("native store disabled: %s is inside the archive root %s", native_dir, root)
             else:
                 self._native_dir = native_dir
         self.stats.update({"native_rows": 0, "native_files": 0, "native_errors": 0, "native_skipped_disk": 0, "native_truncated": 0,
-                           "native_pruned_files": 0, "native_prune_errors": 0})
+                           "native_pruned_files": 0, "native_prune_errors": 0, "native_chain_links": 0, "native_chain_errors": 0,
+                           "native_chain_head": ""})
 
     @staticmethod
     def _inside(path, root):
@@ -148,9 +150,25 @@ class RawArchiveWriter:
             os.replace(tmp, os.path.join(d, name))
             self.stats["native_rows"] += len(recs)
             self.stats["native_files"] += 1
+            self._chain_file(os.path.join(d, name))
         except Exception as ex:
             self.stats["native_errors"] += 1
             log.warning("native store skipped: %s", ex)
+
+    def _chain_file(self, path):
+        """Add the finished native file to the hash chain (if on). A failure is counted and never blocks the archive."""
+        if not self._native_chain_on:
+            return
+        try:
+            if self._chain is None:
+                import native_chain          # imported only when the chain is on, so a host without the file (old image) still starts
+                self._chain = native_chain.Chain(self._native_dir)
+            self.stats["native_chain_head"] = self._chain.append(path)
+            self.stats["native_chain_links"] += 1
+        except Exception as ex:
+            self.stats["native_chain_errors"] += 1
+            self._chain = None
+            log.warning("native chain skipped: %s", ex)
 
     def _prune_native(self, now):
         """Delete hour directories (YYYY/MM/DD/HH) of the native tree that ended more than the retention ago. At most once an hour. Only
@@ -374,7 +392,9 @@ def main():
                          native_dir=os.environ.get("GHOST_NATIVE_STORE_DIR") or None,
                          native_min_free=int(os.environ.get("GHOST_NATIVE_MIN_FREE_BYTES", str(NATIVE_MIN_FREE))),
                          # unset or not a whole number of days from 1 to 3650 = keep everything (no deletion)
-                         native_retention_days=_days(os.environ.get("GHOST_NATIVE_RETENTION_DAYS")))
+                         native_retention_days=_days(os.environ.get("GHOST_NATIVE_RETENTION_DAYS")),
+                         # 1 = hash-chain every finished native file (tamper evidence); anything else = off
+                         native_chain=os.environ.get("GHOST_NATIVE_CHAIN") == "1")
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))

@@ -31,3 +31,18 @@ COMPOSE_FILE="$L:$PWD/docker-compose.native-store.yml" docker compose up -d --no
 ```
 
 Compose stops with an error before changing anything if a required variable (`GHOST_PG_PASSWORD`, `GHOST_CH_PASSWORD`) is not set in the shell or the project `.env`. Never use `--remove-orphans`. To turn it off, run the same command with `$L` alone (without the overlay). Check free disk first (`df -h /`); after an hour, look at `du -sh` of `/data/native` in the volume to see the growth rate. Retention is 3 days from the overlay; check `native_pruned_files` in the writer stats after the first hour.
+
+## Tamper evidence (hash chain)
+
+`GHOST_NATIVE_CHAIN=1` (set by the overlay) makes the writer add every finished native file to `/data/native/.chain/manifest.jsonl`: one line per file with its SHA-256 and a chain hash that covers the previous line. Changing, removing or reordering a line, or changing a listed file, is reported by the verifier:
+
+`docker exec ghostit-archive-writer-raw python3 /app/lanes/native_chain.py verify /data/native` prints counts as JSON (`entries`, `chain_breaks`, `files_ok`, `files_changed`, `files_missing`, `unlisted`, `unreadable_lines`, `segments`, `head`, `ok`); exit code 0 only when the chain is intact and no listed file that still exists has changed.
+
+Read it this way:
+- `files_missing` is expected for hours removed by retention; it is not tampering by itself.
+- `unlisted` files are native files with no line (a crash between the file and its line, or the chain turned on later).
+- `segments` above 1 means the manifest tail was unreadable once and a new segment was started, visibly.
+- The chain cannot tell that the LAST lines were cut off, or that the whole manifest was replaced by another valid chain. To make that visible, copy `native_chain_head` from the writer stats line somewhere the writer cannot write (a ticket, another host) now and then, and compare it with `head` from the verifier later.
+- It is not a signature (no key). Someone who can rewrite the manifest and the files together can build a new consistent chain. It says nothing about events the agent never sent.
+- The manifest is not pruned by retention; it grows by one short line per native file (a few thousand lines a day).
+
