@@ -10,6 +10,7 @@
 #include "etw_provider.h"
 #include "account_cache.h"
 #include "start_cache.h"
+#include "etw_tuning.h"
 #include "net_fields.h"
 #include <fstream>
 #include <vector>
@@ -265,9 +266,10 @@ bool EtwProvider::open_session()
     props->Wnode.Flags         = WNODE_FLAG_TRACED_GUID;
     props->Wnode.ClientContext = 1;
     props->LogFileMode         = EVENT_TRACE_REAL_TIME_MODE;
-    props->BufferSize          = 64;
-    props->MinimumBuffers      = 4;
-    props->MaximumBuffers      = 64;
+    const EtwTuning tune = etw_tuning_from(std::getenv("GHOST_ETW_BUFFER_KB"), std::getenv("GHOST_ETW_MAX_BUFFERS"));   // defaults 64 KB x 64 (etw_tuning.h)
+    props->BufferSize          = tune.buffer_kb;
+    props->MinimumBuffers      = tune.min_buffers;
+    props->MaximumBuffers      = tune.max_buffers;
     props->LoggerNameOffset    = sizeof(EVENT_TRACE_PROPERTIES);
 
     session_wname_ = std::wstring(session_name_.begin(), session_name_.end());
