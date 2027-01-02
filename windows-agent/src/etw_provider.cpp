@@ -11,6 +11,8 @@
 #include "account_cache.h"
 #include "start_cache.h"
 #include "etw_tuning.h"
+#include "queue_policy.h"
+static_assert(kEvtFileOpen == GHOST_EVT_FILE_OPEN && kEvtFileWrite == GHOST_EVT_FILE_WRITE, "queue_policy.h event codes are out of step with ghost_event.h");
 #include "net_fields.h"
 #include <fstream>
 #include <vector>
@@ -574,9 +576,18 @@ void EtwProvider::enqueue_for_ppid_enrichment(ghost_event_t evt)
     {
         std::lock_guard<std::mutex> lk(ppid_queue_mutex_);
         // Bounded: if the sender stalls, drop the oldest queued event instead of growing without limit.
-        constexpr size_t kMaxQueue = 20000;
-        if (ppid_queue_.size() >= kMaxQueue) { ppid_queue_.pop(); ++queue_dropped_; }
-        ppid_queue_.push(evt);
+        // Size and shed order: queue_policy.h (defaults = the old fixed 20000 and "drop the oldest"). Drops are counted by kind.
+        static const QueuePolicy policy = queue_policy_from(std::getenv("GHOST_QUEUE_MAX"), std::getenv("GHOST_QUEUE_SHED"));
+        const QueueAction act = queue_decide(ppid_queue_.size(), policy, evt.event_type);
+        if (act == QueueAction::DropNew) {
+            ++queue_dropped_; ++queue_dropped_file_;
+        } else {
+            if (act == QueueAction::DropOldest) {
+                if (is_file_noise(ppid_queue_.front().event_type)) ++queue_dropped_file_; else ++queue_dropped_other_;
+                ppid_queue_.pop(); ++queue_dropped_;
+            }
+            ppid_queue_.push(evt);
+        }
     }
     ppid_queue_cv_.notify_one();
 }
@@ -1471,6 +1482,7 @@ void EtwProvider::watchdog_loop()
                       << " network=" << raw_network_ << " file=" << raw_file_ << " other=" << raw_other_
                       << " | parsed=" << parsed_ << " dropped=" << unparsed_
                       << " | forwarded=" << events_captured_ << " queue_dropped=" << queue_dropped_
+                      << " (file open/write=" << queue_dropped_file_ << " other=" << queue_dropped_other_ << ")"
                       << " | cmdline first=" << cmdline_ok_first_ << " retry=" << cmdline_ok_retry_ << " audit=" << cmdline_ok_audit_ << " missing=" << cmdline_missing_
                       << " | session events_lost=" << ghost_loss::counter_text(have_counters, events_lost)
                       << " rt_buffers_lost=" << ghost_loss::counter_text(have_counters, rt_buffers_lost)
