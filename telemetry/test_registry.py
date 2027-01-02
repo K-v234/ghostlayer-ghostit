@@ -68,11 +68,15 @@ class Registry(unittest.TestCase):
         src = _read("agent/sender/src/mapper.rs")
         body = src.split("pub fn canonical_type", 1)[1].split("pub fn map_event", 1)[0]
         arms = {}
-        for names, target in re.findall(r'((?:"[a-z_]+"\s*\|?\s*)+)=>\s*"([a-z_]+)"', body):
-            for n in re.findall(r'"([a-z_]+)"', names):
+        for names, target in re.findall(r'((?:"[a-z0-9_]+"\s*\|?\s*)+)=>\s*"([a-z0-9_]+)"', body):
+            for n in re.findall(r'"([a-z0-9_]+)"', names):
                 arms[n] = target
         mapped = {e.native_type: e.canonical_type for e in R.NATIVE_EVENTS if e.mapped_by_sender}
-        self.assertEqual(arms, mapped)
+        # The contract v1 definitions (telemetry/type_defs.py) are emitted by the sender too, except names that map to themselves.
+        from telemetry import type_defs as T
+        defined = {d.native_type: d.canonical_type for d in T.TYPE_DEFS if d.native_type != d.canonical_type}
+        self.assertFalse(set(mapped) & set(defined))
+        self.assertEqual(arms, {**mapped, **defined})
         self.assertEqual(set(mapped.values()), set(R.MAPPER_CANONICAL))
 
     def test_native_names_exist_in_agent_sources(self):
