@@ -96,6 +96,7 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -pthread -I windows-agent/src windows-agent/tests/test_file_log.cpp -o /tmp/t_log && /tmp/t_log
           g++ -std=c++17 -Wall -Wextra -pthread -I windows-agent/src windows-agent/tests/test_source_stamp.cpp -o /tmp/t_src && /tmp/t_src
           g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_loss_report.cpp -o /tmp/t_loss && /tmp/t_loss
+          g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_etw_tuning.cpp -o /tmp/t_etw && /tmp/t_etw
           g++ -std=c++17 -Wall -Wextra -pthread -I windows-agent/src windows-agent/tests/test_audit_cmdline.cpp -o /tmp/t_audit && /tmp/t_audit
           g++ -std=c++17 -Wall -Wextra -I windows-agent/src windows-agent/tests/test_net_fields.cpp -o /tmp/t_net && /tmp/t_net
           # Windows reads the socket timeouts as a DWORD of milliseconds; a Linux style struct timeval there means 5 ms (found live, WIN-07).
