@@ -29,6 +29,15 @@ class Audit(unittest.TestCase):
         self.assertEqual((lx["n"], lx["zero_valued_id_keys"], lx["ts_looks_monotonic"], lx["ts_looks_wall_ns"]), (2, {"pid": 1, "ppid": 1}, 1, 1))
         self.assertEqual(g[("windows", "net_connect")]["ts_absent"], 1)
 
+    def test_numeric_strings_are_read_as_numbers(self):
+        p = _write([{"platform": "linux", "type": "exec", "pid": "0", "ppid": "5", "ts": "2000000000000000000"},
+                    {"platform": "linux", "type": "exec", "pid": "x", "ts": "12"}])
+        try:
+            g = C.audit([p])["groups"][0]
+        finally:
+            os.unlink(p)
+        self.assertEqual((g["zero_valued_id_keys"], g["ts_looks_wall_ns"], g["ts_looks_monotonic"], g["ts_absent"]), ({"pid": 1}, 1, 1, 0))
+
     def test_output_never_contains_event_text(self):
         p = _write([{"platform": "linux", "type": "open", "file": "/home/x/secret.txt", "args": "password=hunter2", "pid": 1}])
         try:

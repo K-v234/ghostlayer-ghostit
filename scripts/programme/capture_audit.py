@@ -13,6 +13,20 @@ ID_KEYS = ("pid", "ppid", "uid", "start_time_ns", "parent_start_time_ns", "proce
 WALL_NS_MIN = 1_000_000_000_000_000_000      # ns since 1970 is ~1.7e18 in 2026; a monotonic clock since boot is far smaller
 
 
+def _num(v):
+    """A JSON export from ClickHouse writes 64-bit integers as strings; read a numeric string as a number, anything else as None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return v
+    if isinstance(v, str):
+        try:
+            return int(v)
+        except ValueError:
+            return None
+    return None
+
+
 def audit(paths):
     groups = defaultdict(lambda: {"n": 0, "keys": Counter(), "zero": Counter(), "empty": Counter(), "ts_wall": 0, "ts_mono": 0, "ts_none": 0})
     seen, dup, bad, total = set(), 0, 0, 0
@@ -40,12 +54,12 @@ def audit(paths):
                 g["n"] += 1
                 for k, v in r.items():
                     g["keys"][k] += 1
-                    if k in ID_KEYS and isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0:
+                    if k in ID_KEYS and _num(v) == 0 and _num(v) is not None:
                         g["zero"][k] += 1
                     if isinstance(v, str) and v == "":
                         g["empty"][k] += 1
-                ts = r.get("ts")
-                if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                ts = _num(r.get("ts"))
+                if ts is not None:
                     g["ts_wall" if ts >= WALL_NS_MIN else "ts_mono"] += 1
                 else:
                     g["ts_none"] += 1
