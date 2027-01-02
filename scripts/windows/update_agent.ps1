@@ -53,6 +53,13 @@ if ($Manifest -ne "" -or $Bundle -ne "") {
 }
 if (-not (Test-Path $bin)) { throw "$bin does not exist: this script replaces an installed program, it does not install a new one" }
 Copy-Item $bin "$bin.prev" -Force
+# GhostWatchdog (harden_tasks.ps1) restarts any killed program every minute, which can bring the old one back inside Stop-Program's
+# 20 s wait. Pause it for the swap and turn it on again afterwards, also when the update fails or rolls back. Only touched when it
+# exists and was enabled, so a machine without it, or with it disabled on purpose, is left as it was.
+$wd = Get-ScheduledTask -TaskName "GhostWatchdog" -ErrorAction SilentlyContinue
+$wdWasOn = [bool]$wd -and ($wd.State -ne "Disabled")
+if ($wdWasOn) { Disable-ScheduledTask -TaskName "GhostWatchdog" | Out-Null }
+try {
 Stop-Program
 Copy-Item $NewExe $bin -Force
 if ((Get-FileHash $bin -Algorithm SHA256).Hash.ToLower() -ne $got) { throw "installed file differs" }
@@ -63,6 +70,9 @@ if (-not (Is-Running)) {
     Copy-Item "$bin.prev" $bin -Force
     Start-Program
     throw "$Name is not running after the update; previous file restored"
+}
+} finally {
+    if ($wdWasOn) { Enable-ScheduledTask -TaskName "GhostWatchdog" | Out-Null }
 }
 if ($newSerial) { Set-Content -Path $serialFile -Value $newSerial -Encoding ascii }
 "updated $Name to $got and it is running. Confirm events on the platform before leaving."
