@@ -5,6 +5,11 @@
 static bool has(const std::string& s, const char* x) { return s.find(x) != std::string::npos; }
 int main() {
     using ghost_loss::LossReporter;
+    // a counter that could not be read is shown as such, never as 0 (0 would read as "nothing lost")
+    CHECK(ghost_loss::counter_text(false, 0) == "unavailable");
+    CHECK(ghost_loss::counter_text(false, 7) == "unavailable");
+    CHECK(ghost_loss::counter_text(true, 0) == "0");                 // a real zero is still a zero
+    CHECK(ghost_loss::counter_text(true, 12) == "12");
     LossReporter r(30);
     CHECK(r.tick(100, 1, 0, 0, 0) == "");                       // quiet: nothing
     CHECK(r.tick(105, 1, 0, 0, 0) == "");
