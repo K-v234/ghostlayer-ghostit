@@ -8,8 +8,11 @@ Events are de-duplicated by event_id (the gateway is at-least-once); an id is re
 On the first start the offsets are seeded from the old storage lane's committed offsets, so cutover loses and repeats
 nothing (see choose_offsets).
 """
+import gzip
+import json
 import logging
 import os
+import shutil
 import liveness
 import signal
 import sys
@@ -23,6 +26,8 @@ from seen_journal import SeenJournal, event_key
 log = logging.getLogger("raw-archive-writer")
 PARTITION_EOF = -191
 OFFSET_INVALID = -1001
+NATIVE_MAX_BYTES = 64 * 1024            # one stored native payload; a larger one is recorded as truncated, never cut
+NATIVE_MIN_FREE = 5 * 1024 ** 3         # the native store stops writing when the disk has less free space than this
 PII_MARKERS = ("/etc/passwd", "/etc/shadow", "id_rsa", ".ssh", "credential", "password")
 
 
@@ -55,7 +60,8 @@ def choose_offsets(parts, own, seed):
 
 class RawArchiveWriter:
     def __init__(self, consumer, root, sink, decode, to_event, clock=time.time,
-                 max_events=5000, max_age=20.0, poll_batch=2000, seen_cap=200000, journal=None):
+                 max_events=5000, max_age=20.0, poll_batch=2000, seen_cap=200000, journal=None,
+                 native_dir=None, native_min_free=NATIVE_MIN_FREE):
         self.consumer, self.root, self.sink = consumer, root, sink
         self.decode, self.to_event, self.clock = decode, to_event, clock
         self.max_events, self.max_age, self.poll_batch = max_events, max_age, poll_batch
@@ -70,6 +76,68 @@ class RawArchiveWriter:
         self._ids = SlotIdAllocator(SLOT_RAW)
         self._files = 0
         self.stats = {"rows": 0, "files": 0, "duplicates": 0, "malformed": 0, "ship_errors": 0, "write_errors": 0}
+        # Native payload store (Ghost Event Contract v1, off unless `native_dir` is given). It keeps the agent's own fields next to the
+        # archive, in a SEPARATE tree that the Parquet readers never glob (a different file type under a different directory), so it
+        # cannot cause a mixed-schema read failure. Best effort: a failure here never blocks or fails the Parquet archive.
+        self._native_dir, self._native_min_free = None, native_min_free
+        self._native_files = 0
+        if native_dir:
+            if self._inside(native_dir, root):
+                log.error("native store disabled: %s is inside the archive root %s", native_dir, root)
+            else:
+                self._native_dir = native_dir
+        self.stats.update({"native_rows": 0, "native_files": 0, "native_errors": 0, "native_skipped_disk": 0, "native_truncated": 0})
+
+    @staticmethod
+    def _inside(path, root):
+        a, b = os.path.realpath(path), os.path.realpath(root)
+        return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+    @staticmethod
+    def _native_record(ev):
+        attrs = getattr(ev, "attributes", None)
+        try:
+            native = {str(k): str(v) for k, v in dict(attrs).items()} if attrs is not None else {}
+        except Exception:
+            native = {}
+        rec = {"tenant_id": str(getattr(ev, "tenant_id", "") or ""), "endpoint_id": str(getattr(ev, "endpoint_id", "") or ""),
+               "event_id": str(getattr(ev, "event_id", "") or ""), "event_type": str(getattr(ev, "event_type", "") or ""),
+               "boot_id": str(getattr(ev, "boot_id", "") or ""), "monotonic_sequence": int(getattr(ev, "monotonic_sequence", 0) or 0)}
+        size = len(json.dumps(native, separators=(",", ":")).encode("utf-8"))
+        if size > NATIVE_MAX_BYTES:
+            rec["native"], rec["truncated"], rec["native_bytes"] = {}, True, size
+        else:
+            rec["native"] = native
+        return rec
+
+    def _write_native(self, pending, now):
+        """Write one gzip JSON-lines file for the batch (temp name, then rename). Never raises."""
+        if not self._native_dir or not pending:
+            return
+        try:
+            probe = self._native_dir
+            while not os.path.isdir(probe) and os.path.dirname(probe) not in ("", probe):
+                probe = os.path.dirname(probe)
+            if shutil.disk_usage(probe).free < self._native_min_free:
+                self.stats["native_skipped_disk"] += len(pending)
+                return
+            recs = [self._native_record(ev) for ev in pending]
+            self.stats["native_truncated"] += sum(1 for r in recs if r.get("truncated"))
+            dt = datetime.fromtimestamp(now, timezone.utc)
+            d = os.path.join(self._native_dir, dt.strftime("%Y/%m/%d/%H"))
+            os.makedirs(d, exist_ok=True)
+            self._native_files += 1
+            name = "native_%d_%d_%d.jsonl.gz" % (int(now * 1000), os.getpid(), self._native_files)
+            tmp = os.path.join(d, "." + name + ".tmp")
+            with gzip.open(tmp, "wt", encoding="utf-8") as fh:
+                for r in recs:
+                    fh.write(json.dumps(r, separators=(",", ":"), sort_keys=True) + "\n")
+            os.replace(tmp, os.path.join(d, name))
+            self.stats["native_rows"] += len(recs)
+            self.stats["native_files"] += 1
+        except Exception as ex:
+            self.stats["native_errors"] += 1
+            log.warning("native store skipped: %s", ex)
 
     def _next_id(self, now):
         return self._ids.next(now)
@@ -118,6 +186,7 @@ class RawArchiveWriter:
         events = [self._build(ev, now) for ev in self._pending]
         path = self._path(now)
         write_parquet(events, path)                 # durable copy first; failure keeps the batch and does not commit
+        self._write_native(self._pending, now)      # optional, best effort, after the archive file exists
         if self._journal:
             self._journal.append(list(self._pending_ids))   # durable before the offset commit
         for i in self._pending_ids:
@@ -227,7 +296,10 @@ def main():
                          # how many recent events are remembered for de-duplication (and kept in the journal): it must be larger than
                          # the events one endpoint can replay, i.e. its peak rate times the replay window
                          seen_cap=int(os.environ.get("GHOST_ARCHIVE_SEEN_CAP", "200000")),
-                         journal=os.environ.get("GHOST_ARCHIVE_SEEN_FILE") or os.path.join(root, ".seen_events"))
+                         journal=os.environ.get("GHOST_ARCHIVE_SEEN_FILE") or os.path.join(root, ".seen_events"),
+                         # unset = off. A directory OUTSIDE the archive root (for example /data/native); needs free disk (see NATIVE_MIN_FREE)
+                         native_dir=os.environ.get("GHOST_NATIVE_STORE_DIR") or None,
+                         native_min_free=int(os.environ.get("GHOST_NATIVE_MIN_FREE_BYTES", str(NATIVE_MIN_FREE))))
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
