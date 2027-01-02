@@ -19,3 +19,15 @@ free disk is below `GHOST_NATIVE_MIN_FREE_BYTES` (default 5 GiB, counted in `nat
 Before enabling on a lab machine (owner step): check free disk and volume. The Linux lab VM stores about 23 million events a day; the native
 payload adds one gzip line per event. Measure a few minutes first and look at the `native_*` counters in the writer's stats line.
 Retention and deletion are NOT implemented: old days must be removed by an operator. Not enabled anywhere by this change.
+
+## Turning it on with the overlay file (owner runs this)
+
+`docker-compose.native-store.yml` sets `GHOST_NATIVE_STORE_DIR=/data/native` for `archive-writer-raw` only. The running stack is the union of about 70 compose files, so rebuild the list from the running container instead of typing it, and recreate only the writer:
+
+```
+cd ~/ghostlayer-ghostit
+L=$(docker inspect ghostit-archive-writer-raw --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' | tr , :)
+COMPOSE_FILE="$L:$PWD/docker-compose.native-store.yml" docker compose up -d --no-deps --no-build archive-writer-raw
+```
+
+Compose stops with an error before changing anything if a required variable (`GHOST_PG_PASSWORD`, `GHOST_CH_PASSWORD`) is not set in the shell or the project `.env`. Never use `--remove-orphans`. To turn it off, run the same command with `$L` alone (without the overlay). Check free disk first (`df -h /`); after an hour, look at `du -sh` of `/data/native` in the volume to see the growth rate. There is no retention.
